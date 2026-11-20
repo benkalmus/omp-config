@@ -61,10 +61,9 @@ Go-specific guidance below applies to Go repositories. Skip it elsewhere.
 ## Verification
 
 - After a change, read the file back and check the logs.
-- `make test` before implementation, to pin expected behavior.
-- `make cover` after implementation, to prove the behavior.
-- `make lint`, `make vet`, and `make build` before calling the work done.
-- Track `make loc` and `make line` before and after. A swelling diff is a red flag.
+- Run the repository's test command before implementation to pin expected behavior, and its coverage command after implementation to prove it.
+- Run the repository's lint, vet, and build commands before calling the work done.
+- Track the repository's size metric before and after. A swelling diff is a red flag.
 
 ## Documentation
 
@@ -126,6 +125,8 @@ t.Run("drops a failure", ...) // output: drops_a_failure
 
 ## Testing
 
+- A feature or bug fix starts with a test that defines the contract.
+- Write the fewest tests that cover the critical paths; each test is a maintenance cost.
 - Use `t.Context()`, not `context.Background()`.
 - Split a table entry across lines. Do not write a one-line table row.
 - Follow the test skeleton:
@@ -162,9 +163,11 @@ require.ErrorIs(t, err, ErrTaskFailed)
 ```
 
 - Do not branch between test cases. Do not branch between assertions. Split the test instead.
-- Reuse `test/testutil`. Extend a shared mock in place when it lacks a field. Do not fork a copy for one test.
-- Prefer `NewTestStore(t)` over a hand-rolled stub. It exercises the real query path.
-- One behavior gets one table: happy paths together, error cases together. Add a separate test only when setup, fixtures, or assertions genuinely differ, so the table body never branches.
+- Reuse the existing test doubles and fixtures. Extend a shared mock in place when it lacks a field. Do not fork a copy for one test.
+- Prefer a real test store over a hand-rolled stub where one exists. It exercises the query path.
+- Prefer field-based assertions over closure callbacks.
+- One behavior gets one table of struct literals, with one assertion loop that applies uniformly: happy paths together, error cases together. Add a separate test only when setup, fixtures, or assertions genuinely differ, so the table body never branches.
+- Synchronize the phase a concurrent test asserts. Do not assert an exact winner unless the choosing phase is gated.
 
 ```go
 // Breaks: one top-level test per case.
@@ -174,13 +177,13 @@ func TestRunFirst(t *testing.T) { ... }
 // Fixed: one table, happy and error cases split.
 tests := []struct {
 	name string
-	mode Mode
-	want []int
+	...
+	wantResult []int
 }{
 	{
 		name: "first-returns-one",
-		mode: First,
-		want: []int{1},
+		...
+		wantResult: []int{1},
 	},
 }
 ```
@@ -188,10 +191,14 @@ tests := []struct {
 ## Code simplicity
 
 - Keep cyclomatic complexity low. One function does one thing. Split before branching grows.
-- Change the fewest lines that solve the problem.
-- Use guard clauses and early returns. A new branch becomes a new function.
+- Change the fewest lines that solve the problem, then check every impacted caller.
+- Every field on a struct earns its place.
+- Use guard clauses and early returns; handle errors before the happy path. A new branch becomes a new function.
+- Separate branching logic from assignments and transforms so the logic stands out.
 - Reuse before creating. Check for an existing struct, helper, or utility first, and start a design from a working precedent.
+- Separate stateful and stateless functions. Use methods only on a struct that holds meaningful state or dependencies.
 - Keep identity-carrying strings lowercase at rest. Display casing happens at the boundary.
+- Give a constrained string field a typed constant, and define the type above the struct it constrains.
 - Two enums that differ only by case are one vocabulary written twice. Collapse them. No mapping layer between identical concepts.
 - Do not carry an anonymous struct across a boundary, and do not pass a closure that another function unpacks.
 - A generic component depends only on its functional inputs. It returns errors and state; it does not carry a logging hook, severity policy, or other external dependency from the layer it replaced.
@@ -239,6 +246,10 @@ func NewPool(tasks []Task) *Pool {
 - Design for what the caller sees, not for what the duplicates share. Assign each concern to one layer, and test the boundary by removing it.
 - Test a design against a realistic next case before accepting it. The current diff is the weakest evidence.
 - Before modularizing duplicated call sites, read skill://design-by-subtraction.
+- Define a shared interface in its own package, and import it from every consumer.
+- Optimize for the reader who maintains the code, not the author.
+- Fix the underlying pattern, not only the symptom.
+- Question and scrutinize the design and iterate with the user. The design should be extensible and anticipate future changes. 
 
 ## Comments
 
@@ -254,7 +265,13 @@ func NewPool(tasks []Task) *Pool {
 ```
 
 - Restating the code is not a comment.
-- Use `NOTE:`, `INFO:`, `TODO:`, `WARN:`, and `BUG:` only when the fact is non-obvious and a reader would misread the code. The full policy is in `AGENTS.md`.
+- Tag a comment only when the fact is non-obvious and a reader would misread the code.
+- `NOTE:` something the reader should know.
+- `INFO:` highlight something important.
+- `TODO:` deferred work.
+- `WARN:` critical code or encroaching complexity.
+- `BUG:` or `FIX:` a defect that needs fixing.
+- Carry an existing comment through a refactor when it still applies.
 
 ## Naming
 
