@@ -44,6 +44,12 @@ When you generate documents, comments, or prose, follow these rules.
 - DO NOT use `write` to overwrite system/service files. Use `edit`.
 - If rewriting is needed, read first. Backup or document changes before applying.
 
+## OMP Config Changes
+
+- Write new skills and updates to rules, agents, prompts, and other omp config in the stow repo at `~/repos/omp-config`.
+- Edit the repo copy, never the linked file under `~/.omp/agent`.
+- Run `make stow` after adding or renaming a file.
+
 ## Security
 
 - Permissions to read .env files BLOCKED and DENIED. Treat keys and secrets as hidden and secure.

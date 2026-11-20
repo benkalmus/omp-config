@@ -24,6 +24,7 @@ omp/.omp/agent/agents/critic-behavior.md
 omp/.omp/agent/agents/critic-structure.md
 omp/.omp/agent/agents/critic-style.md
 omp/.omp/agent/agents/subtractor.md
+omp/.omp/agent/skills/design-by-subtraction/SKILL.md
 omp/.omp/agent/skills/rule-harvest/SKILL.md
 ```
 
