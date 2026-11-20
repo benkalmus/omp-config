@@ -75,6 +75,7 @@ When you generate documents, comments, or prose, follow these rules.
 - For rsync, use `--info=progress2`.
 - Warn user before long-running commands (minutes+).
 - Use parametric/dynamic/generated paths, do not write static or absolute paths.
+- Finish the implementation before capturing the lesson. Keep the two phases separate.
 
 ## Documentation
 

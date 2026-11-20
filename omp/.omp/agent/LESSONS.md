@@ -1,4 +1,10 @@
- ## What I learned about your approach                                                                                                                                                
+ # Lessons
+
+A lab notebook, not a rules file. omp does not inject it. Promote a lesson only when a derived rule could have been cited at the moment of the mistake.
+
+Derive rules into `RULES.md` (subagents too) or `AGENTS.md` (main session only). Keep worked examples in `skill://design-by-subtraction`.
+
+## What I learned about your approach                                                                                                                                                
                                                                                                                                                                                    
 You reason from a working precedent outward. The first decisive move was yours: the download router already wraps providers behind one interface, so the router could be generic.
 Every later correction pointed back at that model. You did not start from a blank abstraction.

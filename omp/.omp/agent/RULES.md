@@ -17,7 +17,7 @@ Go-specific guidance below applies to Go repositories. Skip it elsewhere.
 - Keep one term per thing. Do not rotate synonyms for the same action.
 - State the action directly. Write "Run the script", not "You should run the script".
 - Name the referent instead of a pronoun that could mean two things.
-- Explain with code and context, not metaphor.
+- Explain with code and context, not metaphor. When a design discussion turns abstract, show the smallest snippet that demonstrates the change.
 - End on the fact, not on commentary. A trailing `-ing` clause is a defect.
 - State the condition and the action instead of `never` and `always`.
 - Avoid these words: delve, tapestry, leverage, robust, seamless, pivotal, crucial, multifaceted, underscore, foster, bolster, navigate, realm, landscape, testament, facilitate, streamline.
@@ -151,13 +151,19 @@ if !started.CompareAndSwap(false, true) {
 - Keep cyclomatic complexity low. One function does one thing. Split before branching grows.
 - Change the fewest lines that solve the problem.
 - Use guard clauses and early returns. A new branch becomes a new function.
-- Reuse before creating. Check for an existing struct, helper, or utility first.
+- Reuse before creating. Check for an existing struct, helper, or utility first, and start a design from a working precedent.
 - Keep identity-carrying strings lowercase at rest. Display casing happens at the boundary.
 - Two enums that differ only by case are one vocabulary written twice. Collapse them. No mapping layer between identical concepts.
 - Do not carry an anonymous struct across a boundary, and do not pass a closure that another function unpacks.
 - Prefer a direct call over a wrapper around a wrapper.
 - Measure touched files with gocyclo. New code stays at or below the complexity it replaces.
 - Report file duplication as a finding, at the top of the report.
+
+## Design
+
+- Design for what the caller sees, not for what the duplicates share. Assign each concern to one layer, and test the boundary by removing it.
+- Test a design against a realistic next case before accepting it. The current diff is the weakest evidence.
+- Before modularizing duplicated call sites, read skill://design-by-subtraction.
 
 ## Comments
 
