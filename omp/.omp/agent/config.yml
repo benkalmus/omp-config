@@ -1,8 +1,8 @@
 modelRoles:
-  default: openrouter/deepseek/deepseek-v4.1-flash-1214
-  slow: openrouter/deepseek/deepseek-v4.1-flash-1214
-  smol: openrouter/thinkingmachines/inkling-2-small
-  advisor: "@default"
+  default: github-copilot/gpt-6.2-sol:xhigh
+  slow: github-copilot/gpt-6.2-astra-1m
+  smol: github-copilot/gpt-6-luna:xhigh
+  advisor: github-copilot/gpt-6.1-terra-1m:xhigh
   task: "@default"
   plan: "@slow"
   vision: "@default"
@@ -96,6 +96,7 @@ hindsight:
   retainMode: last-turn
 power:
   sleepPrevention: off
+
 modelPresets:
   deepseek:
     modelRoles:
@@ -157,6 +158,15 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
-defaultThinkingLevel: auto
+  gpt-squad:
+    modelRoles:
+      default: github-copilot/gpt-6.2-sol:xhigh
+      slow: github-copilot/gpt-6.2-astra-1m
+      smol: github-copilot/gpt-6-luna:xhigh
+      advisor: github-copilot/gpt-6.1-terra-1m:xhigh
+      task: "@default"
+      plan: "@slow"
+    defaultThinkingLevel: high
+defaultThinkingLevel: high
 colorBlindMode: false
-modelPreset: deepseek
+modelPreset: gpt-squad
