@@ -117,12 +117,18 @@ if !started.CompareAndSwap(false, true) {
 
 - Assign one value per line. Write `filepath := items[i].FilePath` and `fileID := items[i].ID`, never both on one line.
 - Do not write `f := f` inside a range loop. Go 1.22 does not need it.
+- Test case names use dashes. `go test` rewrites spaces to underscores, so a spaced name does not match its output.
+
+```go
+t.Run("drops-a-failure", ...) // output: drops-a-failure
+t.Run("drops a failure", ...) // output: drops_a_failure
+```
 
 ## Testing
 
 - Use `t.Context()`, not `context.Background()`.
 - Split a table entry across lines. Do not write a one-line table row.
-- Follow one skeleton per test:
+- Follow the test skeleton:
 
 ```go
 // Setup
@@ -130,21 +136,54 @@ if !started.CompareAndSwap(false, true) {
 // Assert
 ```
 
-- A table-driven test adds the table steps:
+- A phase label earns its place when the phase is not obvious, the setup is large, or one test has several actions and assertions. Do not label the table scaffolding (`// Define testcases`, `// per testcase setup`) unless the block is large.
+- A test expectation field names the value it expects, so the reader knows what is compared.
 
 ```go
-// Initial setup
-// Define testcases
-// For each testcase
-// Per testcase setup (optional)
-// Action
-// Assert
+// Breaks
+tests := []struct {
+	in   string
+	want string
+}{...}
+// Fixed
+tests := []struct {
+	name         string
+	wantGreeting string
+}{...}
+```
+
+- Do not assert on log output. A log is a side effect that changes freely; test the value or state the contract promises.
+
+```go
+// Breaks
+assert.Contains(t, buf.String(), "task failed")
+// Fixed
+require.ErrorIs(t, err, ErrTaskFailed)
 ```
 
 - Do not branch between test cases. Do not branch between assertions. Split the test instead.
 - Reuse `test/testutil`. Extend a shared mock in place when it lacks a field. Do not fork a copy for one test.
 - Prefer `NewTestStore(t)` over a hand-rolled stub. It exercises the real query path.
-- Two cases that differ only in a magic string are one case.
+- One behavior gets one table: happy paths together, error cases together. Add a separate test only when setup, fixtures, or assertions genuinely differ, so the table body never branches.
+
+```go
+// Breaks: one top-level test per case.
+func TestRunAll(t *testing.T) { ... }
+func TestRunFirst(t *testing.T) { ... }
+
+// Fixed: one table, happy and error cases split.
+tests := []struct {
+	name string
+	mode Mode
+	want []int
+}{
+	{
+		name: "first-returns-one",
+		mode: First,
+		want: []int{1},
+	},
+}
+```
 
 ## Code simplicity
 
@@ -155,6 +194,42 @@ if !started.CompareAndSwap(false, true) {
 - Keep identity-carrying strings lowercase at rest. Display casing happens at the boundary.
 - Two enums that differ only by case are one vocabulary written twice. Collapse them. No mapping layer between identical concepts.
 - Do not carry an anonymous struct across a boundary, and do not pass a closure that another function unpacks.
+- A generic component depends only on its functional inputs. It returns errors and state; it does not carry a logging hook, severity policy, or other external dependency from the layer it replaced.
+
+```go
+// Breaks: the generic component logs.
+func (p *Pool) Run(ctx context.Context) error {
+	for _, task := range p.tasks {
+		if err := task.Do(ctx); err != nil {
+			p.log.Error("task failed", "err", err)
+		}
+	}
+	return nil
+}
+
+// Fixed: the component returns; the caller logs.
+func (p *Pool) Run(ctx context.Context) error {
+	return errors.Join(p.runAll(ctx)...)
+}
+```
+
+- Add a dependency, policy hook, or constructor argument only when the requirement names it. An argument that can be nil is not required.
+
+```go
+// Breaks: a nil fallback proves the argument is optional.
+func NewPool(tasks []Task, onError func(error)) *Pool {
+	if onError == nil {
+		onError = func(error) {}
+	}
+	return &Pool{tasks: tasks, onError: onError}
+}
+
+// Fixed: the constructor states the real dependencies.
+func NewPool(tasks []Task) *Pool {
+	return &Pool{tasks: tasks}
+}
+```
+
 - Prefer a direct call over a wrapper around a wrapper.
 - Measure touched files with gocyclo. New code stays at or below the complexity it replaces.
 - Report file duplication as a finding, at the top of the report.
@@ -169,7 +244,15 @@ if !started.CompareAndSwap(false, true) {
 
 - One sentence, no manual wrapping.
 - A doc comment starts with the name and states what the function returns or does.
-- A comment earns its place when it states a consequence or the non-obvious condition behind the code.
+- A comment states what the code owns or the consequence it causes. Do not document an absent dependency or a caller's composition.
+
+```go
+// Breaks: describes an absent dependency.
+// Pool owns no database; the caller opens one.
+// Fixed: states what the code owns.
+// Pool runs every task and returns the failures.
+```
+
 - Restating the code is not a comment.
 - Use `NOTE:`, `INFO:`, `TODO:`, `WARN:`, and `BUG:` only when the fact is non-obvious and a reader would misread the code. The full policy is in `AGENTS.md`.
 
