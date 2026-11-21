@@ -1,0 +1,112 @@
+providers:
+  routerhub:
+    baseUrl: https://routerhub.si/v1
+    api: openai-responses
+    apiKey: ROUTERHUB_API_KEY
+    models:
+      # OpenAI Responses API (provider default api)
+      - id: gpt-6.2-sol
+        name: GPT-6.2 Sol
+        contextWindow: 1050000
+        maxTokens: 128000
+      - id: gpt-6.2-astra
+        name: GPT-6.2 Astra
+        contextWindow: 1050000
+        maxTokens: 128000
+      - id: gpt-6.1-sol
+        name: GPT-6.1 Sol
+        contextWindow: 1050000
+        maxTokens: 128000
+      - id: gpt-6-astra
+        name: GPT-6 Astra
+        contextWindow: 1050000
+        maxTokens: 128000
+      - id: codex-auto-review
+        name: Codex Auto Review
+      - id: gpt-5.5
+        name: GPT-5.5
+        contextWindow: 1050000
+        maxTokens: 128000
+      - id: gpt-5.6-sol
+        name: GPT-5.6 Sol
+        contextWindow: 1050000
+        maxTokens: 128000
+      - id: gpt-5.6-terra
+        name: GPT-5.6 Terra
+        contextWindow: 1050000
+        maxTokens: 128000
+      - id: gpt-6-sol
+        name: GPT-6 Sol
+        contextWindow: 1050000
+        maxTokens: 128000
+      # Anthropic Messages API
+      - id: claude-fable-5-2
+        name: Claude Fable 5.2
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-fable-5-1
+        name: Claude Fable 5.1
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-fable-5
+        name: Claude Fable 5
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-haiku-4-5-20251001
+        name: Claude Haiku 4.5 20251001
+        api: anthropic-messages
+        contextWindow: 200000
+        maxTokens: 64000
+      - id: claude-opus-4-6
+        name: Claude Opus 4.6
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-opus-4-7
+        name: Claude Opus 4.7
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-opus-4-8
+        name: Claude Opus 4.8
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-opus-5
+        name: Claude Opus 5
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-opus-5-5
+        name: Claude Opus 5.5
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-sonnet-4-6
+        name: Claude Sonnet 4.6
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-sonnet-5
+        name: Claude Sonnet 5
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      - id: claude-sonnet-5-5
+        name: Claude Sonnet 5.5
+        api: anthropic-messages
+        contextWindow: 1000000
+        maxTokens: 128000
+      # OpenAI Chat Completions API
+      - id: deepseek-v4.1-flash
+        name: DeepSeek V4.1 Flash
+        api: openai-completions
+      - id: glm-5.3
+        name: GLM 5.3
+        api: openai-completions
+      - id: glm-5.3-flash
+        name: GLM 5.3 Flash
+        api: openai-completions
