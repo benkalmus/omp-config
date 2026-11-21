@@ -1,10 +1,11 @@
 modelRoles:
-  default: openrouter/deepseek/deepseek-v4.1-flash-1017
-  slow: openrofter/openai/gpt-6.2-sol:high
+  default: openrouter/z-ai/glm-5.3-flash:high
+  slow: openrouter/deepseek/deepseek-v4.1-flash-1017:high
   smol: openrouter/z-ai/glm-5.3-flash:high
   advisor: openrouter/z-ai/glm-5.3-flash
   task: "@default"
   plan: "@slow"
+  vision: openrouter/deepseek/deepseek-v4.1-flash-1017
 prewalk:
   enabled: false
   auto: suggest
