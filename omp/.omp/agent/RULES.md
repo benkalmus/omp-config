@@ -126,7 +126,12 @@ t.Run("drops a failure", ...) // output: drops_a_failure
 ## Testing
 
 - A feature or bug fix starts with a test that defines the contract.
-- Write the fewest tests that cover the critical paths; each test is a maintenance cost.
+- Write the fewest tests that prove core workflows and meaningful failure paths.
+- Add edge-case tests for explicit contracts or plausible failures with material consumer impact.
+- Remove tests that only restate construction, forwarding, or internal dispatch without proving a consumer-visible outcome.
+- Keep parser and algorithm matrices at their owning layer. Consumer tests cover representative outcomes instead of replaying those matrices.
+- Prefer multi-step scenarios for stateful behavior, including reuse, extension, recovery, and preservation of existing state.
+- Report coverage changes after subtraction. Do not add low-value tests solely to restore a percentage.
 - Use `t.Context()`, not `context.Background()`.
 - Split a table entry across lines. Do not write a one-line table row.
 - Follow the test skeleton:
@@ -153,7 +158,7 @@ tests := []struct {
 }{...}
 ```
 
-- Do not assert on log output. A log is a side effect that changes freely; test the value or state the contract promises.
+- Do not assert on incidental diagnostic logs. Test audit records only when they are the component's promised output.
 
 ```go
 // Breaks
@@ -166,27 +171,9 @@ require.ErrorIs(t, err, ErrTaskFailed)
 - Reuse the existing test doubles and fixtures. Extend a shared mock in place when it lacks a field. Do not fork a copy for one test.
 - Prefer a real test store over a hand-rolled stub where one exists. It exercises the query path.
 - Prefer field-based assertions over closure callbacks.
-- One behavior gets one table of struct literals, with one assertion loop that applies uniformly: happy paths together, error cases together. Add a separate test only when setup, fixtures, or assertions genuinely differ, so the table body never branches.
+- Group cases in one table when setup, behavior, and assertions match. Use separate scenarios for distinct lifecycles.
 - Synchronize the phase a concurrent test asserts. Do not assert an exact winner unless the choosing phase is gated.
 
-```go
-// Breaks: one top-level test per case.
-func TestRunAll(t *testing.T) { ... }
-func TestRunFirst(t *testing.T) { ... }
-
-// Fixed: one table, happy and error cases split.
-tests := []struct {
-	name string
-	...
-	wantResult []int
-}{
-	{
-		name: "first-returns-one",
-		...
-		wantResult: []int{1},
-	},
-}
-```
 
 ## Code simplicity
 
