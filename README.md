@@ -1,6 +1,6 @@
-# pi-config
+# omp-config
 
-Stow package for [omp](https://omp.sh), the `oh-my-pi` coding agent. It mirrors the opencode setup where omp has an equivalent.
+Stow package for [omp](https://omp.sh), the `oh-my-pi` coding agent. It holds the global rules, subagent definitions, and runtime config.
 
 ## Quick start
 
@@ -13,7 +13,6 @@ make stow
 ## Layout
 
 ```text
-omp/.omp/agent/AGENTS.md
 omp/.omp/agent/APPEND_SYSTEM.md
 omp/.omp/agent/RULES.md
 omp/.omp/agent/WATCHDOG.md
@@ -62,19 +61,19 @@ omp config set hindsight.apiUrl http://localhost:8888
 
 ## Author-critic loop
 
-The opencode setup has one primary agent and three subagents. omp has no selectable primary agent, so the mapping is:
+The loop uses one main session and three task subagents. omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
 
-| opencode | omp | Why |
+| Role | omp | Why |
 |---|---|---|
-| `implementer` (primary) | `~/.omp/agent/APPEND_SYSTEM.md` | Appended to the main session prompt. Task subagents and advisors do not receive it. |
-| `critic-structure` (subagent) | `agents/critic-structure.md` | Read-only task agent, discovered by name. |
-| `critic-behavior` (subagent) | `agents/critic-behavior.md` | Read-only task agent with `bash` for test runs. |
-| `subtractor` (subagent) | `agents/subtractor.md` | Task agent with `blocking: true`, so it runs in the foreground. |
+| implementer | `~/.omp/agent/APPEND_SYSTEM.md` | Appended to the main session prompt. Task subagents and advisors do not receive it. |
+| critic-structure | `agents/critic-structure.md` | Read-only task agent, discovered by name. |
+| critic-behavior | `agents/critic-behavior.md` | Read-only task agent with `bash` for test runs. |
+| subtractor | `agents/subtractor.md` | Task agent with `blocking: true`, so it runs in the foreground. |
 | review annotations | `agents/critic-style.md` + `skills/rule-harvest/SKILL.md` | `critic-style` enforces a repository's `STYLE.md` when one exists; `rule-harvest` triages marker origin, discusses ambiguous clusters and conflicts with you, then proposes global `RULES.md` rules, managed skills, or memory. |
 
 `async.enabled` defaults to `true`, so the two critics return in the background and the user keeps talking to the implementer. The subtractor declares `blocking: true`, so nothing writes beside it.
 
-The opencode `permissions` block has no omp equivalent. omp restricts a task agent by its `tools` list. The global `bash.patterns` deny list in `config.yml` blocks inline scripts, `.env` reads, and destructive shell for every session. A tool the agent does not hold is unavailable. A shell pattern outside that list is still a contract rule in the agent body, not an enforcement point.
+omp has no `permissions` block. It restricts a task agent by its `tools` list. The global `bash.patterns` deny list in `config.yml` blocks inline scripts, `.env` reads, and destructive shell for every session. A tool the agent does not hold is unavailable. A shell pattern outside that list is still a contract rule in the agent body, not an enforcement point.
 
 `task.structured` is on in `config.yml`. Each subagent result is available at `agent://<id>` after the spawn returns.
 
@@ -86,7 +85,7 @@ The advisor is not a fourth critic. It attaches to the main session and steers t
 
 omp has no leader key, so each binding is one chord. Action ids come from `packages/tui/src/app-keybindings.ts`.
 
-| opencode | Key | omp action |
+| Previous action | Key | omp action |
 |---|---|---|
 | `session.list` | `Ctrl+S` | `app.session.resume` |
 | `model.list` | `Ctrl+O` | `app.model.selectTemporary` |
@@ -100,10 +99,9 @@ omp has no leader key, so each binding is one chord. Action ids come from `packa
 
 | File | Main session | Task subagent | Advisor |
 |---|---|---|---|
-| `~/.omp/agent/AGENTS.md` | yes | no | yes |
 | `~/.omp/agent/APPEND_SYSTEM.md` | yes | no | no |
 | `~/.omp/agent/RULES.md` | yes | yes | yes |
-| `.omp/AGENTS.md` (project) | yes | no | yes |
+| Project `AGENTS.md` | yes | no | yes |
 | `.omp/RULES.md` (project) | yes | yes | yes |
 | Agent definition body | no | yes, for that agent | no |
 | `WATCHDOG.md` / `WATCHDOG.yml` | no | no | yes |

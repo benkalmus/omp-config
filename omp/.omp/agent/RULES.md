@@ -1,26 +1,24 @@
-# Global rules
+These rules apply to every session and every subagent. This file is stowed from repo, find it there instead of edit `~/.omp/agent/RULES.md`.
 
-These rules apply to every session and every subagent, in every repository. They are stowed to `~/.omp/agent/RULES.md` from `pi-config`.
-
-`AGENTS.md` beside this file reaches the main session only. omp does not pass a file named `AGENTS.md` into spawned agents, and does pass this one. Rules a subagent must follow belong here.
-
-Repository-specific guidance belongs in that repository's `AGENTS.md`.
-
-Go-specific guidance below applies to Go repositories. Skip it elsewhere.
+Repository-specific guidance belongs in that repository's `AGENTS.md`. Go-specific guidance applies only to Go repositories.
 
 ## Writing style
 
+- Give the result first. Do not restate the request.
+- Write in plain English. Use common words over jargon. Use a technical term only when no simpler word exists. Write "use", not "utilize".
 - Write each sentence to its natural end. Do not wrap paragraphs.
+- One idea per sentence. Do not join two instructions with "and".
 - Prefer short lists over paragraphs when giving steps or options.
-- Prefer short sentences. Split a sentence at 20 words.
+- Prefer short sentences.
 - Use active voice. Write "The script deletes the file", not "The file is deleted by the script".
 - Keep one term per thing. Do not rotate synonyms for the same action.
 - State the action directly. Write "Run the script", not "You should run the script".
 - Name the referent instead of a pronoun that could mean two things.
+- Avoid stacked nouns used as adjectives. Rephrase with a verb.
 - Explain with code and context, not metaphor. When a design discussion turns abstract, show the smallest snippet that demonstrates the change.
 - End on the fact, not on commentary. A trailing `-ing` clause is a defect.
 - State the condition and the action instead of `never` and `always`.
-- Avoid these words: delve, tapestry, leverage, robust, seamless, pivotal, crucial, multifaceted, underscore, foster, bolster, navigate, realm, landscape, testament, facilitate, streamline.
+- Avoid these words: delve, tapestry, leverage, robust, seamless, pivotal, crucial, multifaceted, underscore, foster, bolster, navigate, realm, landscape, testament, facilitate, streamline, load-bearing, goldens.
 - Avoid these shapes: "It's not X, it's Y", "not only X but also Y", rule of three, "No X. No Y. Just Z.", a rhetorical question followed by its answer.
 - Do not nominalize. Write "launch the runner", not "the runner, launched".
 
@@ -34,6 +32,7 @@ Go-specific guidance below applies to Go repositories. Skip it elsewhere.
 
 - Read a file before editing it. This applies most to configs, JSON, YAML, and files the user changed.
 - Use `edit` for existing files. Use `write` for new files and full replacements only.
+- Do not use `write` to overwrite a system or service config. Use `edit`.
 - Read the target again before a full rewrite. Keep a copy of the prior content when the change is large.
 
 ## Security
@@ -41,6 +40,7 @@ Go-specific guidance below applies to Go repositories. Skip it elsewhere.
 - Treat `.env`, `secrets.*`, SSH keys, and credentials as hidden. Do not read them.
 - Do not read or print a secret to reason about it. Ask for the shape of the value instead.
 - Do not run `sudo`. Do not run commands as root.
+- When sudo is required, give the user the exact line to run.
 - Do not dump the environment with `env` or `printenv`.
 - Report a blocked action and its reason. Do not route around it with another tool, a command alias, or a script file.
 
@@ -64,6 +64,7 @@ Go-specific guidance below applies to Go repositories. Skip it elsewhere.
 - Run the repository's test command before implementation to pin expected behavior, and its coverage command after implementation to prove it.
 - Run the repository's lint, vet, and build commands before calling the work done.
 - Track the repository's size metric before and after. A swelling diff is a red flag.
+- Finish the implementation before capturing the lesson. Keep the two phases separate.
 
 ## Documentation
 
@@ -73,7 +74,7 @@ Go-specific guidance below applies to Go repositories. Skip it elsewhere.
 
 ```go
 var wg sync.WaitGroup
-for _ = range n {
+for range n {
 	wg.Go(func() {
 		// work
 	})
@@ -142,6 +143,18 @@ t.Run("drops a failure", ...) // output: drops_a_failure
 // Assert
 ```
 
+- A table-driven test adds the table steps:
+
+```go
+// Setup
+// Define testcases
+// For each testcase
+// Per testcase setup
+// Action
+// Assert
+```
+
+- Every test follows one of the two skeletons.
 - A phase label earns its place when the phase is not obvious, the setup is large, or one test has several actions and assertions. Do not label the table scaffolding (`// Define testcases`, `// per testcase setup`) unless the block is large.
 - A test expectation field names the value it expects, so the reader knows what is compared.
 
@@ -177,17 +190,18 @@ require.ErrorIs(t, err, ErrTaskFailed)
 
 ## Code simplicity
 
-- Keep cyclomatic complexity low. One function does one thing. Split before branching grows.
+- Keep cyclomatic complexity low. One function does one thing. Split before branching grows. Cyclomatic complexity counts branches inside one function; call depth is the other half.
+- Keep the path from a public entry to the work at minimal number of calls. Three or fewer call depths, beyond that request a user exception.
 - Change the fewest lines that solve the problem, then check every impacted caller.
 - Every field on a struct earns its place.
-- Use guard clauses and early returns; handle errors before the happy path. A new branch becomes a new function.
+- Flat code wins. Use guard clauses and early returns instead of nested if-else; handle errors before the happy path. A new branch becomes a new function. A branch that only selects a value stays in place.
 - Separate branching logic from assignments and transforms so the logic stands out.
 - Reuse before creating. Check for an existing struct, helper, or utility first, and start a design from a working precedent.
 - Separate stateful and stateless functions. Use methods only on a struct that holds meaningful state or dependencies.
 - Keep identity-carrying strings lowercase at rest. Display casing happens at the boundary.
 - Give a constrained string field a typed constant, and define the type above the struct it constrains.
 - Two enums that differ only by case are one vocabulary written twice. Collapse them. No mapping layer between identical concepts.
-- Do not carry an anonymous struct across a boundary, and do not pass a closure that another function unpacks.
+- Name functions instead of carrying anonymous functions around. Do not carry an anonymous struct across a boundary, and do not pass a closure that another function unpacks.
 - A generic component depends only on its functional inputs. It returns errors and state; it does not carry a logging hook, severity policy, or other external dependency from the layer it replaced.
 
 ```go
@@ -224,8 +238,8 @@ func NewPool(tasks []Task) *Pool {
 }
 ```
 
-- Prefer a direct call over a wrapper around a wrapper.
-- Measure touched files with gocyclo. New code stays at or below the complexity it replaces.
+- Prefer a direct call over a wrapper around a wrapper. Do not add a wrapper, higher-order function, or one-line helper to move a branch one level down. The branch still counts. Higher order methods are cognitively complex and difficult to follow, avoid them. An interface, or generics are a better approach.
+- Measure touched files with gocyclo. New code stays at or below the complexity it replaces. Count branches along the call chain, not only inside the entry function.
 - Report file duplication as a finding, at the top of the report.
 
 ## Design
