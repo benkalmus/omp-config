@@ -55,7 +55,7 @@ Go-specific guidance below applies to Go repositories. Skip it elsewhere.
 
 ## Git
 
-- Do not push, pull, fetch, rebase, merge, cherry-pick, or reset --hard.
+- Do not push, pull, fetch, cherry-pick, or reset --hard without user's explicit instructions.
 - Commit locally. Leave history rewriting and remote work to the user.
 
 ## Verification

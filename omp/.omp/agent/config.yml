@@ -44,20 +44,6 @@ bash:
       approval: deny
     - match: sudo *
       approval: deny
-    - match: git push*
-      approval: deny
-    - match: git pull*
-      approval: deny
-    - match: git fetch*
-      approval: deny
-    - match: git rebase*
-      approval: deny
-    - match: git merge*
-      approval: deny
-    - match: git cherry-pick*
-      approval: deny
-    - match: git reset --hard*
-      approval: deny
     - match: env
       approval: deny
     - match: env *

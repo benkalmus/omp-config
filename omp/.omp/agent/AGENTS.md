@@ -67,7 +67,7 @@ When you generate documents, comments, or prose, follow these rules.
 
 ## Git
 
-- Permission to push, pull, resolve conflicts, rebase, or merge blocked and denied.
+- Permission to push, pull, is blocked unless user allows it explicitly.
 
 ## Workflow
 
@@ -156,15 +156,16 @@ A test has this structure:
 A table-driven test adds the table steps:
 
 ```go
-// Initial setup (e.g test harness/framework)
+// Setup (e.g test harness/framework)
 // Define testcases
 // For each testcase
-// Per testcase setup (optional: when action needs fresh or specific setup)
+// Per testcase setup
 // Action
 // Assert
 ```
+- A phase label earns its place when the phase is not obvious, the setup is large, or one test has several actions and assertions. Do not label the table scaffolding (`// Define testcases`, `// per testcase setup`) unless the block is large.
 
-Every test you write or edit uses one of those two skeletons. Sections start with those directives. Do not branch between test cases. Do not branch between asserts. Split the test instead.
+- Every test you write or edit uses one of those two skeletons. Do not branch between test cases. Do not branch between asserts. Split the test instead.
 
 ## Code Simplicity
 
