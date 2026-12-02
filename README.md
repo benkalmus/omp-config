@@ -39,6 +39,17 @@ Stow links each file into `~/.omp/agent/` and `~/.config/hindsight/`. The Makefi
 
 ## Setup
 
+### This branch: Mnemopi
+
+This branch uses Mnemopi with `llmMode: smol` and `scoping: per-project-tagged`.
+Mnemopi stores memories in local SQLite. LLM calls use omp-managed model credentials, including GitHub Copilot.
+Embeddings run locally. This setup needs no OpenRouter key or Hindsight server.
+Project memories stay scoped to the working directory. Recall also includes explicitly saved global memories.
+
+### At-home setup on `main`: Hindsight
+
+The Hindsight setup below stays intact for `main`. Keep this branch's Mnemopi overrides separate when rebasing onto `main`.
+
 omp needs only the stow in Quick start. The Hindsight memory server needs one more step, after `make stow` has linked `omp/.config/hindsight/` to `~/.config/hindsight/`:
 
 ```sh

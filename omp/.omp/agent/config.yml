@@ -90,13 +90,10 @@ compaction:
 dev:
   autoqaConsent: denied
 memory:
-  backend: hindsight
-hindsight:
-  apiUrl: http://localhost:8888
-  retainMode: last-turn
-power:
-  sleepPrevention: off
-
+  backend: mnemopi
+mnemopi:
+  llmMode: smol
+  scoping: per-project-tagged
 modelPresets:
   deepseek:
     modelRoles:
