@@ -36,7 +36,7 @@ omp needs only the stow in Quick start. The Hindsight memory server needs one mo
 ```sh
 cp ~/.config/hindsight/.env.example ~/.config/hindsight/.env
 # fill in HINDSIGHT_API_LLM_API_KEY=<your OpenRouter key>
-docker compose --env-file .env -f ~/.config/hindsight/docker-compose.yml up -d
+docker compose -f ~/.config/hindsight/docker-compose.yml up -d
 curl -fsS http://localhost:8888/health
 ```
 

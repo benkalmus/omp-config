@@ -6,7 +6,7 @@ omp talks to a Hindsight server on `http://localhost:8888`.
 
 ```sh
 cp .env.example .env       # fill in HINDSIGHT_API_LLM_API_KEY
-docker compose --env-file .env up -d
+docker compose up -d
 curl -fsS http://localhost:8888/health
 ```
 
