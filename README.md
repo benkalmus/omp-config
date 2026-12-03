@@ -13,6 +13,9 @@ make stow
 ## Layout
 
 ```text
+omp/.config/omp-telegram/config.toml
+omp/.config/omp-telegram/env.example
+omp/.config/systemd/user/omp-telegram.service
 omp/.omp/agent/APPEND_SYSTEM.md
 omp/.omp/agent/RULES.md
 omp/.omp/agent/WATCHDOG.md
@@ -48,6 +51,73 @@ omp config set hindsight.apiUrl http://localhost:8888
 ```
 
 `.env` is gitignored; `.env.example` is tracked. The first image pull is about 9 GB. The server keeps no auth token, so omp needs no key itself; the key lives only inside the container.
+
+## Telegram bridge
+
+`omp-telegram` is a separate daemon that drives omp over RPC protocol v2 from Telegram. It is not an omp plugin, so `omp plugin install` cannot install it. Source: [fcying/omp-telegram](https://github.com/fcying/omp-telegram). This config targets v0.15.3.
+
+The binary and runtime state stay outside the repo. Only the config and the unit are tracked here.
+
+| Path | Tracked | Purpose |
+|---|---|---|
+| `~/tool/omp-telegram/omp-telegram` | no | release binary |
+| `~/.config/omp-telegram/config.toml` | yes, via stow | bridge settings |
+| `~/.config/omp-telegram/env` | no | bot token and allowlists, mode 0600 |
+| `~/.config/systemd/user/omp-telegram.service` | yes, via stow | user unit |
+| `~/.local/share/omp-telegram` | no | database, logs, attachments |
+| `~/omp-telegram/workspaces` | no | default workspace root |
+
+Install the release binary and verify the checksum before extracting:
+
+```sh
+mkdir -p ~/tool/omp-telegram
+curl -fsSL -o /tmp/omp-telegram.txz \
+  https://github.com/fcying/omp-telegram/releases/download/v0.15.3/omp-telegram-linux-amd64.txz
+sha256sum /tmp/omp-telegram.txz
+# compare against the amd64 line in the release SHA256SUMS
+tar -xJf /tmp/omp-telegram.txz -C ~/tool/omp-telegram
+~/tool/omp-telegram/omp-telegram -v
+```
+
+After `make stow`, create the env file from the example and fill in the token and numeric Telegram IDs:
+
+```sh
+cp ~/.config/omp-telegram/env.example ~/.config/omp-telegram/env
+chmod 600 ~/.config/omp-telegram/env
+```
+
+Validate and start:
+
+```sh
+~/tool/omp-telegram/omp-telegram -c ~/.config/omp-telegram/config.toml --check
+systemctl --user daemon-reload
+systemctl --user enable --now omp-telegram.service
+loginctl enable-linger "$USER"
+```
+
+`--check` validates the config and finds the `omp` executable. It does not test the Telegram token or model auth. Linger keeps the unit running after logout and across reboots.
+
+Useful commands from the phone: `/new <path>`, `/move <abs path>`, `/resume [id]`, `/bindings`, `/status`, `/model`, `/thinking`, `/compact`, `/stop`, `/queue`, `/followup`, `/export`, `/help`.
+
+Operate it with:
+
+```sh
+systemctl --user status omp-telegram.service
+journalctl --user -u omp-telegram -f
+systemctl --user restart omp-telegram.service
+```
+
+Security notes:
+
+- `allowed_users` and `allowed_chats` must be set to your numeric IDs. An empty list leaves the bot unusable by design.
+- The token stays in `~/.config/omp-telegram/env`. Never commit it.
+- `progress_mode = "verbose"` sends unredacted tool arguments to Telegram. Keep `summary` unless you need the detail.
+- Only one poller may use a bot token. Do not run a webhook alongside the service.
+
+Troubleshooting:
+
+- `omp.binary executable not found`: the unit PATH lacks the binary. Keep the absolute `binary` path in `config.toml` and the `Environment=PATH=` line in the unit.
+- Bot silent after a fresh clone: `make stow` must have linked `config.toml`, and `env` must exist with mode 0600.
 
 ## Runtime toggles
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=omp Telegram bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/home/benkalmus/.config/omp-telegram/env
+Environment=PATH=/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/benkalmus/tool/omp-telegram/omp-telegram -c /home/benkalmus/.config/omp-telegram/config.toml
+WorkingDirectory=/home/benkalmus
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
