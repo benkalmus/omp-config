@@ -1,7 +1,7 @@
 modelRoles:
-  default: github-copilot/gpt-6.1-sol
-  slow: github-copilot/gpt-6.2-astra-1m
-  smol: github-copilot/gpt-6-luna:xhigh
+  default: github-copilot/gpt-6.1-sol-1m
+  slow: github-copilot/gpt-6.2-astra
+  smol: github-copilot/gpt-6-luna-1m
   advisor: github-copilot/gpt-6.1-terra-1m:xhigh
   task: "@default"
   plan: "@slow"
