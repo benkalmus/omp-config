@@ -12,6 +12,8 @@ prewalk:
 ask:
   enabled: true
   notify: "off"
+tui:
+  screen: fullscreen
 task:
   structured: true
   enableLsp: true

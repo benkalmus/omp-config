@@ -23,3 +23,14 @@ app.agents.hub: Alt+A
 app.model.select: Alt+M
 app.plan.toggle: Alt+Shift+P
 app.history.search: Ctrl+R
+
+# Vim-style transcript scrolling
+app.transcript.pageUp: Ctrl+B
+app.transcript.pageDown: Ctrl+F
+app.transcript.halfPageUp: [PageUp, Ctrl+U]
+app.transcript.halfPageDown: [PageDown, Ctrl+D]
+tui.editor.cursorLeft: Left
+tui.editor.cursorRight: Right
+tui.editor.deleteToLineStart: []
+tui.editor.deleteCharForward: Delete
+app.exit: []
