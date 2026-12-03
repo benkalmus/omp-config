@@ -10,7 +10,7 @@ app.model.selectTemporary: Ctrl+O
 app.tools.expand: Alt+O
 
 # opencode session.new
-app.session.new: Ctrl+N
+#app.session.new: Ctrl+N
 
 # opencode session.toggle.thinking, which omp defaults to Ctrl+T
 app.thinking.toggle: Ctrl+Y
