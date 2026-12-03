@@ -14,6 +14,7 @@ ask:
   notify: "off"
 tui:
   screen: fullscreen
+  mouse: true
 task:
   structured: true
   enableLsp: true
