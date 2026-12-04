@@ -1,6 +1,6 @@
 modelRoles:
   default: openrouter/deepseek/deepseek-v4.1-flash-1017
-  slow: routerhub/gpt-6.1-sol
+  slow: openrouter/deepseek/deepseek-v4.1-flash-1017
   smol: openrouter/deepseek/deepseek-v4-flash
   advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
   task: "@default"
