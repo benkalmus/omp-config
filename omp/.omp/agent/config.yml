@@ -10,7 +10,7 @@ prewalk:
   enabled: false
   auto: suggest
 ask:
-  enabled: true
+  enabled: false
   notify: "off"
 tui:
   screen: fullscreen
@@ -92,6 +92,8 @@ memory:
   backend: hindsight
 hindsight:
   apiUrl: http://localhost:8888
+power:
+  sleepPrevention: off
 modelPresets:
   deepseek:
     modelRoles:
