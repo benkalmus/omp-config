@@ -1,7 +1,7 @@
 modelRoles:
   default: openrouter/deepseek/deepseek-v4.1-flash-1017
   slow: openrouter/deepseek/deepseek-v4.1-flash-1017
-  smol: openrouter/deepseek/deepseek-v4-flash
+  smol: openrouter/thinkingmachines/inkling-2-mini
   advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
   task: "@default"
   plan: "@slow"
