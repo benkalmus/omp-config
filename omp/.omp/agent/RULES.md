@@ -250,7 +250,19 @@ func NewPool(tasks []Task) *Pool {
 - Define a shared interface in its own package, and import it from every consumer.
 - Optimize for the reader who maintains the code, not the author.
 - Fix the underlying pattern, not only the symptom.
-- Question and scrutinize the design and iterate with the user. The design should be extensible and anticipate future changes. 
+- An architectural choice is a negotiation that ends only with the user's decision. State the decision in one sentence before writing code.
+- Present at least two real alternatives, the principle each implies, and the consequences for storage growth, failure behavior, scaling, contract stability, and maintenance.
+- Ground the consequences in evidence: what is persisted, which callers exist, what already grows, what is bounded. Once chosen, name the accepted cost explicitly.
+- Remove the code a decision makes unnecessary. Relocating complexity is not resolving it.
+- Delete unused machinery. Do not preserve it for a hypothetical future feature.
+- A stage is deterministic: it branches on its input, never on job type, caller origin, or a stage list passed alongside the work.
+
+## State assertions
+
+- When a path requires a particular state, assert it at the boundary that requires it and fail hard.
+- Do not substitute a weaker value for the required one. A display name or a provider ref is not an internal identity.
+- A fallback hides the emitter's bug. An error exposes it, so the emitter can be fixed.
+- Validate only at the boundary that needs the state. A dispatcher dispatches; it does not inspect or validate its payload.
 
 ## Comments
 
