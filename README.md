@@ -54,7 +54,7 @@ omp config set hindsight.apiUrl http://localhost:8888
 
 ## Telegram bridge
 
-`omp-telegram` is a separate daemon that drives omp over RPC protocol v2 from Telegram. It is not an omp plugin, so `omp plugin install` cannot install it. Source: [fcying/omp-telegram](https://github.com/fcying/omp-telegram). This config targets v0.15.3.
+`omp-telegram` is a separate daemon that drives omp over RPC protocol v2 from Telegram. It is not an omp plugin, so `omp plugin install` cannot install it. Source: [fcying/omp-telegram](https://github.com/fcying/omp-telegram). This config targets v0.16.0.
 
 The binary and runtime state stay outside the repo. Only the config and the unit are tracked here.
 
@@ -72,7 +72,7 @@ Install the release binary and verify the checksum before extracting:
 ```sh
 mkdir -p ~/tool/omp-telegram
 curl -fsSL -o /tmp/omp-telegram.txz \
-  https://github.com/fcying/omp-telegram/releases/download/v0.15.3/omp-telegram-linux-amd64.txz
+  https://github.com/fcying/omp-telegram/releases/download/v0.16.0/omp-telegram-linux-amd64.txz
 sha256sum /tmp/omp-telegram.txz
 # compare against the amd64 line in the release SHA256SUMS
 tar -xJf /tmp/omp-telegram.txz -C ~/tool/omp-telegram
@@ -116,7 +116,7 @@ Security notes:
 
 Troubleshooting:
 
-- `omp.binary executable not found`: the unit PATH lacks the binary. Keep the absolute `binary` path in `config.toml` and the `Environment=PATH=` line in the unit.
+- `omp.binary executable not found`: the unit PATH lacks the binary. `binary = "omp"` resolves through `PATH`, so point `Environment=PATH=` at the directory that holds omp on that machine.
 - Bot silent after a fresh clone: `make stow` must have linked `config.toml`, and `env` must exist with mode 0600.
 
 ## Runtime toggles

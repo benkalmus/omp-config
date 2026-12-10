@@ -1,4 +1,4 @@
-# Bridge config for omp-telegram v0.15.3.
+# Bridge config for omp-telegram v0.16.0.
 # Secrets live in ~/.config/omp-telegram/env, never here.
 
 [telegram]
@@ -8,7 +8,7 @@ allowed_chats = ["${OMP_TELEGRAM_ALLOWED_CHATS}"]
 progress_mode = "summary"
 
 [omp]
-binary = "/home/linuxbrew/.linuxbrew/bin/omp"
+binary = "omp"
 args_labels = ["Default"]
 migration_extension = false
 auto_session_name = false
@@ -18,8 +18,8 @@ mode = "denylist"
 deny = ["OMP_TELEGRAM_BOT_TOKEN"]
 
 [storage]
-data_dir = "/home/benkalmus/.local/share/omp-telegram"
-workspace_root = "/home/benkalmus/omp-telegram/workspaces"
+data_dir = "${HOME}/.local/share/omp-telegram"
+workspace_root = "${HOME}/omp-telegram/workspaces"
 database_retention_days = 90
 
 [worker]

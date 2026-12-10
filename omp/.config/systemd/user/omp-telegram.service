@@ -5,10 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=/home/benkalmus/.config/omp-telegram/env
+EnvironmentFile=%h/.config/omp-telegram/env
 Environment=PATH=/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/home/benkalmus/tool/omp-telegram/omp-telegram -c /home/benkalmus/.config/omp-telegram/config.toml
-WorkingDirectory=/home/benkalmus
+ExecStart=%h/tool/omp-telegram/omp-telegram -c %h/.config/omp-telegram/config.toml
+WorkingDirectory=%h
 Restart=always
 RestartSec=5
 StandardOutput=journal
