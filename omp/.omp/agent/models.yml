@@ -110,3 +110,55 @@ providers:
       - id: glm-5.3-flash
         name: GLM 5.3 Flash
         api: openai-completions
+
+  llama-cpp:
+    baseUrl: http://cachyos:9900/v1
+    api: openai-completions
+    apiKey: noop
+    compat:
+      supportsDeveloperRole: false
+    models:
+      - id: qwen4-unbound-llamacpp
+        name: Qwen4 35B-A3B Unbound v1.1 (llama.cpp)
+        reasoning: true
+        input: [text, image]
+        contextWindow: 393216
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      - id: qwen4-unbound-strata
+        name: Qwen4 35B-A3B Unbound v1.1 (Strata)
+        reasoning: true
+        input: [text]
+        contextWindow: 393216
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      - id: inkling-mini-llamacpp
+        name: Inkling 2 Mini (llama.cpp)
+        reasoning: true
+        input: [text, image]
+        contextWindow: 393216
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      - id: inkling-mini-strata
+        name: Inkling 2 Mini (Strata)
+        reasoning: true
+        input: [text]
+        contextWindow: 393216
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }

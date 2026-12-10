@@ -92,3 +92,75 @@ memory:
   backend: hindsight
 hindsight:
   apiUrl: http://localhost:8888
+modelPresets:
+  deepseek:
+    modelRoles:
+      default: openrouter/deepseek/deepseek-v4.1-flash-1017
+      slow: routerhub/gpt-6.1-sol
+      smol: openrouter/deepseek/deepseek-v4-flash
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
+      task: "@default"
+      plan: "@slow"
+      vision: openrouter/deepseek/deepseek-v4.1-flash-1017
+    defaultThinkingLevel: high
+  gemini4:
+    modelRoles:
+      default: openrouter/deepseek/deepseek-v4.1-flash-1017
+      slow: routerhub/gpt-6.1-sol
+      smol: openrouter/deepseek/deepseek-v4-flash
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
+      task: "@default"
+      plan: "@slow"
+      vision: openrouter/deepseek/deepseek-v4.1-flash-1017
+    defaultThinkingLevel: high
+  local-qwen4-strata:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
+      smol: llama-cpp/qwen4-unbound-strata
+      advisor: llama-cpp/inkling-mini-strata
+      task: "@default"
+      plan: "@slow"
+      vision: llama-cpp/qwen4-unbound-strata
+    defaultThinkingLevel: high
+  local-qwen4-llamacpp:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-llamacpp
+      slow: llama-cpp/qwen4-unbound-llamacpp
+      smol: llama-cpp/qwen4-unbound-llamacpp
+      advisor: llama-cpp/inkling-mini-llamacpp
+      task: "@default"
+      plan: "@slow"
+      vision: llama-cpp/qwen4-unbound-llamacpp
+    defaultThinkingLevel: high
+  local-inkling-strata:
+    modelRoles:
+      default: llama-cpp/inkling-mini-strata
+      slow: llama-cpp/inkling-mini-strata
+      smol: llama-cpp/inkling-mini-strata
+      advisor: llama-cpp/qwen4-unbound-strata
+      task: "@default"
+      plan: "@slow"
+      vision: llama-cpp/inkling-mini-strata
+    defaultThinkingLevel: high
+  local-inkling-llamacpp:
+    modelRoles:
+      default: llama-cpp/inkling-mini-llamacpp
+      slow: llama-cpp/inkling-mini-llamacpp
+      smol: llama-cpp/inkling-mini-llamacpp
+      advisor: llama-cpp/qwen4-unbound-llamacpp
+      task: "@default"
+      plan: "@slow"
+      vision: llama-cpp/inkling-mini-llamacpp
+    defaultThinkingLevel: high
+  local-qwen4:
+    modelRoles:
+      default: openrouter/deepseek/deepseek-v4.1-flash-1017
+      slow: routerhub/gpt-6.1-sol
+      smol: openrouter/deepseek/deepseek-v4-flash
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
+      task: "@default"
+      plan: "@slow"
+      vision: openrouter/deepseek/deepseek-v4.1-flash-1017
+    defaultThinkingLevel: high
+defaultThinkingLevel: high
