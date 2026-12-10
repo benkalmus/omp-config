@@ -156,6 +156,26 @@ modelPresets:
       plan: "@slow"
       vision: llama-cpp/inkling-mini-llamacpp
     defaultThinkingLevel: high
+  local-tess-llamacpp:
+    modelRoles:
+      default: llama-cpp/tess-4.5-llamacpp
+      slow: llama-cpp/tess-4.5-llamacpp
+      smol: llama-cpp/tess-4.5-llamacpp
+      advisor: llama-cpp/qwen4-unbound-llamacpp
+      task: "@default"
+      plan: "@slow"
+      vision: llama-cpp/tess-4.5-llamacpp
+    defaultThinkingLevel: high
+  local-tess-strata:
+    modelRoles:
+      default: llama-cpp/tess-4.5-strata
+      slow: llama-cpp/tess-4.5-strata
+      smol: llama-cpp/tess-4.5-strata
+      advisor: llama-cpp/qwen4-unbound-strata
+      task: "@default"
+      plan: "@slow"
+      vision: llama-cpp/tess-4.5-strata
+    defaultThinkingLevel: high
   local-qwen4:
     modelRoles:
       default: openrouter/deepseek/deepseek-v4.1-flash-1017
