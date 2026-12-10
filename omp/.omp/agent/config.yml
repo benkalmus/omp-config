@@ -136,11 +136,10 @@ display:
 dev:
   autoqaConsent: denied
 memory:
-  backend: hindsight
-hindsight:
-  apiUrl: http://localhost:8888
-  retainMode: last-turn
-  recallMaxTokens: 2048
+  backend: mnemopi
+mnemopi:
+  llmMode: smol
+  scoping: per-project-tagged
 power:
   sleepPrevention: idle
 modelPresets:
