@@ -92,6 +92,7 @@ memory:
   backend: hindsight
 hindsight:
   apiUrl: http://localhost:8888
+  retainMode: last-turn
 power:
   sleepPrevention: off
 modelPresets:
