@@ -144,7 +144,7 @@ providers:
         name: Inkling 2 Mini (llama.cpp)
         reasoning: true
         input: [text, image]
-        contextWindow: 393216
+        contextWindow: 262144
         maxTokens: 32768
         thinking:
           mode: effort
