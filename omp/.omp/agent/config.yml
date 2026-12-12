@@ -121,7 +121,7 @@ modelPresets:
       default: llama-cpp/qwen4-unbound-strata
       slow: llama-cpp/qwen4-unbound-strata
       smol: llama-cpp/qwen4-unbound-strata
-      advisor: llama-cpp/inkling-mini-strata
+      advisor: llama-cpp/inkling2mini-strata
       task: "@default"
       plan: "@slow"
       vision: llama-cpp/qwen4-unbound-strata
@@ -131,30 +131,30 @@ modelPresets:
       default: llama-cpp/qwen4-unbound-llamacpp
       slow: llama-cpp/qwen4-unbound-llamacpp
       smol: llama-cpp/qwen4-unbound-llamacpp
-      advisor: llama-cpp/inkling-mini-llamacpp
+      advisor: llama-cpp/inkling2mini-llamacpp
       task: "@default"
       plan: "@slow"
       vision: llama-cpp/qwen4-unbound-llamacpp
     defaultThinkingLevel: high
-  local-inkling-strata:
+  local-inkling2mini-strata:
     modelRoles:
-      default: llama-cpp/inkling-mini-strata
-      slow: llama-cpp/inkling-mini-strata
-      smol: llama-cpp/inkling-mini-strata
+      default: llama-cpp/inkling2mini-strata
+      slow: llama-cpp/inkling2mini-strata
+      smol: llama-cpp/inkling2mini-strata
       advisor: llama-cpp/qwen4-unbound-strata
       task: "@default"
       plan: "@slow"
-      vision: llama-cpp/inkling-mini-strata
+      vision: llama-cpp/inkling2mini-strata
     defaultThinkingLevel: high
-  local-inkling-llamacpp:
+  local-inkling2mini-llamacpp:
     modelRoles:
-      default: llama-cpp/inkling-mini-llamacpp
-      slow: llama-cpp/inkling-mini-llamacpp
-      smol: llama-cpp/inkling-mini-llamacpp
+      default: llama-cpp/inkling2mini-llamacpp
+      slow: llama-cpp/inkling2mini-llamacpp
+      smol: llama-cpp/inkling2mini-llamacpp
       advisor: llama-cpp/qwen4-unbound-llamacpp
       task: "@default"
       plan: "@slow"
-      vision: llama-cpp/inkling-mini-llamacpp
+      vision: llama-cpp/inkling2mini-llamacpp
     defaultThinkingLevel: high
   local-tess-llamacpp:
     modelRoles:
