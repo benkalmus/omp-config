@@ -1,11 +1,11 @@
 modelRoles:
-  default: openrouter/deepseek/deepseek-v4.1-flash-1017
-  slow: openrouter/deepseek/deepseek-v4.1-flash-1017
-  smol: openrouter/thinkingmachines/inkling-2-mini
-  advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
+  default: openrouter/deepseek/deepseek-v4.1-flash-1214
+  slow: openrouter/deepseek/deepseek-v4.1-flash-1214
+  smol: openrouter/thinkingmachines/inkling-2-small
+  advisor: "@default"
   task: "@default"
   plan: "@slow"
-  vision: openrouter/deepseek/deepseek-v4.1-flash-1017
+  vision: "@default"
 prewalk:
   enabled: false
   auto: suggest
@@ -24,9 +24,10 @@ astGrep:
   enabled: true
 advisor:
   enabled: true
-symbolPreset: unicode
+symbolPreset: nerd
 composer:
   shape: pi
+  tokenRate: false
 theme:
   dark: titanium
   light: light
@@ -98,92 +99,64 @@ power:
 modelPresets:
   deepseek:
     modelRoles:
-      default: openrouter/deepseek/deepseek-v4.1-flash-1017
-      slow: routerhub/gpt-6.1-sol
-      smol: openrouter/deepseek/deepseek-v4-flash
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
+      default: openrouter/deepseek/deepseek-v4.1-flash-1214
+      slow: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: openrouter/thinkingmachines/inkling-2-small
+      advisor: "@default"
       task: "@default"
       plan: "@slow"
-      vision: openrouter/deepseek/deepseek-v4.1-flash-1017
-    defaultThinkingLevel: high
+      vision: "@default"
+    defaultThinkingLevel: auto
   gemini4:
     modelRoles:
-      default: openrouter/deepseek/deepseek-v4.1-flash-1017
-      slow: routerhub/gpt-6.1-sol
-      smol: openrouter/deepseek/deepseek-v4-flash
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
+      default: openrouter/google/gemini-4-hydrogen
+      slow: openrouter/google/gemini-4-neon
+      smol: openrouter/thinkingmachines/inkling-2-small
+      advisor: "@default"
       task: "@default"
       plan: "@slow"
-      vision: openrouter/deepseek/deepseek-v4.1-flash-1017
-    defaultThinkingLevel: high
+      vision: "@default"
+    defaultThinkingLevel: auto
   local-qwen4-strata:
     modelRoles:
       default: llama-cpp/qwen4-unbound-strata
       slow: llama-cpp/qwen4-unbound-strata
       smol: llama-cpp/qwen4-unbound-strata
-      advisor: llama-cpp/inkling2mini-strata
+      advisor: "@default"
       task: "@default"
       plan: "@slow"
-      vision: llama-cpp/qwen4-unbound-strata
-    defaultThinkingLevel: high
-  local-qwen4-llamacpp:
-    modelRoles:
-      default: llama-cpp/qwen4-unbound-llamacpp
-      slow: llama-cpp/qwen4-unbound-llamacpp
-      smol: llama-cpp/qwen4-unbound-llamacpp
-      advisor: llama-cpp/inkling2mini-llamacpp
-      task: "@default"
-      plan: "@slow"
-      vision: llama-cpp/qwen4-unbound-llamacpp
-    defaultThinkingLevel: high
+      vision: "@default"
+    defaultThinkingLevel: auto
   local-inkling2mini-strata:
     modelRoles:
       default: llama-cpp/inkling2mini-strata
       slow: llama-cpp/inkling2mini-strata
       smol: llama-cpp/inkling2mini-strata
-      advisor: llama-cpp/qwen4-unbound-strata
+      advisor: "@default"
       task: "@default"
       plan: "@slow"
-      vision: llama-cpp/inkling2mini-strata
-    defaultThinkingLevel: high
-  local-inkling2mini-llamacpp:
-    modelRoles:
-      default: llama-cpp/inkling2mini-llamacpp
-      slow: llama-cpp/inkling2mini-llamacpp
-      smol: llama-cpp/inkling2mini-llamacpp
-      advisor: llama-cpp/qwen4-unbound-llamacpp
-      task: "@default"
-      plan: "@slow"
-      vision: llama-cpp/inkling2mini-llamacpp
-    defaultThinkingLevel: high
-  local-tess-llamacpp:
-    modelRoles:
-      default: llama-cpp/tess-4.5-llamacpp
-      slow: llama-cpp/tess-4.5-llamacpp
-      smol: llama-cpp/tess-4.5-llamacpp
-      advisor: llama-cpp/qwen4-unbound-llamacpp
-      task: "@default"
-      plan: "@slow"
-      vision: llama-cpp/tess-4.5-llamacpp
-    defaultThinkingLevel: high
+      vision: "@default"
+    defaultThinkingLevel: auto
   local-tess-strata:
     modelRoles:
       default: llama-cpp/tess-4.5-strata
       slow: llama-cpp/tess-4.5-strata
       smol: llama-cpp/tess-4.5-strata
-      advisor: llama-cpp/qwen4-unbound-strata
+      advisor: "@default"
       task: "@default"
       plan: "@slow"
-      vision: llama-cpp/tess-4.5-strata
-    defaultThinkingLevel: high
+      vision: "@default"
+    defaultThinkingLevel: auto
   local-qwen4:
     modelRoles:
-      default: openrouter/deepseek/deepseek-v4.1-flash-1017
-      slow: routerhub/gpt-6.1-sol
-      smol: openrouter/deepseek/deepseek-v4-flash
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
+      smol: llama-cpp/qwen4-unbound-strata
+      advisor: "@default"
       task: "@default"
       plan: "@slow"
-      vision: openrouter/deepseek/deepseek-v4.1-flash-1017
-    defaultThinkingLevel: high
-defaultThinkingLevel: high
+      vision: "@default"
+    defaultThinkingLevel: auto
+defaultThinkingLevel: auto
+colorBlindMode: false
+modelPreset: deepseek
