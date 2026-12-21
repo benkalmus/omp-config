@@ -63,6 +63,7 @@ Repository-specific guidance belongs in that repository's `AGENTS.md`. Go-specif
 - After a change, read the file back and check the logs.
 - Run the repository's test command before implementation to pin expected behavior, and its coverage command after implementation to prove it.
 - Run the repository's lint, vet, and build commands before calling the work done.
+- Capture deterministic complexity and size metrics before the first edit and compare after the final edit (`astcheck -dir <pkg>` for Go; `radon`/`ruff` for Python; `eslint`/`biome` complexity for TS/JS; or `lizard`/`scc` otherwise). If the required metric tool is missing on a new machine, repo, or language, install or bootstrap it first before editing so regressions in cyclomatic/cognitive complexity, call depth, and size are always measured.
 - Track the repository's size metric before and after. A swelling diff is a red flag.
 - Finish the implementation before capturing the lesson. Keep the two phases separate.
 
