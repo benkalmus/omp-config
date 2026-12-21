@@ -469,6 +469,15 @@ type scopeCheck struct {
 func (s scopeCheck) validateA() bool { return s.limit > 0 }
 func (s scopeCheck) validateB() bool { return s.limit < 10 }
 
+type bodyOnlyData struct {
+	key string
+	val int
+}
+
+type multiCallerOpts struct {
+	flag bool
+}
+
 type sharedItem struct {
 	key string
 }
@@ -485,8 +494,34 @@ func wideHelper(ctx context.Context, a, b, c, d, e, f, g int) int {
 	return a + b + c + d + e + f + g
 }
 
+func callerForBag() int {
+	return useBag(oneShotBag{a: 1, b: "x"})
+}
+
 func useBag(b oneShotBag) int {
 	return b.a
+}
+
+func useBodyDataA() int {
+	d := bodyOnlyData{key: "a", val: 1}
+	return d.val
+}
+
+func useBodyDataB() int {
+	items := []bodyOnlyData{{key: "b", val: 2}}
+	return len(items)
+}
+
+func runWithOpts(o multiCallerOpts) bool {
+	return o.flag
+}
+
+func callerOptsA() bool {
+	return runWithOpts(multiCallerOpts{flag: true})
+}
+
+func callerOptsB() bool {
+	return runWithOpts(multiCallerOpts{flag: false})
 }
 
 func useDTO(r dtoRecord) string {
@@ -499,6 +534,10 @@ func UseOptions(o ExportedOptions) string {
 
 func UseHolder(h holder) int {
 	return len(h.items)
+}
+
+func makeHolder() holder {
+	return holder{items: []sharedItem{{key: "k"}}}
 }
 `
 	if err := os.WriteFile(filepath.Join(dir, "sample.go"), []byte(source), 0o644); err != nil {
@@ -513,11 +552,10 @@ func UseHolder(h holder) int {
 	if got.MaxParams != 7 {
 		t.Errorf("MaxParams = %d, want 7 (excluding context.Context)", got.MaxParams)
 	}
-	if got.SingleUseStructCount != 2 {
-		t.Fatalf("SingleUseStructCount = %d, want 2 (oneShotBag, holder); got %+v", got.SingleUseStructCount, got.SingleUseStructs)
+	if got.SingleUseStructCount != 1 {
+		t.Fatalf("SingleUseStructCount = %d, want 1 (oneShotBag only); got %+v", got.SingleUseStructCount, got.SingleUseStructs)
 	}
-	gotNames := []string{got.SingleUseStructs[0].Name, got.SingleUseStructs[1].Name}
-	if !slices.Equal(gotNames, []string{"oneShotBag", "holder"}) {
-		t.Errorf("SingleUseStructs = %v, want [oneShotBag holder]", gotNames)
+	if got.SingleUseStructs[0].Name != "oneShotBag" {
+		t.Errorf("SingleUseStructs[0].Name = %q, want oneShotBag", got.SingleUseStructs[0].Name)
 	}
 }
