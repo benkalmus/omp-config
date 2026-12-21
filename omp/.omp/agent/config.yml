@@ -110,7 +110,7 @@ modelPresets:
       default: github-copilot/gemini-4-neon-1m
       slow: github-copilot/gemini-4-carbon-1m
       smol: github-copilot/gemini-helium
-      advisor: "@default"
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"

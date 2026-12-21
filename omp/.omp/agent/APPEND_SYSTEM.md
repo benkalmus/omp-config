@@ -48,9 +48,12 @@ Stop and wait for approval. If the work continues an already approved plan witho
 
 Follow `## Code simplicity`, `## Comments`, `## Naming`, `## Testing`, and `## Go idioms` in `~/.omp/agent/RULES.md`.
 
-- **Follow the constraint hierarchy when goals collide:** correctness and behavioral invariance > readability and flat structure (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`) > raw line count. Never pack signatures onto 150-char lines or strip domain comments to chase a line count.
-- **One-rework ceiling:** Write the cleanest decomposition on your first edit, inspect `[astcheck-guard]` feedback, and make at most one focused follow-up edit if a threshold is exceeded. If two constraints still conflict, stop and surface the tradeoff to the user instead of looping.
-- For full-file refactors, prefer one clean `write` after reading the file instead of chaining multiple partial `edit` retries.
+- **Design-by-subtraction check (before editing):**
+  1. *Boundary:* Keep each layer's policy/IO in its own package; never export a symbol with one in-package caller or solely for tests.
+  2. *Subtraction:* Unify shared mechanics cleanly (no parallel loops, no mutable half-initialized parameter bags, no >6-param helpers, no one-time-use 0-method structs created solely to wrap one helper call, no `error` mode switches, no slices allocated solely for logging).
+  3. *API & tests:* Keep one source of truth for state (no contradictory fields), enforce postconditions locally (sort/dedupe), design structs for additive extension (metadata/redaction), and test all failure paths plus deep immutability.
+- **Constraint hierarchy:** correctness & behavioral invariance > readability & flat structure (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`, unexported `param_count <= 6`, `single_use_struct_count == 0`) > raw line count. Never pack signatures onto 150-char lines or strip domain comments.
+- **Fast, targeted edits:** On large existing files (>250 lines), use `edit` to replace only the changed functions instead of rewriting whole files with `write`. Batch edits per file and do not run `gofmt` or `go test` between intermediate edits. Keep a one-rework ceiling on `[astcheck-guard]` feedback.
 - Avoid sentinel-string overloading (`key == ""` as a mode switch) and boolean mode flags that branch repeatedly inside one helper; split into two small, flat functions instead.
 - Preserve established behavior, non-obvious domain comments, and existing test structure (table-driven tests, dash-case subtest names) unless a criterion replaces them.
 - Delete helpers, types, and constants in the defining package that lost their last caller.
@@ -58,10 +61,10 @@ Follow `## Code simplicity`, `## Comments`, `## Naming`, `## Testing`, and `## G
 
 ## Phase 3: One Batched Verification Gate & Commit
 
-Run build, vet, race tests (use `-race` on modified package(s) and non-race `go test` on broader parent packages), and the final complexity metric check in **one batched shell command** after your final edit:
+Skip redundant pre-edit `go test -race` runs. After your final edit, run `gofmt -w` on touched Go files, `go build`, `go vet`, scoped `go test -race` (plus non-race `go test` on broader parent packages), and `astcheck` in **one batched shell command**:
 
-- Targets for touched code: `max_cyclomatic <= 10`, `max_cognitive <= 15`, `max_entry_call_depth <= 3`, `pass_through_count == 0`, `spaced_subtests == []`, and minimal closures / `func(...)` parameters.
-- Commit only the changes for this task once green. Leave the user's unrelated uncommitted changes untouched.
+- Targets for touched code: `max_cyclomatic <= 10`, `max_cognitive <= 15`, `max_entry_call_depth <= 3`, unexported `param_count <= 6`, `single_use_struct_count == 0`, `pass_through_count == 0`, `spaced_subtests == []`, and minimal closures / `func(...)` parameters.
+- Produce a **single clean atomic commit** for this task once green (use `git commit --amend` if a follow-up fix is needed). Leave the user's unrelated uncommitted changes untouched.
 
 ## Delivery Report
 

@@ -8,7 +8,16 @@ interface FuncMetric {
 	line: number;
 	cyclomatic: number;
 	cognitive: number;
+	param_count?: number;
+	exported?: boolean;
 	pass_through: boolean;
+}
+
+interface SingleUseStruct {
+	file: string;
+	line: number;
+	name: string;
+	sig_refs: number;
 }
 
 interface SpacedSubtest {
@@ -21,7 +30,10 @@ interface AstReport {
 	max_cyclomatic?: number;
 	max_cognitive?: number;
 	max_entry_call_depth?: number;
+	max_params?: number;
 	pass_through_count?: number;
+	single_use_struct_count?: number;
+	single_use_structs?: SingleUseStruct[];
 	functions?: FuncMetric[];
 	spaced_subtests?: SpacedSubtest[];
 }
@@ -89,33 +101,46 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 				continue;
 			}
 
+			const isTestFile = rel.endsWith("_test.go");
 			const cyc = rep.max_cyclomatic ?? 0;
 			const cog = rep.max_cognitive ?? 0;
-			const depth = rep.max_entry_call_depth ?? 0;
 			const pt = rep.pass_through_count ?? 0;
+			const singleUse = rep.single_use_structs ?? [];
 			const spaced = rep.spaced_subtests ?? [];
 			const functions = rep.functions ?? [];
 
+			// Note: astcheck -file still computes max_entry_call_depth across the entire
+			// package (including untouched sibling files), so only per-file metrics are
+			// checked on single-file edits; full package depth is verified in Phase 3.
 			const violations: string[] = [];
-			for (const fn of functions) {
-				if (fn.cyclomatic > 10 || fn.cognitive > 15) {
-					violations.push(`${fn.name}@L${fn.line} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
+			if (!isTestFile) {
+				for (const fn of functions) {
+					if (fn.cyclomatic > 10 || fn.cognitive > 15) {
+						violations.push(`${fn.name}@L${fn.line} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
+					}
+					if (fn.pass_through) {
+						violations.push(`${fn.name}@L${fn.line} (pass-through wrapper)`);
+					}
+					if (!fn.exported && (fn.param_count ?? 0) > 6) {
+						violations.push(
+							`${fn.name}@L${fn.line} (params=${fn.param_count}, max 6; use cohesive scope struct or Options/Config struct)`
+						);
+					}
 				}
-				if (fn.pass_through) {
-					violations.push(`${fn.name}@L${fn.line} (pass-through wrapper)`);
+				if (cyc > 10 && !functions.some(fn => fn.cyclomatic > 10)) {
+					violations.push(`max_cyclomatic=${cyc} (max 10)`);
 				}
-			}
-			if (cyc > 10 && !functions.some(fn => fn.cyclomatic > 10)) {
-				violations.push(`max_cyclomatic=${cyc} (max 10)`);
-			}
-			if (cog > 15 && !functions.some(fn => fn.cognitive > 15)) {
-				violations.push(`max_cognitive=${cog} (max 15)`);
-			}
-			if (pt > 0 && !functions.some(fn => fn.pass_through)) {
-				violations.push(`pass_through_count=${pt} (must be 0)`);
-			}
-			if (depth > 3) {
-				violations.push(`max_entry_call_depth=${depth} (max 3)`);
+				if (cog > 15 && !functions.some(fn => fn.cognitive > 15)) {
+					violations.push(`max_cognitive=${cog} (max 15)`);
+				}
+				if (pt > 0 && !functions.some(fn => fn.pass_through)) {
+					violations.push(`pass_through_count=${pt} (must be 0)`);
+				}
+				for (const s of singleUse) {
+					violations.push(
+						`${s.name}@L${s.line} (single-use struct with 0 methods and ${s.sig_refs} sig ref; remove one-shot parameter bag or give it cohesive methods)`
+					);
+				}
 			}
 			for (const s of spaced) {
 				violations.push(`L${s.line} spaced t.Run ${JSON.stringify(s.name)}`);
@@ -123,7 +148,7 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 
 			if (violations.length > 0) {
 				notes.push(
-					`FIX ${rel} (max_cyc=${cyc} max_cog=${cog} depth=${depth} pass_through=${pt}): ${violations.slice(0, 6).join("; ")}`
+					`FIX ${rel} (max_cyc=${cyc} max_cog=${cog} pass_through=${pt} single_use=${singleUse.length}): ${violations.slice(0, 6).join("; ")}`
 				);
 			}
 		}
