@@ -34,10 +34,11 @@ type FuncMetric struct {
 	Lines       int    `json:"lines"`
 	Cyclomatic  int    `json:"cyclomatic"`
 	Cognitive   int    `json:"cognitive"`
+	ParamCount  int    `json:"param_count"`
 	FuncParams  int    `json:"func_params"`
 	Closures    int    `json:"closures"`
 	PassThrough bool   `json:"pass_through"`
-	exported    bool
+	Exported    bool   `json:"exported"`
 	singleCall  bool
 }
 
@@ -47,24 +48,34 @@ type SpacedSubtest struct {
 	Name string `json:"name"`
 }
 
+type SingleUseStruct struct {
+	File    string `json:"file"`
+	Line    int    `json:"line"`
+	Name    string `json:"name"`
+	SigRefs int    `json:"sig_refs"`
+}
+
 type Report struct {
-	RootDir           string          `json:"root_dir"`
-	ProductionFiles   int             `json:"production_files"`
-	TestFiles         int             `json:"test_files"`
-	ProductionLines   int             `json:"production_lines"`
-	TestLines         int             `json:"test_lines"`
-	FuncCount         int             `json:"func_count"`
-	MaxCyclomatic     int             `json:"max_cyclomatic"`
-	TotalCyclomatic   int             `json:"total_cyclomatic"`
-	MaxCognitive      int             `json:"max_cognitive"`
-	TotalCognitive    int             `json:"total_cognitive"`
-	MaxEntryCallDepth int             `json:"max_entry_call_depth"`
-	FuncParamCount    int             `json:"func_param_count"`
-	FuncFieldCount    int             `json:"func_field_count"`
-	ClosureCount      int             `json:"closure_count"`
-	PassThroughCount  int             `json:"pass_through_count"`
-	SpacedSubtests    []SpacedSubtest `json:"spaced_subtests,omitempty"`
-	Functions         []FuncMetric    `json:"functions"`
+	RootDir              string            `json:"root_dir"`
+	ProductionFiles      int               `json:"production_files"`
+	TestFiles            int               `json:"test_files"`
+	ProductionLines      int               `json:"production_lines"`
+	TestLines            int               `json:"test_lines"`
+	FuncCount            int               `json:"func_count"`
+	MaxCyclomatic        int               `json:"max_cyclomatic"`
+	TotalCyclomatic      int               `json:"total_cyclomatic"`
+	MaxCognitive         int               `json:"max_cognitive"`
+	TotalCognitive       int               `json:"total_cognitive"`
+	MaxEntryCallDepth    int               `json:"max_entry_call_depth"`
+	MaxParams            int               `json:"max_params"`
+	FuncParamCount       int               `json:"func_param_count"`
+	FuncFieldCount       int               `json:"func_field_count"`
+	ClosureCount         int               `json:"closure_count"`
+	PassThroughCount     int               `json:"pass_through_count"`
+	SingleUseStructCount int               `json:"single_use_struct_count"`
+	SingleUseStructs     []SingleUseStruct `json:"single_use_structs,omitempty"`
+	SpacedSubtests       []SpacedSubtest   `json:"spaced_subtests,omitempty"`
+	Functions            []FuncMetric      `json:"functions"`
 }
 
 type walkState struct {
@@ -74,8 +85,19 @@ type walkState struct {
 	packages map[string]*packageData
 }
 
+type structDecl struct {
+	file   string
+	line   int
+	name   string
+	hasTag bool
+}
+
 type packageData struct {
-	funcs []*funcInfo
+	funcs           []*funcInfo
+	structs         []structDecl
+	methodReceivers map[string]int
+	sigTypeRefs     map[string]int
+	fieldTypeRefs   map[string]int
 }
 
 type packageIndex struct {
@@ -122,14 +144,17 @@ func analyzeDir(root, fileFilter string) (Report, error) {
 	}
 
 	functions := make([]FuncMetric, 0)
+	singleUse := make([]SingleUseStruct, 0)
 	for _, pkg := range st.packages {
 		metrics, depth := analyzePackage(pkg)
 		functions = append(functions, metrics...)
+		singleUse = append(singleUse, findSingleUseStructs(pkg)...)
 		if depth > st.report.MaxEntryCallDepth {
 			st.report.MaxEntryCallDepth = depth
 		}
 	}
 	targetFuncs := filterFunctionsByFile(functions, fileFilter)
+	targetSingleUse := filterSingleUseStructsByFile(singleUse, fileFilter)
 	aggregateReport(&st.report, targetFuncs)
 	sort.Slice(targetFuncs, func(i, j int) bool {
 		if targetFuncs[i].File != targetFuncs[j].File {
@@ -141,6 +166,8 @@ func analyzeDir(root, fileFilter string) (Report, error) {
 		return targetFuncs[i].Name < targetFuncs[j].Name
 	})
 	st.report.Functions = targetFuncs
+	st.report.SingleUseStructs = targetSingleUse
+	st.report.SingleUseStructCount = len(targetSingleUse)
 	st.report.SpacedSubtests = filterSubtestsByFile(st.report.SpacedSubtests, fileFilter)
 	return st.report, nil
 }
@@ -173,6 +200,19 @@ func filterSubtestsByFile(subs []SpacedSubtest, filter string) []SpacedSubtest {
 	for _, sub := range subs {
 		if matchesFileFilter(sub.File, filter) {
 			out = append(out, sub)
+		}
+	}
+	return out
+}
+
+func filterSingleUseStructsByFile(items []SingleUseStruct, filter string) []SingleUseStruct {
+	if filter == "" {
+		return items
+	}
+	out := make([]SingleUseStruct, 0, len(items))
+	for _, item := range items {
+		if matchesFileFilter(item.File, filter) {
+			out = append(out, item)
 		}
 	}
 	return out
@@ -226,7 +266,11 @@ func (st *walkState) parseGoFile(path string) error {
 	pkgDir := filepath.Dir(rel)
 	pkg := st.packages[pkgDir]
 	if pkg == nil {
-		pkg = &packageData{}
+		pkg = &packageData{
+			methodReceivers: make(map[string]int),
+			sigTypeRefs:     make(map[string]int),
+			fieldTypeRefs:   make(map[string]int),
+		}
 		st.packages[pkgDir] = pkg
 	}
 	st.inspectDecls(pkg, rel, file)
@@ -239,8 +283,10 @@ func (st *walkState) inspectDecls(pkg *packageData, rel string, file *ast.File) 
 		switch d := decl.(type) {
 		case *ast.GenDecl:
 			st.report.FuncFieldCount += countFuncFields(d)
+			recordStructDecls(st.fset, rel, d, pkg)
 		case *ast.FuncDecl:
 			pkg.funcs = append(pkg.funcs, inspectFuncDecl(st.fset, rel, d, imports))
+			recordFuncTypeUsage(d, pkg)
 		}
 	}
 }
@@ -257,7 +303,7 @@ func analyzePackage(pkg *packageData) ([]FuncMetric, int) {
 	metrics := make([]FuncMetric, len(pkg.funcs))
 	for i, info := range pkg.funcs {
 		m := info.metric
-		m.PassThrough = m.singleCall && !m.exported && callers[i] <= 1
+		m.PassThrough = m.singleCall && !m.Exported && callers[i] <= 1
 		metrics[i] = m
 	}
 	return metrics, maxEntryDepth(entryTargets, adjacency)
@@ -343,6 +389,7 @@ func aggregateReport(rep *Report, funcs []FuncMetric) {
 		rep.TotalCognitive += m.Cognitive
 		rep.MaxCyclomatic = max(rep.MaxCyclomatic, m.Cyclomatic)
 		rep.MaxCognitive = max(rep.MaxCognitive, m.Cognitive)
+		rep.MaxParams = max(rep.MaxParams, m.ParamCount)
 		rep.FuncParamCount += m.FuncParams
 		rep.ClosureCount += m.Closures
 		if m.PassThrough {
@@ -447,8 +494,9 @@ func inspectFuncDecl(fset *token.FileSet, rel string, fd *ast.FuncDecl, imports 
 		Line:       start,
 		Lines:      end - start + 1,
 		Cyclomatic: 1,
+		ParamCount: countNonContextParams(fd.Type.Params),
 		FuncParams: countFuncParams(fd.Type.Params),
-		exported:   fd.Name.IsExported(),
+		Exported:   fd.Name.IsExported(),
 	}
 	info := &funcInfo{
 		metric:   m,
@@ -482,6 +530,29 @@ func funcDeclName(fd *ast.FuncDecl) string {
 	return name
 }
 
+func countNonContextParams(params *ast.FieldList) int {
+	if params == nil {
+		return 0
+	}
+	total := 0
+	for _, field := range params.List {
+		if isContextType(field.Type) {
+			continue
+		}
+		total += max(len(field.Names), 1)
+	}
+	return total
+}
+
+func isContextType(expr ast.Expr) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Context" {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == "context"
+}
+
 func countFuncParams(params *ast.FieldList) int {
 	if params == nil {
 		return 0
@@ -494,6 +565,117 @@ func countFuncParams(params *ast.FieldList) int {
 		total += max(len(field.Names), 1)
 	}
 	return total
+}
+
+func recordStructDecls(fset *token.FileSet, rel string, gd *ast.GenDecl, pkg *packageData) {
+	if gd.Tok != token.TYPE {
+		return
+	}
+	for _, spec := range gd.Specs {
+		ts, ok := spec.(*ast.TypeSpec)
+		if !ok {
+			continue
+		}
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok {
+			continue
+		}
+		recordFieldListTypeRefs(st.Fields, pkg.fieldTypeRefs)
+		if ts.Name.IsExported() {
+			continue
+		}
+		pkg.structs = append(pkg.structs, structDecl{
+			file:   rel,
+			line:   fset.Position(ts.Pos()).Line,
+			name:   ts.Name.Name,
+			hasTag: hasSerializationTag(st.Fields),
+		})
+	}
+}
+
+func hasSerializationTag(fields *ast.FieldList) bool {
+	if fields == nil {
+		return false
+	}
+	for _, f := range fields.List {
+		if f.Tag == nil {
+			continue
+		}
+		v := f.Tag.Value
+		if strings.Contains(v, "json:") || strings.Contains(v, "yaml:") ||
+			strings.Contains(v, "mapstructure:") || strings.Contains(v, "db:") ||
+			strings.Contains(v, "toml:") || strings.Contains(v, "xml:") {
+			return true
+		}
+	}
+	return false
+}
+
+func recordFuncTypeUsage(fd *ast.FuncDecl, pkg *packageData) {
+	if fd.Recv != nil && len(fd.Recv.List) > 0 {
+		recv := recvTypeName(fd.Recv.List[0].Type)
+		if recv != "" {
+			pkg.methodReceivers[recv]++
+		}
+	}
+	seen := make(map[string]bool)
+	collectFieldListTypes(fd.Type.Params, seen)
+	collectFieldListTypes(fd.Type.Results, seen)
+	for name := range seen {
+		pkg.sigTypeRefs[name]++
+	}
+}
+
+func recordFieldListTypeRefs(fields *ast.FieldList, counts map[string]int) {
+	seen := make(map[string]bool)
+	collectFieldListTypes(fields, seen)
+	for name := range seen {
+		counts[name]++
+	}
+}
+
+func collectFieldListTypes(fields *ast.FieldList, seen map[string]bool) {
+	if fields == nil {
+		return
+	}
+	for _, f := range fields.List {
+		collectExprTypeNames(f.Type, seen)
+	}
+}
+
+func collectExprTypeNames(expr ast.Expr, seen map[string]bool) {
+	if expr == nil {
+		return
+	}
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if _, isSel := n.(*ast.SelectorExpr); isSel {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok {
+			seen[id.Name] = true
+		}
+		return true
+	})
+}
+
+func findSingleUseStructs(pkg *packageData) []SingleUseStruct {
+	out := make([]SingleUseStruct, 0)
+	for _, s := range pkg.structs {
+		if s.hasTag || pkg.methodReceivers[s.name] > 0 || pkg.fieldTypeRefs[s.name] > 0 {
+			continue
+		}
+		sigRefs := pkg.sigTypeRefs[s.name]
+		if sigRefs > 1 {
+			continue
+		}
+		out = append(out, SingleUseStruct{
+			File:    s.file,
+			Line:    s.line,
+			Name:    s.name,
+			SigRefs: sigRefs,
+		})
+	}
+	return out
 }
 
 func importAliases(file *ast.File) map[string]bool {

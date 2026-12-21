@@ -7,6 +7,7 @@ advisors:
     scope: main
     reviewMode: agent-end
     syncBacklog: strict
+    includeReasoning: false
     maxNotesPerUpdate: 2
     tools: [read]
     instructions: |

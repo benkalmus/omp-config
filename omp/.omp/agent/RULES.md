@@ -244,7 +244,7 @@ func TestPlanner_PriorityOrder(t *testing.T) {
 - Keep cyclomatic complexity low. One function does one thing. Split before branching grows. Cyclomatic complexity counts branches inside one function; call depth is the other half.
 - Keep the path from a public entry to the work at minimal number of calls. Three or fewer call depths, beyond that request a user exception.
 - Change the fewest lines that solve the problem, then check every impacted caller.
-- Every field on a struct earns its place.
+- Every field on a struct earns its place, and every struct earns its lifetime. Do not create one-time-use parameter-bag or wrapper structs (0 methods, used for a single helper call or test setup) solely to satisfy a parameter-count limit; that hides complexity behind indirection. For wide constructors (when callers are in scope), use an idiomatic `Config`/`Options` struct; for shared internal state across multiple steps, use an unexported scope struct that owns cohesive methods.
 - Constraint hierarchy when goals collide: correctness and behavioral invariance > readability and flat structure (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`) > raw line count. Never pack multiple parameters onto 150-char lines or strip non-obvious domain comments just to shave lines.
 - Flat code wins. Use guard clauses and early returns instead of nested if-else; handle errors before the happy path. A new branch becomes a new function. A branch that only selects a value stays in place.
 - Do not overload an empty string (`key == ""`) as a mode sentinel or pass a boolean mode flag that branches repeatedly inside one helper; split into two small functions or use a small unexported scope struct instead.

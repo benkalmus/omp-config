@@ -12,13 +12,15 @@ For worked production examples of the target code shape, apply `~/.omp/agent/RUL
 - Silent fallbacks, swallowed errors, or defensive no-ops that mask an invalid state instead of failing hard at the boundary (`RULES.md` `## State assertions`).
 - Missing before/after complexity verification, or missing or failing build/vet/test results in the transcript.
 
-## 2. Elegance and subtraction
+## 2. Architecture, elegance, and subtraction
 
-- **Sentinel-string overloading or boolean mode flags:** overloading `key == ""` as a mode switch, or branching repeatedly on a `bool` flag inside one helper instead of splitting into small functions or a focused unexported scope struct (`RULES.md` `## Code simplicity`).
-- **Two names or two derivations for one concept:** a new symbol that forwards to or re-derives a value another component already owns.
-- **One-caller forwarding wrapper or dead code:** a helper with one caller that only forwards/rebinds arguments, or dead helpers left behind after refactoring.
-- **Line-count gaming:** collapsing multi-parameter signatures onto >150-char lines or stripping non-obvious domain comments just to shrink line count.
-- **Excessive complexity or nesting:** modified functions exceeding `cyclomatic > 10`, `cognitive > 15`, entry-point call depth `> 3`, avoidable `func(...)` parameters, or nested closures.
+- **Package boundary & dependency direction:** one lifecycle layer's policy or I/O placed in another layer's package, or symbols exported with a single in-package caller / solely for tests.
+- **Caller Test (subtract vs. slice):** did the change delete complexity for callers, or just relocate it into parallel loops, mutable half-initialized parameter bags, >6-parameter helpers, one-time-use 0-method wrapper structs, or net production-line bloat?
+- **Next-Case Test & API invariants:** can the design absorb one realistic additive extension (e.g., a new variant or per-entry metadata) without breaking callers? Flag representable invalid states (e.g., encoding one condition in two mutable fields) and documented postconditions (e.g., sorted output) not enforced by the function itself.
+- **Mode flags & sentinel overloading:** sentinel strings (`key == ""`), boolean mode flags (`skip bool`, `(res, ok, err)`), or input `error` parameters used as a mode switch.
+- **Two names or two derivations for one concept:** a new symbol that forwards to or re-derives a value another component already owns, or a one-caller forwarding wrapper.
+- **Line-count gaming & formatting:** collapsing multi-parameter signatures onto >150-char lines, stripping domain comments, or unformatted Go (`gofmt`).
+- **Excessive complexity or nesting:** modified functions exceeding `cyclomatic > 10`, `cognitive > 15`, entry-point call depth `> 3`, unexported `param_count > 6`, `single_use_struct_count > 0`, avoidable `func(...)` parameters, or nested closures.
 
 ## 3. Style and test hygiene
 

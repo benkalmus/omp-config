@@ -446,3 +446,78 @@ func F12() {}
 		t.Errorf("Functions[11].Name = %q, want F12", got.Functions[11].Name)
 	}
 }
+
+func TestAnalyzeDirParamsAndSingleUseStructs(t *testing.T) {
+	dir := t.TempDir()
+	source := `package sample
+
+import "context"
+
+type oneShotBag struct {
+	a int
+	b string
+}
+
+type dtoRecord struct {
+	ID string ` + "`json:\"id\"`" + `
+}
+
+type scopeCheck struct {
+	limit int
+}
+
+func (s scopeCheck) validateA() bool { return s.limit > 0 }
+func (s scopeCheck) validateB() bool { return s.limit < 10 }
+
+type sharedItem struct {
+	key string
+}
+
+type holder struct {
+	items []sharedItem
+}
+
+type ExportedOptions struct {
+	Name string
+}
+
+func wideHelper(ctx context.Context, a, b, c, d, e, f, g int) int {
+	return a + b + c + d + e + f + g
+}
+
+func useBag(b oneShotBag) int {
+	return b.a
+}
+
+func useDTO(r dtoRecord) string {
+	return r.ID
+}
+
+func UseOptions(o ExportedOptions) string {
+	return o.Name
+}
+
+func UseHolder(h holder) int {
+	return len(h.items)
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "sample.go"), []byte(source), 0o644); err != nil {
+		t.Fatalf("write sample.go: %v", err)
+	}
+
+	got, err := analyzeDir(dir, "")
+	if err != nil {
+		t.Fatalf("analyzeDir: %v", err)
+	}
+
+	if got.MaxParams != 7 {
+		t.Errorf("MaxParams = %d, want 7 (excluding context.Context)", got.MaxParams)
+	}
+	if got.SingleUseStructCount != 2 {
+		t.Fatalf("SingleUseStructCount = %d, want 2 (oneShotBag, holder); got %+v", got.SingleUseStructCount, got.SingleUseStructs)
+	}
+	gotNames := []string{got.SingleUseStructs[0].Name, got.SingleUseStructs[1].Name}
+	if !slices.Equal(gotNames, []string{"oneShotBag", "holder"}) {
+		t.Errorf("SingleUseStructs = %v, want [oneShotBag holder]", gotNames)
+	}
+}
