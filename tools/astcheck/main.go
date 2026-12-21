@@ -697,6 +697,12 @@ func countBoolOps(expr ast.Expr) int {
 }
 
 func countBoolSequence(expr ast.Expr, parent token.Token) int {
+	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		return countBoolSequence(e.X, parent)
+	case *ast.UnaryExpr:
+		return countBoolSequence(e.X, parent)
+	}
 	binary, ok := expr.(*ast.BinaryExpr)
 	if !ok || (binary.Op != token.LAND && binary.Op != token.LOR) {
 		return 0

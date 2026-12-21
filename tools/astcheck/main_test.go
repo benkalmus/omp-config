@@ -201,6 +201,28 @@ outer:
 			wantSpacedSubtests:   0,
 		},
 		{
+			name: "cognitive-paren-and-not",
+			files: map[string]string{
+				"cognitive.go": `package cognitive
+
+func F(a, b bool) {
+	if (a && b) {
+		return
+	}
+	if !(a && b) {
+		return
+	}
+}
+`,
+			},
+			wantMaxCyclomatic:    5,
+			wantMaxCognitive:     4,
+			wantMaxEntryDepth:    0,
+			wantPassThroughCount: 0,
+			wantFuncParamCount:   0,
+			wantSpacedSubtests:   0,
+		},
+		{
 			name: "pass-through-callers",
 			files: map[string]string{
 				"callers.go": `package callers
