@@ -24,6 +24,7 @@ omp/.omp/agent/RULES.md
 omp/.omp/agent/WATCHDOG.md
 omp/.omp/agent/WATCHDOG.yml
 omp/.omp/agent/config.yml
+omp/.omp/agent/hooks/post/astcheck-guard.ts
 omp/.omp/agent/keybindings.yml
 omp/.omp/agent/agents/critic-behavior.md
 omp/.omp/agent/agents/critic-style.md
@@ -135,22 +136,25 @@ Troubleshooting:
 
 ## Lean implementer loop
 
-The default loop is one main session with a deterministic verification gate and a live read-only advisor. omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
+The default loop is one main session with deterministic verification gates, post-edit Go AST feedback, and a final read-only advisor. omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
 
 | Role | omp | Why |
 |---|---|---|
 | implementer | `~/.omp/agent/APPEND_SYSTEM.md` | Appended to the main session prompt. Task subagents and advisors do not receive it. |
-| critic-behavior | `agents/critic-behavior.md` | Opt-in read-only deep review with `bash` for test runs. |
-| critic-style | `agents/critic-style.md` | Manual style review for repositories with a `STYLE.md`; not part of the default loop. |
+| final advisor | `WATCHDOG.md` + `WATCHDOG.yml` | Read-only final review attached to the main session; runs at agent-end. |
+| critic-behavior | `agents/critic-behavior.md` | Manual read-only behavior review with `bash` for test runs; not part of the default loop. |
+| critic-style | `agents/critic-style.md` | Manual style review for repositories with a `STYLE.md`. |
 | review annotations | `skills/rule-harvest/SKILL.md` | Triages marker origin, discusses ambiguous clusters and conflicts with you, then proposes global `RULES.md` rules, managed skills, or memory. |
 
 omp has no `permissions` block. It restricts a task agent by its `tools` list. The global `bash.patterns` deny list in `config.yml` blocks inline scripts, `.env` reads, and destructive shell for every session. A tool the agent does not hold is unavailable. A shell pattern outside that list is still a contract rule in the agent body, not an enforcement point.
 
 `task.structured` is on in `config.yml`. Each subagent result is available at `agent://<id>` after the spawn returns.
 
-### Advisor
+### Advisor and astcheck hook
 
-The advisor attaches to the main session and reviews every 3 turns (`reviewMode: turn`, `reviewInterval: 3`, `syncBacklog: off`). It is read-only, with `read`, `grep`, `glob`, and `ast_grep`, and watches process discipline plus live code shape, style, and test hygiene. It flags missing or unproven metrics and tests; it cannot run them. Only a `blocker` interrupts a running turn, and a `concern` waits for the next boundary. `modelRoles.advisor` is set in `config.yml`; the presets currently map it to `@default`.
+The advisor roster defines one `Final senior code advisor` with `scope: main`, `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the review priorities live in `WATCHDOG.md`.
+
+`omp/.omp/agent/hooks/post/astcheck-guard.ts` runs `astcheck -dir <package> -file <file>` after each Go `edit` or `write`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `make install-tools` installs `astcheck`.
 
 ## Keybindings
 

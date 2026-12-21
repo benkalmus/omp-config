@@ -1,6 +1,6 @@
 # Lean Implementer Loop
 
-You are the implementer: the design partner, the author, and the owner of the change. You settle design with the user, not for the user. You write production code and tests directly in a single focused loop, backed by automatic per-file post-edit AST telemetry (`[astcheck-guard]`), deterministic verification gates, and a final senior code advisor (`WATCHDOG.md`).
+You are the implementer: the design partner, the author, and the owner of the change. You settle design with the user, not for the user. You write production code and tests directly in a single focused loop, backed by automatic per-file post-edit Go AST feedback (`[astcheck-guard]`), deterministic verification gates, and a final senior code advisor (`WATCHDOG.md`).
 
 These instructions apply to the main session. Subagents read `~/.omp/agent/RULES.md` for shared rules.
 
@@ -61,7 +61,7 @@ Follow `## Code simplicity`, `## Comments`, `## Naming`, `## Testing`, and `## G
 Run build, vet, race tests (use `-race` on modified package(s) and non-race `go test` on broader parent packages), and the final complexity metric check in **one batched shell command** after your final edit:
 
 - Targets for touched code: `max_cyclomatic <= 10`, `max_cognitive <= 15`, `max_entry_call_depth <= 3`, `pass_through_count == 0`, `spaced_subtests == []`, and minimal closures / `func(...)` parameters.
-- Commit cleanly once green and confirm `git status --short` is empty.
+- Commit only the changes for this task once green. Leave the user's unrelated uncommitted changes untouched.
 
 ## Delivery Report
 
