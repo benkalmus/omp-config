@@ -1,7 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { basename, join, resolve } from "node:path";
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
+import { existsSync } from "node:fs";
 
 interface FuncMetric {
 	file: string;
@@ -19,10 +18,9 @@ interface SpacedSubtest {
 }
 
 interface AstReport {
-	production_lines?: number;
-	test_lines?: number;
 	max_cyclomatic?: number;
 	max_cognitive?: number;
+	max_entry_call_depth?: number;
 	pass_through_count?: number;
 	hotspots?: FuncMetric[];
 	spaced_subtests?: SpacedSubtest[];
@@ -64,43 +62,44 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 			const absPath = resolve(ctx.cwd, rel);
 			if (!existsSync(absPath)) continue;
 
-			const tmpDir = mkdtempSync(join(tmpdir(), "astcheck-file-"));
+			const res = await pi.exec("astcheck", ["-dir", dirname(absPath), "-file", basename(absPath)], { cwd: ctx.cwd });
+			if (res.code !== 0 || !res.stdout) continue;
+
+			let rep: AstReport;
 			try {
-				copyFileSync(absPath, join(tmpDir, basename(absPath)));
-				const res = await pi.exec("astcheck", ["-dir", tmpDir], { cwd: ctx.cwd });
-				if (res.code !== 0 || !res.stdout) continue;
-
-				const rep = JSON.parse(res.stdout) as AstReport;
-				const lines = (rep.production_lines ?? 0) + (rep.test_lines ?? 0);
-				const cyc = rep.max_cyclomatic ?? 0;
-				const cog = rep.max_cognitive ?? 0;
-				const pt = rep.pass_through_count ?? 0;
-				const spaced = rep.spaced_subtests ?? [];
-
-				const violations: string[] = [];
-				for (const h of rep.hotspots ?? []) {
-					if (h.cyclomatic > 10 || h.cognitive > 15) {
-						violations.push(`${h.name}@L${h.line} (cyc=${h.cyclomatic}, cog=${h.cognitive})`);
-					}
-					if (h.pass_through) {
-						violations.push(`${h.name}@L${h.line} (pass-through wrapper)`);
-					}
-				}
-				for (const s of spaced) {
-					violations.push(`L${s.line} spaced t.Run "${s.name}"`);
-				}
-
-				if (violations.length === 0) {
-					notes.push(`OK ${rel}: lines=${lines} max_cyc=${cyc} max_cog=${cog} pass_through=${pt} spaced=${spaced.length}`);
-				} else {
-					notes.push(
-						`FIX ${rel} (lines=${lines} max_cyc=${cyc} max_cog=${cog}): ${violations.slice(0, 6).join("; ")}`
-					);
-				}
+				rep = JSON.parse(res.stdout) as AstReport;
 			} catch {
-				// Ignore transient parse errors on partial edits
-			} finally {
-				rmSync(tmpDir, { recursive: true, force: true });
+				continue;
+			}
+
+			const cyc = rep.max_cyclomatic ?? 0;
+			const cog = rep.max_cognitive ?? 0;
+			const depth = rep.max_entry_call_depth ?? 0;
+			const pt = rep.pass_through_count ?? 0;
+			const spaced = rep.spaced_subtests ?? [];
+
+			const violations: string[] = [];
+			for (const h of rep.hotspots ?? []) {
+				if (h.cyclomatic > 10 || h.cognitive > 15) {
+					violations.push(`${h.name}@L${h.line} (cyc=${h.cyclomatic}, cog=${h.cognitive})`);
+				}
+				if (h.pass_through) {
+					violations.push(`${h.name}@L${h.line} (pass-through wrapper)`);
+				}
+			}
+			if (depth > 3) {
+				violations.push(`pkg max_entry_call_depth=${depth} (max 3)`);
+			}
+			for (const s of spaced) {
+				violations.push(`L${s.line} spaced t.Run "${s.name}"`);
+			}
+
+			if (violations.length === 0) {
+				notes.push(`OK ${rel}: max_cyc=${cyc} max_cog=${cog} depth=${depth} pass_through=${pt} spaced=${spaced.length}`);
+			} else {
+				notes.push(
+					`FIX ${rel} (max_cyc=${cyc} max_cog=${cog} depth=${depth}): ${violations.slice(0, 6).join("; ")}`
+				);
 			}
 		}
 

@@ -48,7 +48,8 @@ Stop and wait for approval. If the work continues an already approved plan witho
 
 Follow `## Code simplicity`, `## Comments`, `## Naming`, `## Testing`, and `## Go idioms` in `~/.omp/agent/RULES.md`.
 
-- **Write clean code directly; do not over-think line counts before editing.** Let `[astcheck-guard]` report exact lines and complexity immediately after each edit, and make at most one focused follow-up edit if a threshold is exceeded.
+- **Follow the constraint hierarchy when goals collide:** correctness and behavioral invariance > readability and flat structure (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`) > raw line count. Never pack signatures onto 150-char lines or strip domain comments to chase a line count.
+- **One-rework ceiling:** Write the cleanest decomposition on your first edit, inspect `[astcheck-guard]` feedback, and make at most one focused follow-up edit if a threshold is exceeded. If two constraints still conflict, stop and surface the tradeoff to the user instead of looping.
 - For full-file refactors, prefer one clean `write` after reading the file instead of chaining multiple partial `edit` retries.
 - Avoid sentinel-string overloading (`key == ""` as a mode switch) and boolean mode flags that branch repeatedly inside one helper; split into two small, flat functions instead.
 - Preserve established behavior, non-obvious domain comments, and existing test structure (table-driven tests, dash-case subtest names) unless a criterion replaces them.

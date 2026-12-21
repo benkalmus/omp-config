@@ -88,9 +88,10 @@ type funcInfo struct {
 
 func main() {
 	dir := flag.String("dir", ".", "directory to analyze recursively")
+	fileFilter := flag.String("file", "", "optional file basename or relative path to report while keeping package-wide call depth")
 	flag.Parse()
 
-	rep, err := analyzeDir(*dir)
+	rep, err := analyzeDir(*dir, *fileFilter)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "astcheck: %v\n", err)
 		os.Exit(1)
@@ -103,7 +104,7 @@ func main() {
 	}
 }
 
-func analyzeDir(root string) (Report, error) {
+func analyzeDir(root, fileFilter string) (Report, error) {
 	st := &walkState{
 		root:     root,
 		fset:     token.NewFileSet(),
@@ -123,18 +124,53 @@ func analyzeDir(root string) (Report, error) {
 			st.report.MaxEntryCallDepth = depth
 		}
 	}
-	aggregateReport(&st.report, functions)
-	sort.Slice(functions, func(i, j int) bool {
-		if functions[i].File != functions[j].File {
-			return functions[i].File < functions[j].File
+	targetFuncs := filterFunctionsByFile(functions, fileFilter)
+	aggregateReport(&st.report, targetFuncs)
+	sort.Slice(targetFuncs, func(i, j int) bool {
+		if targetFuncs[i].File != targetFuncs[j].File {
+			return targetFuncs[i].File < targetFuncs[j].File
 		}
-		if functions[i].Line != functions[j].Line {
-			return functions[i].Line < functions[j].Line
+		if targetFuncs[i].Line != targetFuncs[j].Line {
+			return targetFuncs[i].Line < targetFuncs[j].Line
 		}
-		return functions[i].Name < functions[j].Name
+		return targetFuncs[i].Name < targetFuncs[j].Name
 	})
-	st.report.Functions = functions
+	st.report.Functions = targetFuncs
+	st.report.SpacedSubtests = filterSubtestsByFile(st.report.SpacedSubtests, fileFilter)
 	return st.report, nil
+}
+
+func matchesFileFilter(rel, filter string) bool {
+	if filter == "" {
+		return true
+	}
+	return rel == filter || filepath.Base(rel) == filter
+}
+
+func filterFunctionsByFile(funcs []FuncMetric, filter string) []FuncMetric {
+	if filter == "" {
+		return funcs
+	}
+	out := make([]FuncMetric, 0, len(funcs))
+	for _, fn := range funcs {
+		if matchesFileFilter(fn.File, filter) {
+			out = append(out, fn)
+		}
+	}
+	return out
+}
+
+func filterSubtestsByFile(subs []SpacedSubtest, filter string) []SpacedSubtest {
+	if filter == "" {
+		return subs
+	}
+	out := make([]SpacedSubtest, 0, len(subs))
+	for _, sub := range subs {
+		if matchesFileFilter(sub.File, filter) {
+			out = append(out, sub)
+		}
+	}
+	return out
 }
 
 func (st *walkState) visitEntry(path string, d fs.DirEntry, err error) error {

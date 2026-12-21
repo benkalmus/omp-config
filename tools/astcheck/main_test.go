@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -274,7 +275,7 @@ func target() {}
 				}
 			}
 
-			got, err := analyzeDir(dir)
+			got, err := analyzeDir(dir, "")
 			if err != nil {
 				t.Fatalf("analyzeDir: %v", err)
 			}
@@ -293,6 +294,114 @@ func target() {}
 			}
 			if got.FuncParamCount != tt.wantFuncParamCount {
 				t.Errorf("FuncParamCount = %d, want %d", got.FuncParamCount, tt.wantFuncParamCount)
+			}
+			if len(got.SpacedSubtests) != tt.wantSpacedSubtests {
+				t.Errorf("len(SpacedSubtests) = %d, want %d", len(got.SpacedSubtests), tt.wantSpacedSubtests)
+			}
+		})
+	}
+}
+
+func TestAnalyzeDirFiltered(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"entry.go": `package sample
+
+func Entry() int {
+	return helperA()
+}
+`,
+		"helpers.go": `package sample
+
+func helperA() int {
+	return helperB()
+}
+
+func helperB() int {
+	return helperC()
+}
+
+func helperC() int {
+	return 1
+}
+
+func wide(a, b, c bool) int {
+	if a && b {
+		return 1
+	}
+	if b || c {
+		return 2
+	}
+	return 0
+}
+`,
+		"entry_test.go": `package sample
+
+import "testing"
+
+func TestEntry(t *testing.T) {
+	t.Run("bad spaced case", func(t *testing.T) {})
+}
+`,
+	}
+	for name, content := range files {
+		fullPath := filepath.Join(dir, name)
+		if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	tests := []struct {
+		name               string
+		fileFilter         string
+		wantFunctionNames  []string
+		wantMaxCyclomatic  int
+		wantMaxCognitive   int
+		wantMaxEntryDepth  int
+		wantSpacedSubtests int
+	}{
+		{
+			name:               "filter-production-file",
+			fileFilter:         "entry.go",
+			wantFunctionNames:  []string{"Entry"},
+			wantMaxCyclomatic:  1,
+			wantMaxCognitive:   0,
+			wantMaxEntryDepth:  3,
+			wantSpacedSubtests: 0,
+		},
+		{
+			name:               "filter-test-file",
+			fileFilter:         "entry_test.go",
+			wantFunctionNames:  nil,
+			wantMaxCyclomatic:  0,
+			wantMaxCognitive:   0,
+			wantMaxEntryDepth:  3,
+			wantSpacedSubtests: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := analyzeDir(dir, tt.fileFilter)
+			if err != nil {
+				t.Fatalf("analyzeDir: %v", err)
+			}
+
+			gotNames := make([]string, 0, len(got.Functions))
+			for _, fn := range got.Functions {
+				gotNames = append(gotNames, fn.Name)
+			}
+			if !slices.Equal(gotNames, tt.wantFunctionNames) {
+				t.Errorf("function names = %v, want %v", gotNames, tt.wantFunctionNames)
+			}
+			if got.MaxCyclomatic != tt.wantMaxCyclomatic {
+				t.Errorf("MaxCyclomatic = %d, want %d", got.MaxCyclomatic, tt.wantMaxCyclomatic)
+			}
+			if got.MaxCognitive != tt.wantMaxCognitive {
+				t.Errorf("MaxCognitive = %d, want %d", got.MaxCognitive, tt.wantMaxCognitive)
+			}
+			if got.MaxEntryCallDepth != tt.wantMaxEntryDepth {
+				t.Errorf("MaxEntryCallDepth = %d, want %d", got.MaxEntryCallDepth, tt.wantMaxEntryDepth)
 			}
 			if len(got.SpacedSubtests) != tt.wantSpacedSubtests {
 				t.Errorf("len(SpacedSubtests) = %d, want %d", len(got.SpacedSubtests), tt.wantSpacedSubtests)
@@ -322,7 +431,7 @@ func F12() {}
 		t.Fatalf("write many.go: %v", err)
 	}
 
-	got, err := analyzeDir(dir)
+	got, err := analyzeDir(dir, "")
 	if err != nil {
 		t.Fatalf("analyzeDir: %v", err)
 	}

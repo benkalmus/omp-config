@@ -188,6 +188,56 @@ require.ErrorIs(t, err, ErrTaskFailed)
 - Group cases in one table when setup, behavior, and assertions match. Use separate scenarios for distinct lifecycles.
 - Synchronize the phase a concurrent test asserts. Do not assert an exact winner unless the choosing phase is gated.
 
+```go
+// Problem: duplicated standalone t.Run blocks with spaces and weak error checks.
+func TestPlanner_PriorityOrder(t *testing.T) {
+	t.Run("direct strategy rejects priorityOrder", func(t *testing.T) {
+		p := newPlanner(directStrategy(), []string{"tier-a"})
+		_, err := p.Execute(t.Context(), req)
+		require.Error(t, err)
+	})
+	t.Run("mirror strategy rejects priorityOrder", func(t *testing.T) {
+		p := newPlanner(mirrorStrategy(), []string{"tier-a"})
+		_, err := p.Execute(t.Context(), req)
+		require.Error(t, err)
+	})
+}
+
+// Clean: one table when setup and assertions match, dash-case names, exact observable error and type.
+// Why: reverting the strategy guard fails every row on the exact error type and message.
+func TestPlanner_PriorityOrder(t *testing.T) {
+	tests := []struct {
+		name           string
+		strategy       Strategy
+		priorityOrder  []string
+		wantErrContain string
+	}{
+		{
+			name:           "rejects-priority-order-on-direct",
+			strategy:       directStrategy(),
+			priorityOrder:  []string{"tier-a"},
+			wantErrContain: `invalid option "priorityOrder": only supported for batch strategies`,
+		},
+		{
+			name:           "rejects-priority-order-on-mirror",
+			strategy:       mirrorStrategy(),
+			priorityOrder:  []string{"tier-a"},
+			wantErrContain: `invalid option "priorityOrder": only supported for batch strategies`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newPlanner(tt.strategy, tt.priorityOrder)
+			_, err := p.Execute(t.Context(), req)
+			var badReq *InvalidRequestError
+			require.ErrorAs(t, err, &badReq)
+			require.ErrorContains(t, err, tt.wantErrContain)
+		})
+	}
+}
+```
+
 
 ## Code simplicity
 
@@ -195,8 +245,37 @@ require.ErrorIs(t, err, ErrTaskFailed)
 - Keep the path from a public entry to the work at minimal number of calls. Three or fewer call depths, beyond that request a user exception.
 - Change the fewest lines that solve the problem, then check every impacted caller.
 - Every field on a struct earns its place.
+- Constraint hierarchy when goals collide: correctness and behavioral invariance > readability and flat structure (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`) > raw line count. Never pack multiple parameters onto 150-char lines or strip non-obvious domain comments just to shave lines.
 - Flat code wins. Use guard clauses and early returns instead of nested if-else; handle errors before the happy path. A new branch becomes a new function. A branch that only selects a value stays in place.
-- Do not overload an empty string (`key == ""`) as a mode sentinel or pass a boolean mode flag that branches repeatedly inside one helper; split into two small functions instead.
+- Do not overload an empty string (`key == ""`) as a mode sentinel or pass a boolean mode flag that branches repeatedly inside one helper; split into two small functions or use a small unexported scope struct instead.
+
+```go
+// Problem: a 5-argument validator threads shared read-only state through duplicated checks.
+// Tempting trap: merging paths with a sentinel string (targetKey == "") and a 3-branch bool flag.
+func validateEndpoint(ep Endpoint, targetKey string, isFallback bool, limits Limits, strict bool) error {
+	if targetKey == "" {
+		// primary-endpoint branch...
+	}
+	if isFallback {
+		// skips schema validation and changes error message...
+	}
+	// secondary-endpoint branch...
+}
+
+// Clean: an unexported scope struct owns the shared read-only inputs; each check is a flat 0-1 arg method.
+// Why: eliminates 5-arg signature clutter, sentinel strings, and mode flags without adding an exported abstraction.
+type routingCheck struct {
+	plan     RoutingPlan
+	catalog  map[string]TargetMeta
+	limits   Limits
+	strict   bool
+}
+
+func (c routingCheck) validatePrimary() error { ... }
+func (c routingCheck) validateSecondaries() error { ... }
+func (c routingCheck) validatePrimaryHeaders(raw json.RawMessage, meta TargetMeta) error { ... }
+func (c routingCheck) validateFallbackHeaders(raw json.RawMessage) error { ... }
+```
 - Separate branching logic from assignments and transforms so the logic stands out.
 - Reuse before creating. Check for an existing struct, helper, or utility first, and start a design from a working precedent.
 - Separate stateful and stateless functions. Use methods only on a struct that holds meaningful state or dependencies.
@@ -265,6 +344,28 @@ func NewPool(tasks []Task) *Pool {
 - Do not substitute a weaker value for the required one. A display name or a provider ref is not an internal identity.
 - A fallback hides the emitter's bug. An error exposes it, so the emitter can be fixed.
 - Validate only at the boundary that needs the state. A dispatcher dispatches; it does not inspect or validate its payload.
+
+```go
+// Problem: silently ignores a runtime override when the strategy type does not support it.
+if len(p.priorityOrder) > 0 {
+	if batch, ok := p.strategy.(*BatchStrategy); ok {
+		batch.PriorityOrder = p.priorityOrder
+	}
+}
+
+// Clean: assert the required type at the boundary and fail hard with a typed error.
+// Why: silent no-ops mask invalid client requests and make regressions invisible in production.
+if len(p.priorityOrder) > 0 {
+	batch, ok := p.strategy.(*BatchStrategy)
+	if !ok {
+		return &InvalidRequestError{Msg: `invalid option "priorityOrder": only supported for batch strategies`}
+	}
+	if err := validatePriorityOrder(p.priorityOrder, batch.Tiers); err != nil {
+		return &InvalidRequestError{Msg: fmt.Sprintf(`invalid option "priorityOrder": %v`, err)}
+	}
+	batch.PriorityOrder = p.priorityOrder
+}
+```
 
 ## Comments
 
