@@ -196,6 +196,7 @@ require.ErrorIs(t, err, ErrTaskFailed)
 - Change the fewest lines that solve the problem, then check every impacted caller.
 - Every field on a struct earns its place.
 - Flat code wins. Use guard clauses and early returns instead of nested if-else; handle errors before the happy path. A new branch becomes a new function. A branch that only selects a value stays in place.
+- Do not overload an empty string (`key == ""`) as a mode sentinel or pass a boolean mode flag that branches repeatedly inside one helper; split into two small functions instead.
 - Separate branching logic from assignments and transforms so the logic stands out.
 - Reuse before creating. Check for an existing struct, helper, or utility first, and start a design from a working precedent.
 - Separate stateful and stateless functions. Use methods only on a struct that holds meaningful state or dependencies.
