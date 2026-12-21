@@ -62,7 +62,7 @@ func stepTwo() int {
 			wantMaxCyclomatic:    1,
 			wantMaxCognitive:     0,
 			wantMaxEntryDepth:    2,
-			wantPassThroughCount: 2,
+			wantPassThroughCount: 1,
 			wantFuncParamCount:   0,
 			wantSpacedSubtests:   0,
 		},
@@ -79,18 +79,163 @@ func Apply(fn func(int) int) int {
 
 import "testing"
 
+type runner struct{}
+
+func (runner) Run(name string, fn func()) {}
+
 func TestApply(t *testing.T) {
 	t.Run("good-case", func(t *testing.T) {})
 	t.Run("bad spaced case", func(t *testing.T) {})
+	other := runner{}
+	other.Run("not a subtest", func() {})
 }
 `,
 			},
 			wantMaxCyclomatic:    1,
 			wantMaxCognitive:     0,
 			wantMaxEntryDepth:    0,
-			wantPassThroughCount: 1,
+			wantPassThroughCount: 0,
 			wantFuncParamCount:   1,
 			wantSpacedSubtests:   1,
+		},
+		{
+			name: "method-chain-and-selector-import",
+			files: map[string]string{
+				"chain.go": `package chain
+
+import "example.com/pkg"
+
+type T struct{}
+
+func (t *T) Entry() {
+	var x T
+	x.a()
+	pkg.lonely()
+}
+
+func (t *T) a() {
+	t.b()
+}
+
+func (t *T) b() {}
+
+func (t *T) lonely() {
+	deep()
+}
+
+func deep() {
+	bottom()
+}
+
+func bottom() {}
+`,
+			},
+			wantMaxCyclomatic:    1,
+			wantMaxCognitive:     0,
+			wantMaxEntryDepth:    2,
+			wantPassThroughCount: 3,
+			wantFuncParamCount:   0,
+			wantSpacedSubtests:   0,
+		},
+		{
+			name: "package-scoped-entry-depth",
+			files: map[string]string{
+				"a/a.go": `package a
+
+func Entry() {
+	other()
+}
+
+func other() {
+	deep()
+}
+
+func deep() {
+	deeper()
+}
+
+func deeper() {}
+`,
+				"b/b.go": `package b
+
+func Entry() {
+	other()
+}
+
+func other() {}
+`,
+			},
+			wantMaxCyclomatic:    1,
+			wantMaxCognitive:     0,
+			wantMaxEntryDepth:    3,
+			wantPassThroughCount: 2,
+			wantFuncParamCount:   0,
+			wantSpacedSubtests:   0,
+		},
+		{
+			name: "cognitive-labeled-and-closures",
+			files: map[string]string{
+				"cognitive.go": `package cognitive
+
+func F(a, b, c bool) {
+outer:
+	for {
+		if a && b && c {
+			defer func() {
+				if a {
+					return
+				}
+			}()
+			break outer
+		}
+		return
+	}
+}
+`,
+			},
+			wantMaxCyclomatic:    6,
+			wantMaxCognitive:     8,
+			wantMaxEntryDepth:    0,
+			wantPassThroughCount: 0,
+			wantFuncParamCount:   0,
+			wantSpacedSubtests:   0,
+		},
+		{
+			name: "pass-through-callers",
+			files: map[string]string{
+				"callers.go": `package callers
+
+func Exported() {
+	oneCaller()
+}
+
+func oneCaller() {
+	multiCaller()
+}
+
+func multiCaller() {}
+
+func twoCallers() {
+	target()
+}
+
+func CallerA() {
+	twoCallers()
+}
+
+func CallerB() {
+	twoCallers()
+}
+
+func target() {}
+`,
+			},
+			wantMaxCyclomatic:    1,
+			wantMaxCognitive:     0,
+			wantMaxEntryDepth:    2,
+			wantPassThroughCount: 1,
+			wantFuncParamCount:   0,
+			wantSpacedSubtests:   0,
 		},
 	}
 
@@ -99,6 +244,9 @@ func TestApply(t *testing.T) {
 			dir := t.TempDir()
 			for name, content := range tt.files {
 				fullPath := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+					t.Fatalf("mkdir %s: %v", filepath.Dir(fullPath), err)
+				}
 				if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
 					t.Fatalf("write %s: %v", name, err)
 				}
@@ -128,5 +276,42 @@ func TestApply(t *testing.T) {
 				t.Errorf("len(SpacedSubtests) = %d, want %d", len(got.SpacedSubtests), tt.wantSpacedSubtests)
 			}
 		})
+	}
+}
+
+func TestAnalyzeDirReportsAllFunctions(t *testing.T) {
+	dir := t.TempDir()
+	source := `package many
+
+func F01() {}
+func F02() {}
+func F03() {}
+func F04() {}
+func F05() {}
+func F06() {}
+func F07() {}
+func F08() {}
+func F09() {}
+func F10() {}
+func F11() {}
+func F12() {}
+`
+	if err := os.WriteFile(filepath.Join(dir, "many.go"), []byte(source), 0o644); err != nil {
+		t.Fatalf("write many.go: %v", err)
+	}
+
+	got, err := analyzeDir(dir)
+	if err != nil {
+		t.Fatalf("analyzeDir: %v", err)
+	}
+
+	if len(got.Functions) != 12 {
+		t.Fatalf("len(Functions) = %d, want 12", len(got.Functions))
+	}
+	if got.Functions[0].Name != "F01" {
+		t.Errorf("Functions[0].Name = %q, want F01", got.Functions[0].Name)
+	}
+	if got.Functions[11].Name != "F12" {
+		t.Errorf("Functions[11].Name = %q, want F12", got.Functions[11].Name)
 	}
 }

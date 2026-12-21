@@ -15,17 +15,30 @@ import (
 	"strings"
 )
 
+type callKind uint8
+
+const (
+	callFunc callKind = iota
+	callMethod
+)
+
+type callRef struct {
+	kind callKind
+	name string
+}
+
 type FuncMetric struct {
-	File        string   `json:"file"`
-	Name        string   `json:"name"`
-	Line        int      `json:"line"`
-	Lines       int      `json:"lines"`
-	Cyclomatic  int      `json:"cyclomatic"`
-	Cognitive   int      `json:"cognitive"`
-	FuncParams  int      `json:"func_params"`
-	Closures    int      `json:"closures"`
-	PassThrough bool     `json:"pass_through"`
-	Calls       []string `json:"-"`
+	File        string `json:"file"`
+	Name        string `json:"name"`
+	Line        int    `json:"line"`
+	Lines       int    `json:"lines"`
+	Cyclomatic  int    `json:"cyclomatic"`
+	Cognitive   int    `json:"cognitive"`
+	FuncParams  int    `json:"func_params"`
+	Closures    int    `json:"closures"`
+	PassThrough bool   `json:"pass_through"`
+	exported    bool
+	singleCall  bool
 }
 
 type SpacedSubtest struct {
@@ -51,15 +64,26 @@ type Report struct {
 	ClosureCount      int             `json:"closure_count"`
 	PassThroughCount  int             `json:"pass_through_count"`
 	SpacedSubtests    []SpacedSubtest `json:"spaced_subtests,omitempty"`
-	Hotspots          []FuncMetric    `json:"hotspots"`
+	Functions         []FuncMetric    `json:"functions"`
 }
 
 type walkState struct {
-	root       string
-	fset       *token.FileSet
-	report     Report
-	allFuncs   []FuncMetric
-	entryCalls [][]string
+	root     string
+	fset     *token.FileSet
+	report   Report
+	packages map[string]*packageData
+}
+
+type packageData struct {
+	funcs []*funcInfo
+}
+
+type funcInfo struct {
+	metric     FuncMetric
+	method     bool
+	bareName   string
+	calls      []callRef
+	entryCalls []callRef
 }
 
 func main() {
@@ -81,18 +105,35 @@ func main() {
 
 func analyzeDir(root string) (Report, error) {
 	st := &walkState{
-		root:   root,
-		fset:   token.NewFileSet(),
-		report: Report{RootDir: root},
+		root:     root,
+		fset:     token.NewFileSet(),
+		report:   Report{RootDir: root},
+		packages: make(map[string]*packageData),
 	}
 
 	if err := filepath.WalkDir(root, st.visitEntry); err != nil {
 		return st.report, err
 	}
 
-	funcsByName := aggregateFuncs(&st.report, st.allFuncs)
-	st.report.MaxEntryCallDepth = computeMaxEntryDepth(st.entryCalls, funcsByName)
-	st.report.Hotspots = topHotspots(st.allFuncs, 10)
+	functions := make([]FuncMetric, 0)
+	for _, pkg := range st.packages {
+		metrics, depth := analyzePackage(pkg)
+		functions = append(functions, metrics...)
+		if depth > st.report.MaxEntryCallDepth {
+			st.report.MaxEntryCallDepth = depth
+		}
+	}
+	aggregateReport(&st.report, functions)
+	sort.Slice(functions, func(i, j int) bool {
+		if functions[i].File != functions[j].File {
+			return functions[i].File < functions[j].File
+		}
+		if functions[i].Line != functions[j].Line {
+			return functions[i].Line < functions[j].Line
+		}
+		return functions[i].Name < functions[j].Name
+	})
+	st.report.Functions = functions
 	return st.report, nil
 }
 
@@ -122,7 +163,10 @@ func (st *walkState) parseGoFile(path string) error {
 		return err
 	}
 	lineCount := strings.Count(string(src), "\n") + 1
-	rel, _ := filepath.Rel(st.root, path)
+	rel, err := filepath.Rel(st.root, path)
+	if err != nil {
+		return err
+	}
 
 	file, err := parser.ParseFile(st.fset, path, src, 0)
 	if err != nil {
@@ -138,31 +182,106 @@ func (st *walkState) parseGoFile(path string) error {
 
 	st.report.ProductionFiles++
 	st.report.ProductionLines += lineCount
-	st.inspectDecls(rel, file.Decls)
+	pkgDir := filepath.Dir(rel)
+	pkg := st.packages[pkgDir]
+	if pkg == nil {
+		pkg = &packageData{}
+		st.packages[pkgDir] = pkg
+	}
+	st.inspectDecls(pkg, rel, file)
 	return nil
 }
 
-func (st *walkState) inspectDecls(rel string, decls []ast.Decl) {
-	for _, decl := range decls {
+func (st *walkState) inspectDecls(pkg *packageData, rel string, file *ast.File) {
+	imports := importAliases(file)
+	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.GenDecl:
 			st.report.FuncFieldCount += countFuncFields(d)
 		case *ast.FuncDecl:
-			m, calls := inspectFuncDecl(st.fset, rel, d)
-			st.allFuncs = append(st.allFuncs, m)
-			if len(calls) > 0 {
-				st.entryCalls = append(st.entryCalls, calls)
-			}
+			pkg.funcs = append(pkg.funcs, inspectFuncDecl(st.fset, rel, d, imports))
 		}
 	}
 }
 
-func aggregateFuncs(rep *Report, allFuncs []FuncMetric) map[string]*FuncMetric {
-	funcsByName := make(map[string]*FuncMetric, len(allFuncs))
-	rep.FuncCount = len(allFuncs)
-	for i := range allFuncs {
-		m := &allFuncs[i]
-		funcsByName[m.Name] = m
+func analyzePackage(pkg *packageData) ([]FuncMetric, int) {
+	topLevel := make(map[string]int)
+	methods := make(map[string][]int)
+	for i, info := range pkg.funcs {
+		if info.method {
+			methods[info.bareName] = append(methods[info.bareName], i)
+			continue
+		}
+		topLevel[info.bareName] = i
+	}
+
+	resolve := func(ref callRef) (int, bool) {
+		switch ref.kind {
+		case callFunc:
+			idx, ok := topLevel[ref.name]
+			return idx, ok
+		case callMethod:
+			targets := methods[ref.name]
+			if len(targets) == 1 {
+				return targets[0], true
+			}
+		}
+		return 0, false
+	}
+
+	adjacency := make([][]int, len(pkg.funcs))
+	entryTargets := make([][]int, len(pkg.funcs))
+	for i, info := range pkg.funcs {
+		for _, ref := range info.calls {
+			if target, ok := resolve(ref); ok {
+				adjacency[i] = appendUnique(adjacency[i], target)
+			}
+		}
+		for _, ref := range info.entryCalls {
+			if target, ok := resolve(ref); ok {
+				entryTargets[i] = appendUnique(entryTargets[i], target)
+			}
+		}
+	}
+
+	callers := make([]int, len(pkg.funcs))
+	for _, targets := range adjacency {
+		for _, target := range targets {
+			callers[target]++
+		}
+	}
+
+	metrics := make([]FuncMetric, len(pkg.funcs))
+	for i, info := range pkg.funcs {
+		m := info.metric
+		m.PassThrough = m.singleCall && !m.exported && callers[i] <= 1
+		metrics[i] = m
+	}
+
+	maxDepth := 0
+	for _, targets := range entryTargets {
+		for _, target := range targets {
+			depth := 1 + maxCallDepth(target, adjacency, map[int]bool{})
+			if depth > maxDepth {
+				maxDepth = depth
+			}
+		}
+	}
+	return metrics, maxDepth
+}
+
+func appendUnique(list []int, value int) []int {
+	for _, existing := range list {
+		if existing == value {
+			return list
+		}
+	}
+	return append(list, value)
+}
+
+func aggregateReport(rep *Report, funcs []FuncMetric) {
+	rep.FuncCount = len(funcs)
+	for _, m := range funcs {
 		rep.TotalCyclomatic += m.Cyclomatic
 		rep.TotalCognitive += m.Cognitive
 		rep.MaxCyclomatic = max(rep.MaxCyclomatic, m.Cyclomatic)
@@ -173,35 +292,6 @@ func aggregateFuncs(rep *Report, allFuncs []FuncMetric) map[string]*FuncMetric {
 			rep.PassThroughCount++
 		}
 	}
-	return funcsByName
-}
-
-func computeMaxEntryDepth(entryCalls [][]string, funcsByName map[string]*FuncMetric) int {
-	best := 0
-	for _, rootCalls := range entryCalls {
-		for _, target := range rootCalls {
-			if _, exists := funcsByName[target]; !exists {
-				continue
-			}
-			depth := 1 + maxCallDepth(target, funcsByName, map[string]bool{})
-			best = max(best, depth)
-		}
-	}
-	return best
-}
-
-func topHotspots(allFuncs []FuncMetric, limit int) []FuncMetric {
-	sorted := append([]FuncMetric(nil), allFuncs...)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].Cognitive != sorted[j].Cognitive {
-			return sorted[i].Cognitive > sorted[j].Cognitive
-		}
-		return sorted[i].Cyclomatic > sorted[j].Cyclomatic
-	})
-	if len(sorted) < limit {
-		return sorted
-	}
-	return sorted[:limit]
 }
 
 func findSpacedSubtests(fset *token.FileSet, rel string, file *ast.File) []SpacedSubtest {
@@ -216,6 +306,7 @@ func findSpacedSubtests(fset *token.FileSet, rel string, file *ast.File) []Space
 	return found
 }
 
+// spacedSubtestFromNode checks literal t.Run names; table-driven names are runtime values.
 func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedSubtest, bool) {
 	call, ok := n.(*ast.CallExpr)
 	if !ok || len(call.Args) < 2 {
@@ -223,6 +314,10 @@ func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedS
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != "Run" {
+		return SpacedSubtest{}, false
+	}
+	recv, ok := sel.X.(*ast.Ident)
+	if !ok || recv.Name != "t" {
 		return SpacedSubtest{}, false
 	}
 	lit, ok := call.Args[0].(*ast.BasicLit)
@@ -240,22 +335,15 @@ func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedS
 	}, true
 }
 
-func maxCallDepth(fnName string, funcs map[string]*FuncMetric, seen map[string]bool) int {
-	if seen[fnName] {
+func maxCallDepth(fn int, adjacency [][]int, seen map[int]bool) int {
+	if seen[fn] {
 		return 0
 	}
-	fn, ok := funcs[fnName]
-	if !ok {
-		return 0
-	}
-	seen[fnName] = true
-	defer delete(seen, fnName)
+	seen[fn] = true
+	defer delete(seen, fn)
 	best := 0
-	for _, callee := range fn.Calls {
-		if _, exists := funcs[callee]; !exists {
-			continue
-		}
-		best = max(best, 1+maxCallDepth(callee, funcs, seen))
+	for _, callee := range adjacency[fn] {
+		best = max(best, 1+maxCallDepth(callee, adjacency, seen))
 	}
 	return best
 }
@@ -289,7 +377,7 @@ func countStructFuncFields(fields []*ast.Field) int {
 	return count
 }
 
-func inspectFuncDecl(fset *token.FileSet, rel string, fd *ast.FuncDecl) (FuncMetric, []string) {
+func inspectFuncDecl(fset *token.FileSet, rel string, fd *ast.FuncDecl, imports map[string]bool) *funcInfo {
 	start := fset.Position(fd.Pos()).Line
 	end := fset.Position(fd.End()).Line
 	m := FuncMetric{
@@ -299,22 +387,30 @@ func inspectFuncDecl(fset *token.FileSet, rel string, fd *ast.FuncDecl) (FuncMet
 		Lines:      end - start + 1,
 		Cyclomatic: 1,
 		FuncParams: countFuncParams(fd.Type.Params),
+		exported:   fd.Name.IsExported(),
+	}
+	info := &funcInfo{
+		metric:   m,
+		method:   fd.Recv != nil,
+		bareName: fd.Name.Name,
 	}
 	if fd.Body == nil {
-		return m, nil
+		return info
 	}
 
 	m.Cyclomatic = calcCyclomatic(fd.Body)
 	m.Cognitive = calcCognitive(fd.Body, 0)
-	m.PassThrough = isPassThrough(fd)
+	m.singleCall = isSingleCall(fd)
 
-	calls, entryCalls, closures := scanFuncBody(fd.Body)
-	m.Calls = calls
+	calls, entryCalls, closures := scanFuncBody(fd.Body, imports)
 	m.Closures = closures
+	info.metric = m
+	info.calls = calls
+	info.entryCalls = entryCalls
 	if len(entryCalls) == 0 && fd.Name.IsExported() {
-		entryCalls = calls
+		info.entryCalls = calls
 	}
-	return m, entryCalls
+	return info
 }
 
 func funcDeclName(fd *ast.FuncDecl) string {
@@ -339,9 +435,35 @@ func countFuncParams(params *ast.FieldList) int {
 	return total
 }
 
-func scanFuncBody(body *ast.BlockStmt) ([]string, []string, int) {
-	var entryCalls []string
-	calleeSet := map[string]bool{}
+func importAliases(file *ast.File) map[string]bool {
+	aliases := make(map[string]bool, len(file.Imports))
+	for _, imp := range file.Imports {
+		if imp.Name != nil {
+			if imp.Name.Name == "_" || imp.Name.Name == "." {
+				continue
+			}
+			aliases[imp.Name.Name] = true
+			continue
+		}
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		aliases[importBase(path)] = true
+	}
+	return aliases
+}
+
+func importBase(importPath string) string {
+	if i := strings.LastIndexByte(importPath, '/'); i >= 0 {
+		return importPath[i+1:]
+	}
+	return importPath
+}
+
+func scanFuncBody(body *ast.BlockStmt, imports map[string]bool) ([]callRef, []callRef, int) {
+	var entryCalls []callRef
+	calleeSet := map[callRef]bool{}
 	closures := 0
 
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -350,46 +472,53 @@ func scanFuncBody(body *ast.BlockStmt) ([]string, []string, int) {
 			closures++
 		case *ast.KeyValueExpr:
 			if ident, ok := x.Key.(*ast.Ident); ok && (ident.Name == "RunE" || ident.Name == "Run") {
-				entryCalls = append(entryCalls, extractCallNames(x.Value)...)
+				entryCalls = append(entryCalls, extractCallRefs(x.Value, imports)...)
 			}
 		case *ast.CallExpr:
-			if cname := callName(x.Fun); cname != "" {
-				calleeSet[cname] = true
+			if ref, ok := callRefFor(x.Fun, imports); ok {
+				calleeSet[ref] = true
 			}
 		}
 		return true
 	})
 
-	calls := make([]string, 0, len(calleeSet))
-	for c := range calleeSet {
-		calls = append(calls, c)
+	calls := make([]callRef, 0, len(calleeSet))
+	for ref := range calleeSet {
+		calls = append(calls, ref)
 	}
 	return calls, entryCalls, closures
 }
 
-func extractCallNames(node ast.Node) []string {
-	var names []string
+func extractCallRefs(node ast.Node, imports map[string]bool) []callRef {
+	var refs []callRef
 	ast.Inspect(node, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
-		if cname := callName(call.Fun); cname != "" {
-			names = append(names, cname)
+		if ref, ok := callRefFor(call.Fun, imports); ok {
+			refs = append(refs, ref)
 		}
 		return true
 	})
-	return names
+	return refs
 }
 
-func callName(expr ast.Expr) string {
+func callRefFor(expr ast.Expr, imports map[string]bool) (callRef, bool) {
 	switch e := expr.(type) {
 	case *ast.Ident:
-		return e.Name
+		return callRef{kind: callFunc, name: e.Name}, true
 	case *ast.SelectorExpr:
-		return e.Sel.Name
+		if id, ok := e.X.(*ast.Ident); ok && imports[id.Name] {
+			return callRef{}, false
+		}
+		return callRef{kind: callMethod, name: e.Sel.Name}, true
+	case *ast.IndexExpr:
+		return callRefFor(e.X, imports)
+	case *ast.IndexListExpr:
+		return callRefFor(e.X, imports)
 	}
-	return ""
+	return callRef{}, false
 }
 
 func recvTypeName(expr ast.Expr) string {
@@ -400,20 +529,23 @@ func recvTypeName(expr ast.Expr) string {
 		return e.Name
 	case *ast.IndexExpr:
 		return recvTypeName(e.X)
+	case *ast.IndexListExpr:
+		return recvTypeName(e.X)
 	}
 	return ""
 }
 
-func isPassThrough(fd *ast.FuncDecl) bool {
+func isSingleCall(fd *ast.FuncDecl) bool {
 	if fd.Body == nil || len(fd.Body.List) != 1 {
 		return false
 	}
 	switch stmt := fd.Body.List[0].(type) {
 	case *ast.ReturnStmt:
-		if len(stmt.Results) == 1 {
-			_, ok := stmt.Results[0].(*ast.CallExpr)
-			return ok
+		if len(stmt.Results) != 1 {
+			return false
 		}
+		_, ok := stmt.Results[0].(*ast.CallExpr)
+		return ok
 	case *ast.ExprStmt:
 		_, ok := stmt.X.(*ast.CallExpr)
 		return ok
@@ -454,7 +586,7 @@ func calcCognitive(node ast.Node, nesting int) int {
 	case *ast.IfStmt:
 		return cognitiveIf(n, nesting)
 	case *ast.ForStmt:
-		return 1 + nesting + countBoolOps(n.Cond) + calcCognitive(n.Body, nesting+1)
+		return 1 + nesting + countBoolOps(n.Cond) + cognitiveFuncLits(n.Cond, nesting) + calcCognitive(n.Body, nesting+1)
 	case *ast.RangeStmt:
 		return 1 + nesting + calcCognitive(n.Body, nesting+1)
 	case *ast.SwitchStmt:
@@ -463,6 +595,14 @@ func calcCognitive(node ast.Node, nesting int) int {
 		return 1 + nesting + calcCognitive(n.Body, nesting+1)
 	case *ast.SelectStmt:
 		return 1 + nesting + calcCognitive(n.Body, nesting+1)
+	case *ast.LabeledStmt:
+		return calcCognitive(n.Stmt, nesting)
+	case *ast.ReturnStmt:
+		return cognitiveExprs(n.Results, nesting)
+	case *ast.DeferStmt:
+		return cognitiveFuncLits(n.Call, nesting)
+	case *ast.GoStmt:
+		return cognitiveFuncLits(n.Call, nesting)
 	default:
 		return calcCognitiveLeaf(node, nesting)
 	}
@@ -482,6 +622,10 @@ func calcCognitiveLeaf(node ast.Node, nesting int) int {
 		return cognitiveFuncLits(n.X, nesting)
 	case *ast.AssignStmt:
 		return cognitiveAssignRhs(n.Rhs, nesting)
+	case *ast.DeclStmt:
+		return cognitiveDecl(n.Decl, nesting)
+	case *ast.SendStmt:
+		return cognitiveFuncLits(n.Chan, nesting) + cognitiveFuncLits(n.Value, nesting)
 	}
 	return 0
 }
@@ -495,7 +639,7 @@ func sumStmtsCognitive(stmts []ast.Stmt, nesting int) int {
 }
 
 func cognitiveIf(n *ast.IfStmt, nesting int) int {
-	score := 1 + nesting + countBoolOps(n.Cond) + calcCognitive(n.Body, nesting+1)
+	score := 1 + nesting + countBoolOps(n.Cond) + cognitiveFuncLits(n.Cond, nesting) + calcCognitive(n.Body, nesting+1)
 	if n.Else == nil {
 		return score
 	}
@@ -506,14 +650,37 @@ func cognitiveIf(n *ast.IfStmt, nesting int) int {
 }
 
 func cognitiveAssignRhs(rhs []ast.Expr, nesting int) int {
+	return cognitiveExprs(rhs, nesting)
+}
+
+func cognitiveDecl(decl ast.Decl, nesting int) int {
+	gd, ok := decl.(*ast.GenDecl)
+	if !ok {
+		return 0
+	}
 	score := 0
-	for _, expr := range rhs {
+	for _, spec := range gd.Specs {
+		vs, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		score += cognitiveExprs(vs.Values, nesting)
+	}
+	return score
+}
+
+func cognitiveExprs(exprs []ast.Expr, nesting int) int {
+	score := 0
+	for _, expr := range exprs {
 		score += cognitiveFuncLits(expr, nesting)
 	}
 	return score
 }
 
 func cognitiveFuncLits(expr ast.Expr, nesting int) int {
+	if expr == nil {
+		return 0
+	}
 	score := 0
 	ast.Inspect(expr, func(child ast.Node) bool {
 		if fl, ok := child.(*ast.FuncLit); ok {
@@ -526,15 +693,17 @@ func cognitiveFuncLits(expr ast.Expr, nesting int) int {
 }
 
 func countBoolOps(expr ast.Expr) int {
-	if expr == nil {
+	return countBoolSequence(expr, token.ILLEGAL)
+}
+
+func countBoolSequence(expr ast.Expr, parent token.Token) int {
+	binary, ok := expr.(*ast.BinaryExpr)
+	if !ok || (binary.Op != token.LAND && binary.Op != token.LOR) {
 		return 0
 	}
-	c := 0
-	ast.Inspect(expr, func(n ast.Node) bool {
-		if b, ok := n.(*ast.BinaryExpr); ok && (b.Op == token.LAND || b.Op == token.LOR) {
-			c++
-		}
-		return true
-	})
-	return c
+	score := 0
+	if binary.Op != parent {
+		score = 1
+	}
+	return score + countBoolSequence(binary.X, binary.Op) + countBoolSequence(binary.Y, binary.Op)
 }

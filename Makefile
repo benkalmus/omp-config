@@ -1,6 +1,6 @@
 PACKAGES := omp
 
-.PHONY: all stow unstow restow backup
+.PHONY: all stow unstow restow backup install-tools
 
 all: stow
 
@@ -36,5 +36,8 @@ unstow:
 		echo "Unstowing $$pkg..."; \
 		stow -v -D --no-folding -t $(HOME) $$pkg; \
 	done
+
+install-tools:
+	go -C tools/astcheck install .
 
 restow: unstow stow
