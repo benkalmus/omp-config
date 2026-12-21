@@ -96,7 +96,7 @@ type packageData struct {
 	funcs           []*funcInfo
 	structs         []structDecl
 	methodReceivers map[string]int
-	sigTypeRefs     map[string]int
+	paramTypeRefs   map[string]int
 	resultTypeRefs  map[string]int
 	bodyTypeUsers   map[string]int
 	varTypeRefs     map[string]int
@@ -274,7 +274,7 @@ func (st *walkState) parseGoFile(path string) error {
 	if pkg == nil {
 		pkg = &packageData{
 			methodReceivers: make(map[string]int),
-			sigTypeRefs:     make(map[string]int),
+			paramTypeRefs:   make(map[string]int),
 			resultTypeRefs:  make(map[string]int),
 			bodyTypeUsers:   make(map[string]int),
 			varTypeRefs:     make(map[string]int),
@@ -648,16 +648,15 @@ func recordFuncTypeUsage(fd *ast.FuncDecl, pkg *packageData) {
 			pkg.methodReceivers[recv]++
 		}
 	}
-	sigSeen := make(map[string]bool)
-	collectFieldListTypes(fd.Type.Params, sigSeen)
+	paramSeen := make(map[string]bool)
+	collectFieldListTypes(fd.Type.Params, paramSeen)
+	for name := range paramSeen {
+		pkg.paramTypeRefs[name]++
+	}
 	resSeen := make(map[string]bool)
 	collectFieldListTypes(fd.Type.Results, resSeen)
 	for name := range resSeen {
-		sigSeen[name] = true
 		pkg.resultTypeRefs[name]++
-	}
-	for name := range sigSeen {
-		pkg.sigTypeRefs[name]++
 	}
 	if fd.Body == nil {
 		return
@@ -725,28 +724,27 @@ func collectExprTypeNames(expr ast.Expr, seen map[string]bool) {
 func findSingleUseStructs(pkg *packageData) []SingleUseStruct {
 	out := make([]SingleUseStruct, 0)
 	for _, s := range pkg.structs {
-		if isReusedStruct(s, pkg) {
+		if !isOneShotParamBag(s, pkg) {
 			continue
 		}
 		out = append(out, SingleUseStruct{
 			File:    s.file,
 			Line:    s.line,
 			Name:    s.name,
-			SigRefs: pkg.sigTypeRefs[s.name],
+			SigRefs: pkg.paramTypeRefs[s.name],
 		})
 	}
 	return out
 }
 
-func isReusedStruct(s structDecl, pkg *packageData) bool {
+func isOneShotParamBag(s structDecl, pkg *packageData) bool {
 	if s.hasTag || pkg.methodReceivers[s.name] > 0 || pkg.fieldTypeRefs[s.name] > 0 || pkg.varTypeRefs[s.name] > 0 {
-		return true
+		return false
 	}
-	sigRefs := pkg.sigTypeRefs[s.name]
-	if sigRefs > 1 || pkg.resultTypeRefs[s.name] > 0 {
-		return true
+	if pkg.paramTypeRefs[s.name] != 1 || pkg.resultTypeRefs[s.name] > 0 {
+		return false
 	}
-	return pkg.bodyTypeUsers[s.name] > 1
+	return pkg.bodyTypeUsers[s.name] <= 1
 }
 
 func importAliases(file *ast.File) map[string]bool {
