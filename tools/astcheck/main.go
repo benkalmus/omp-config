@@ -226,7 +226,7 @@ func (st *walkState) visitEntry(path string, d fs.DirEntry, err error) error {
 		return err
 	}
 	if d.IsDir() {
-		return skipIgnoredDir(d.Name())
+		return skipIgnoredDir(path, st.root, d.Name())
 	}
 	if !strings.HasSuffix(path, ".go") {
 		return nil
@@ -234,8 +234,11 @@ func (st *walkState) visitEntry(path string, d fs.DirEntry, err error) error {
 	return st.parseGoFile(path)
 }
 
-func skipIgnoredDir(name string) error {
-	if name == ".git" || name == "vendor" || name == "node_modules" {
+func skipIgnoredDir(path, root, name string) error {
+	if path == root {
+		return nil
+	}
+	if name == ".git" || name == "vendor" || name == "node_modules" || name == "testdata" {
 		return filepath.SkipDir
 	}
 	return nil

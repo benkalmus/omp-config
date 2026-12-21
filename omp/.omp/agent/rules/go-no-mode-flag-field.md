@@ -6,4 +6,15 @@ interruptMode: never
 repeatMode: once
 ---
 
-Do not encode control-flow modes as boolean struct fields (`skip bool`, `isRuntime bool`, `isFallback bool`). Model distinct states with separate small functions or explicit return values/types.
+Do not encode control-flow modes as boolean struct fields. Split into separate small functions or return an explicit type:
+
+```go
+// Bad
+type stepResult struct {
+	skip bool
+	item Item
+}
+
+// Good: return (item, ok) or split into two focused functions.
+func resolveItem(src Source) (Item, bool, error)
+```
