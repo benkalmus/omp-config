@@ -15,6 +15,7 @@ type stepResult struct {
 	item Item
 }
 
-// Good: return (item, ok) or split into two focused functions.
-func resolveItem(src Source) (Item, bool, error)
+// Good: split distinct behaviors into focused functions.
+func resolvePrimaryItem(src Source) (Item, error)
+func resolveFallbackItem(src Source) (Item, error)
 ```
