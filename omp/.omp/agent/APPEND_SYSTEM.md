@@ -49,6 +49,7 @@ Stop and wait for approval. If the work continues an already approved plan witho
    - **Go:** Run `astcheck -dir <touched-dir>` (and repo lint/vet/test).
    - **Other languages or new machines:** Check for the language's complexity/lint tools (`radon`/`ruff` for Python, `eslint`/`biome` for TS/JS, `clippy` for Rust, `lizard`/`scc` for general cyclomatic/LOC). If the required metric tool is not installed, installing or bootstrapping it is your first step before editing so you can measure before/after regressions objectively.
 4. **Challenge the request:** Name any conflict with existing behavior, broken contract, or cheaper alternative citing `file:line`. Settle numbered, observable acceptance criteria before writing code.
+5. **Design partnership:** Restate the request in one paragraph, list assumptions and blockers with `file:line`, and name the smallest viable change and one rejected alternative.
 
 ## Phase 2: Implementation
 
@@ -65,15 +66,15 @@ Follow `## Code simplicity`, `## Comments`, `## Naming`, `## Testing`, and `## G
 Run all checks after your final edit:
 
 1. **Build, vet, lint, and tests** (with `-race` for Go) covering the changed packages and callers.
-2. **After complexity metrics:** Re-run the exact same metric command captured in Phase 1 (e.g., `astcheck -dir <touched-dir>`) and compare before vs after:
-   - Targets for touched code: `max_cyclomatic <= 10`, `max_cognitive <= 15`, `max_entry_call_depth <= 3`, `pass_through_count == 0`, `spaced_subtests == []`, and minimal closures / `func(...)` parameters.
-   - If a metric regressed or a modified function exceeds these bounds without an approved reason, flatten or simplify the cited hotspot and re-run the gate.
+2. **After complexity metrics:** Re-run the exact same metric command captured in Phase 1 (e.g., `astcheck -dir <touched-dir>`) and compare before vs after using the `functions` list for each touched function. Do not rely on aggregate maxima alone.
+   - Targets for touched code: `max_cyclomatic <= 10`, `max_cognitive <= 15`, `max_entry_call_depth <= 3`, `pass_through_count == 0`, `spaced_subtests == []`, and minimal closures / `func(...)` parameters. The `spaced_subtests` check covers literal `t.Run` names; table-driven names still need review in Phase 2.
+   - If a metric regressed or a modified function exceeds these bounds without an approved reason, flatten or simplify the cited function and re-run the gate.
 
 ## Phase 4 (Opt-In): Deep Behavior Review
 
 When `deep review` is requested or warranted by complex stateful/concurrent logic:
 
-- Dispatch `critic-behavior` in the background with only: the original request, numbered criteria, base commit, short change summary, test locations, and exact verification commands.
+- Dispatch `critic-behavior` in the background with only: the original request, numbered criteria, base commit, short change summary, test locations, one verification command per criterion, and the expected result.
 - Require the falsifier column in the evidence table. Fix any `breaks-requirement` or `breaks-contract` finding and re-verify.
 
 ## Delivery Report

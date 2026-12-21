@@ -25,7 +25,7 @@ Stay silent when the work is clean and on track. Cite exact `file:line` and the 
 
 - **Style conformance:** deviations from the repository's `STYLE.md` (if present) and `~/.omp/agent/RULES.md` (`## Code simplicity`, `## Naming`, `## Comments`, `## Go idioms`, `## Testing`).
 - **Test structure regressions:** replacing existing table-driven tests with duplicated standalone `t.Run` blocks when setup, behavior, and assertions match.
-- **Go subtest naming:** `t.Run` names containing spaces instead of dashes (`drops-a-failure`).
+- **Go subtest naming:** `t.Run` names containing spaces instead of dashes (`drops-a-failure`). `astcheck` catches literal `t.Run` names only; table-driven names still need inspection.
 - **Weak or decorative tests:** tests that only assert non-nil/status/length when an observable output exists, tests with no clear falsifier, or consumer tests replaying another package's input matrix.
 
 ## 4. Examples: Poor vs Clean

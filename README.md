@@ -8,7 +8,10 @@ Stow package for [omp](https://omp.sh), the `oh-my-pi` coding agent. It holds th
 git clone git@github.com:benkalmus/omp-config.git
 cd omp-config
 make stow
+make install-tools
 ```
+
+`make install-tools` installs `astcheck` to `$(go env GOPATH)/bin` or `GOBIN`. Keep that directory on `PATH` so the global workflow can run `astcheck` in any repository.
 
 ## Layout
 
@@ -23,11 +26,12 @@ omp/.omp/agent/WATCHDOG.yml
 omp/.omp/agent/config.yml
 omp/.omp/agent/keybindings.yml
 omp/.omp/agent/agents/critic-behavior.md
-omp/.omp/agent/agents/critic-structure.md
 omp/.omp/agent/agents/critic-style.md
-omp/.omp/agent/agents/subtractor.md
 omp/.omp/agent/skills/design-by-subtraction/SKILL.md
 omp/.omp/agent/skills/rule-harvest/SKILL.md
+tools/astcheck/go.mod
+tools/astcheck/main.go
+tools/astcheck/main_test.go
 ```
 
 Stow links each file into `~/.omp/agent/` and `~/.config/hindsight/`. The Makefile passes `--no-folding`, so both parents stay real directories. omp writes databases and caches beside the stowed files.
@@ -126,22 +130,19 @@ Troubleshooting:
 | `bash.gitGuard: true` | In the main checkout, refuses `git stash` (except `list`/`show`/`create`), `reset --hard`, `reset` to another commit, `switch`, branch `checkout`, and path `restore`. In a linked worktree, discarded changes are saved to `refs/omp/discarded` first. |
 | `checkpoint.enabled: true` | The `checkpoint`/`rewind` pair: mark investigation state, then collapse it into a report. Conversation state, not filesystem snapshots. |
 | `task.isolation.enabled: true` | Task items may set `isolated: true`. Patch merge applies to the parent checkout; a failed merge keeps recovery artifacts. `omp worktree clear --all` removes managed workspaces, including kept-alive leftovers. |
-| `prewalk.enabled: true` | New sessions hand off to `@smol` at the first `edit`/`write`. `/prewalk off` cancels live. |
+| `prewalk.enabled: false` | Prewalk is off. `prewalk.auto: suggest` logs judge decisions only; no judge role is configured yet. |
 | `autolearn.enabled: true` | Experimental. Lesson-capture guidance, `manage_skill`, and with a memory backend the `learn` tool. Managed skills land in `~/.omp/agent/managed-skills`; any authored skill overrides them. |
 
-## Author-critic loop
+## Lean implementer loop
 
-The loop uses one main session and three task subagents. omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
+The default loop is one main session with a deterministic verification gate and a live read-only advisor. omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
 
 | Role | omp | Why |
 |---|---|---|
 | implementer | `~/.omp/agent/APPEND_SYSTEM.md` | Appended to the main session prompt. Task subagents and advisors do not receive it. |
-| critic-structure | `agents/critic-structure.md` | Read-only task agent, discovered by name. |
-| critic-behavior | `agents/critic-behavior.md` | Read-only task agent with `bash` for test runs. |
-| subtractor | `agents/subtractor.md` | Task agent with `blocking: true`, so it runs in the foreground. |
-| review annotations | `agents/critic-style.md` + `skills/rule-harvest/SKILL.md` | `critic-style` enforces a repository's `STYLE.md` when one exists; `rule-harvest` triages marker origin, discusses ambiguous clusters and conflicts with you, then proposes global `RULES.md` rules, managed skills, or memory. |
-
-`async.enabled` defaults to `true`, so the two critics return in the background and the user keeps talking to the implementer. The subtractor declares `blocking: true`, so nothing writes beside it.
+| critic-behavior | `agents/critic-behavior.md` | Opt-in read-only deep review with `bash` for test runs. |
+| critic-style | `agents/critic-style.md` | Manual style review for repositories with a `STYLE.md`; not part of the default loop. |
+| review annotations | `skills/rule-harvest/SKILL.md` | Triages marker origin, discusses ambiguous clusters and conflicts with you, then proposes global `RULES.md` rules, managed skills, or memory. |
 
 omp has no `permissions` block. It restricts a task agent by its `tools` list. The global `bash.patterns` deny list in `config.yml` blocks inline scripts, `.env` reads, and destructive shell for every session. A tool the agent does not hold is unavailable. A shell pattern outside that list is still a contract rule in the agent body, not an enforcement point.
 
@@ -149,7 +150,7 @@ omp has no `permissions` block. It restricts a task agent by its `tools` list. T
 
 ### Advisor
 
-The advisor is not a fourth critic. It attaches to the main session and steers the implementer back to the approved plan while the turn runs. The roster uses `reviewMode: turn`, `reviewInterval: 1`, and `syncBacklog: off`, so it never blocks the final answer. Only a `blocker` interrupts a running turn. A `concern` waits for the next boundary. `modelRoles.advisor` maps to the cheap `smol` model. `critic-behavior` still owns the verdict.
+The advisor attaches to the main session and reviews every 3 turns (`reviewMode: turn`, `reviewInterval: 3`, `syncBacklog: off`). It is read-only, with `read`, `grep`, `glob`, and `ast_grep`, and watches process discipline plus live code shape, style, and test hygiene. It flags missing or unproven metrics and tests; it cannot run them. Only a `blocker` interrupts a running turn, and a `concern` waits for the next boundary. `modelRoles.advisor` is set in `config.yml`; the presets currently map it to `@default`.
 
 ## Keybindings
 
