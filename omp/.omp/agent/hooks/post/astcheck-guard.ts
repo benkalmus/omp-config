@@ -57,7 +57,11 @@ function extractEditedGoPaths(toolName: string, input: Record<string, unknown>):
 			}
 		}
 	}
-	return [...new Set(paths.filter(p => p.endsWith(".go")))];
+	return [
+		...new Set(
+			paths.filter(p => p.endsWith(".go") && !p.split("/").includes("testdata"))
+		),
+	];
 }
 
 export default function astcheckGuard(pi: ExtensionAPI): void {

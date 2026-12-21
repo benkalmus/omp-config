@@ -6,4 +6,15 @@ interruptMode: never
 repeatMode: once
 ---
 
-Do not swallow the `ok` boolean of a Go type assertion (`v, _ := x.(T)`). Either handle `!ok` by returning a typed error at the boundary, or extract the typed value once at construction time so callers never re-assert.
+Do not swallow the `ok` boolean of a Go type assertion. Handle `!ok` at the boundary or extract the typed value once at construction time:
+
+```go
+// Bad
+cfg, _ := src.(*ProviderConfig)
+
+// Good
+cfg, ok := src.(*ProviderConfig)
+if !ok {
+	return fmt.Errorf("unexpected source type %T", src)
+}
+```

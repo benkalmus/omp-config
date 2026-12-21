@@ -6,4 +6,14 @@ interruptMode: never
 repeatMode: once
 ---
 
-Replace bare `assert.NotPanics`/`require.NotPanics` with assertions on concrete observable outputs or typed errors. Do not write defensive tests for unreachable zero-value states.
+Replace bare `NotPanics` with assertions on concrete observable outputs or typed errors:
+
+```go
+// Bad
+assert.NotPanics(t, func() { _ = build(input) })
+
+// Good
+got, err := build(input)
+require.NoError(t, err)
+require.Equal(t, want, got)
+```
