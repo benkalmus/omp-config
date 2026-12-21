@@ -78,6 +78,11 @@ type packageData struct {
 	funcs []*funcInfo
 }
 
+type packageIndex struct {
+	topLevel map[string]int
+	methods  map[string][]int
+}
+
 type funcInfo struct {
 	metric     FuncMetric
 	method     bool
@@ -241,59 +246,75 @@ func (st *walkState) inspectDecls(pkg *packageData, rel string, file *ast.File) 
 }
 
 func analyzePackage(pkg *packageData) ([]FuncMetric, int) {
-	topLevel := make(map[string]int)
-	methods := make(map[string][]int)
-	for i, info := range pkg.funcs {
-		if info.method {
-			methods[info.bareName] = append(methods[info.bareName], i)
-			continue
-		}
-		topLevel[info.bareName] = i
-	}
-
-	resolve := func(ref callRef) (int, bool) {
-		switch ref.kind {
-		case callFunc:
-			idx, ok := topLevel[ref.name]
-			return idx, ok
-		case callMethod:
-			targets := methods[ref.name]
-			if len(targets) == 1 {
-				return targets[0], true
-			}
-		}
-		return 0, false
-	}
-
+	idx := indexPackageFuncs(pkg.funcs)
 	adjacency := make([][]int, len(pkg.funcs))
 	entryTargets := make([][]int, len(pkg.funcs))
 	for i, info := range pkg.funcs {
-		for _, ref := range info.calls {
-			if target, ok := resolve(ref); ok {
-				adjacency[i] = appendUnique(adjacency[i], target)
-			}
-		}
-		for _, ref := range info.entryCalls {
-			if target, ok := resolve(ref); ok {
-				entryTargets[i] = appendUnique(entryTargets[i], target)
-			}
-		}
+		adjacency[i] = resolveCalls(info.calls, idx)
+		entryTargets[i] = resolveCalls(info.entryCalls, idx)
 	}
-
-	callers := make([]int, len(pkg.funcs))
-	for _, targets := range adjacency {
-		for _, target := range targets {
-			callers[target]++
-		}
-	}
-
+	callers := countCallers(adjacency)
 	metrics := make([]FuncMetric, len(pkg.funcs))
 	for i, info := range pkg.funcs {
 		m := info.metric
 		m.PassThrough = m.singleCall && !m.exported && callers[i] <= 1
 		metrics[i] = m
 	}
+	return metrics, maxEntryDepth(entryTargets, adjacency)
+}
 
+func indexPackageFuncs(funcs []*funcInfo) packageIndex {
+	idx := packageIndex{
+		topLevel: make(map[string]int),
+		methods:  make(map[string][]int),
+	}
+	for i, info := range funcs {
+		if info.method {
+			idx.methods[info.bareName] = append(idx.methods[info.bareName], i)
+			continue
+		}
+		idx.topLevel[info.bareName] = i
+	}
+	return idx
+}
+
+func (idx packageIndex) resolve(ref callRef) (int, bool) {
+	switch ref.kind {
+	case callFunc:
+		target, ok := idx.topLevel[ref.name]
+		return target, ok
+	case callMethod:
+		targets := idx.methods[ref.name]
+		if len(targets) == 1 {
+			return targets[0], true
+		}
+	}
+	return 0, false
+}
+
+func resolveCalls(refs []callRef, idx packageIndex) []int {
+	targets := make([]int, 0, len(refs))
+	for _, ref := range refs {
+		target, ok := idx.resolve(ref)
+		if !ok {
+			continue
+		}
+		targets = appendUnique(targets, target)
+	}
+	return targets
+}
+
+func countCallers(adjacency [][]int) []int {
+	callers := make([]int, len(adjacency))
+	for _, targets := range adjacency {
+		for _, target := range targets {
+			callers[target]++
+		}
+	}
+	return callers
+}
+
+func maxEntryDepth(entryTargets, adjacency [][]int) int {
 	maxDepth := 0
 	for _, targets := range entryTargets {
 		for _, target := range targets {
@@ -303,7 +324,7 @@ func analyzePackage(pkg *packageData) ([]FuncMetric, int) {
 			}
 		}
 	}
-	return metrics, maxDepth
+	return maxDepth
 }
 
 func appendUnique(list []int, value int) []int {
@@ -345,15 +366,7 @@ func findSpacedSubtests(fset *token.FileSet, rel string, file *ast.File) []Space
 // spacedSubtestFromNode checks literal t.Run names; table-driven names are runtime values.
 func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedSubtest, bool) {
 	call, ok := n.(*ast.CallExpr)
-	if !ok || len(call.Args) < 2 {
-		return SpacedSubtest{}, false
-	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "Run" {
-		return SpacedSubtest{}, false
-	}
-	recv, ok := sel.X.(*ast.Ident)
-	if !ok || recv.Name != "t" {
+	if !ok || !isTestingRunCall(call) {
 		return SpacedSubtest{}, false
 	}
 	lit, ok := call.Args[0].(*ast.BasicLit)
@@ -369,6 +382,18 @@ func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedS
 		Line: fset.Position(call.Pos()).Line,
 		Name: val,
 	}, true
+}
+
+func isTestingRunCall(call *ast.CallExpr) bool {
+	if len(call.Args) < 2 {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Run" {
+		return false
+	}
+	recv, ok := sel.X.(*ast.Ident)
+	return ok && recv.Name == "t"
 }
 
 func maxCallDepth(fn int, adjacency [][]int, seen map[int]bool) int {
@@ -623,14 +648,6 @@ func calcCognitive(node ast.Node, nesting int) int {
 		return cognitiveIf(n, nesting)
 	case *ast.ForStmt:
 		return 1 + nesting + countBoolOps(n.Cond) + cognitiveFuncLits(n.Cond, nesting) + calcCognitive(n.Body, nesting+1)
-	case *ast.RangeStmt:
-		return 1 + nesting + calcCognitive(n.Body, nesting+1)
-	case *ast.SwitchStmt:
-		return 1 + nesting + calcCognitive(n.Body, nesting+1)
-	case *ast.TypeSwitchStmt:
-		return 1 + nesting + calcCognitive(n.Body, nesting+1)
-	case *ast.SelectStmt:
-		return 1 + nesting + calcCognitive(n.Body, nesting+1)
 	case *ast.LabeledStmt:
 		return calcCognitive(n.Stmt, nesting)
 	case *ast.ReturnStmt:
@@ -639,6 +656,21 @@ func calcCognitive(node ast.Node, nesting int) int {
 		return cognitiveFuncLits(n.Call, nesting)
 	case *ast.GoStmt:
 		return cognitiveFuncLits(n.Call, nesting)
+	default:
+		return calcCognitiveBranchOrLeaf(node, nesting)
+	}
+}
+
+func calcCognitiveBranchOrLeaf(node ast.Node, nesting int) int {
+	switch n := node.(type) {
+	case *ast.RangeStmt:
+		return 1 + nesting + calcCognitive(n.Body, nesting+1)
+	case *ast.SwitchStmt:
+		return 1 + nesting + calcCognitive(n.Body, nesting+1)
+	case *ast.TypeSwitchStmt:
+		return 1 + nesting + calcCognitive(n.Body, nesting+1)
+	case *ast.SelectStmt:
+		return 1 + nesting + calcCognitive(n.Body, nesting+1)
 	default:
 		return calcCognitiveLeaf(node, nesting)
 	}
@@ -657,7 +689,7 @@ func calcCognitiveLeaf(node ast.Node, nesting int) int {
 	case *ast.ExprStmt:
 		return cognitiveFuncLits(n.X, nesting)
 	case *ast.AssignStmt:
-		return cognitiveAssignRhs(n.Rhs, nesting)
+		return cognitiveExprs(n.Rhs, nesting)
 	case *ast.DeclStmt:
 		return cognitiveDecl(n.Decl, nesting)
 	case *ast.SendStmt:
@@ -683,10 +715,6 @@ func cognitiveIf(n *ast.IfStmt, nesting int) int {
 		return score + calcCognitive(n.Else, nesting)
 	}
 	return score + 1 + calcCognitive(n.Else, nesting+1)
-}
-
-func cognitiveAssignRhs(rhs []ast.Expr, nesting int) int {
-	return cognitiveExprs(rhs, nesting)
 }
 
 func cognitiveDecl(decl ast.Decl, nesting int) int {

@@ -22,7 +22,7 @@ interface AstReport {
 	max_cognitive?: number;
 	max_entry_call_depth?: number;
 	pass_through_count?: number;
-	hotspots?: FuncMetric[];
+	functions?: FuncMetric[];
 	spaced_subtests?: SpacedSubtest[];
 }
 
@@ -62,13 +62,30 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 			const absPath = resolve(ctx.cwd, rel);
 			if (!existsSync(absPath)) continue;
 
-			const res = await pi.exec("astcheck", ["-dir", dirname(absPath), "-file", basename(absPath)], { cwd: ctx.cwd });
-			if (res.code !== 0 || !res.stdout) continue;
+			let res: { code: number; stdout: string; stderr?: string };
+			try {
+				res = await pi.exec("astcheck", ["-dir", dirname(absPath), "-file", basename(absPath)], { cwd: ctx.cwd });
+			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
+				notes.push(`ERROR ${rel}: astcheck failed to run: ${message}`);
+				continue;
+			}
+			if (res.code !== 0) {
+				const detail =
+					(res.stderr?.trim().split("\n")[0] ?? "") || (res.stdout.trim().split("\n")[0] ?? "");
+				notes.push(`ERROR ${rel}: astcheck exited ${res.code}${detail ? `: ${detail}` : ""}`);
+				continue;
+			}
+			if (!res.stdout) {
+				notes.push(`ERROR ${rel}: astcheck returned empty output`);
+				continue;
+			}
 
 			let rep: AstReport;
 			try {
 				rep = JSON.parse(res.stdout) as AstReport;
 			} catch {
+				notes.push(`ERROR ${rel}: astcheck returned invalid JSON`);
 				continue;
 			}
 
@@ -77,28 +94,36 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 			const depth = rep.max_entry_call_depth ?? 0;
 			const pt = rep.pass_through_count ?? 0;
 			const spaced = rep.spaced_subtests ?? [];
+			const functions = rep.functions ?? [];
 
 			const violations: string[] = [];
-			for (const h of rep.hotspots ?? []) {
-				if (h.cyclomatic > 10 || h.cognitive > 15) {
-					violations.push(`${h.name}@L${h.line} (cyc=${h.cyclomatic}, cog=${h.cognitive})`);
+			for (const fn of functions) {
+				if (fn.cyclomatic > 10 || fn.cognitive > 15) {
+					violations.push(`${fn.name}@L${fn.line} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
 				}
-				if (h.pass_through) {
-					violations.push(`${h.name}@L${h.line} (pass-through wrapper)`);
+				if (fn.pass_through) {
+					violations.push(`${fn.name}@L${fn.line} (pass-through wrapper)`);
 				}
+			}
+			if (cyc > 10 && !functions.some(fn => fn.cyclomatic > 10)) {
+				violations.push(`max_cyclomatic=${cyc} (max 10)`);
+			}
+			if (cog > 15 && !functions.some(fn => fn.cognitive > 15)) {
+				violations.push(`max_cognitive=${cog} (max 15)`);
+			}
+			if (pt > 0 && !functions.some(fn => fn.pass_through)) {
+				violations.push(`pass_through_count=${pt} (must be 0)`);
 			}
 			if (depth > 3) {
-				violations.push(`pkg max_entry_call_depth=${depth} (max 3)`);
+				violations.push(`max_entry_call_depth=${depth} (max 3)`);
 			}
 			for (const s of spaced) {
-				violations.push(`L${s.line} spaced t.Run "${s.name}"`);
+				violations.push(`L${s.line} spaced t.Run ${JSON.stringify(s.name)}`);
 			}
 
-			if (violations.length === 0) {
-				notes.push(`OK ${rel}: max_cyc=${cyc} max_cog=${cog} depth=${depth} pass_through=${pt} spaced=${spaced.length}`);
-			} else {
+			if (violations.length > 0) {
 				notes.push(
-					`FIX ${rel} (max_cyc=${cyc} max_cog=${cog} depth=${depth}): ${violations.slice(0, 6).join("; ")}`
+					`FIX ${rel} (max_cyc=${cyc} max_cog=${cog} depth=${depth} pass_through=${pt}): ${violations.slice(0, 6).join("; ")}`
 				);
 			}
 		}
