@@ -23,6 +23,11 @@ type bodyOnlyData struct {
 	val int
 }
 
+type singleBodySortEntry struct {
+	key   string
+	score int
+}
+
 type multiCallerOpts struct {
 	flag bool
 }
@@ -59,6 +64,11 @@ func useBodyDataA() int {
 func useBodyDataB() int {
 	items := []bodyOnlyData{{key: "b", val: 2}}
 	return len(items)
+}
+
+func rankOnce() int {
+	entries := []singleBodySortEntry{{key: "a", score: 1}}
+	return len(entries)
 }
 
 func runWithOpts(o multiCallerOpts) bool {
