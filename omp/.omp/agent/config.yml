@@ -107,14 +107,14 @@ modelPresets:
     defaultThinkingLevel: auto
   gemini4:
     modelRoles:
-      default: openrouter/google/gemini-4-hydrogen
-      slow: openrouter/google/gemini-4-neon
-      smol: openrouter/thinkingmachines/inkling-2-small
+      default: github-copilot/gemini-4-neon-1m
+      slow: github-copilot/gemini-4-carbon-1m
+      smol: github-copilot/gemini-helium
       advisor: "@default"
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   local-qwen4-strata:
     modelRoles:
       default: llama-cpp/qwen4-unbound-strata
@@ -166,4 +166,4 @@ modelPresets:
     defaultThinkingLevel: high
 defaultThinkingLevel: high
 colorBlindMode: false
-modelPreset: gpt-squad
+modelPreset: gemini4
