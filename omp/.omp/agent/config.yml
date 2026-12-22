@@ -142,7 +142,7 @@ modelPresets:
       default: llama-cpp/tess-4.5-strata
       slow: llama-cpp/tess-4.5-strata
       smol: llama-cpp/tess-4.5-strata
-      advisor: "@default"
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
       plan: "@slow"
       vision: "@default"
