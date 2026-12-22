@@ -122,7 +122,7 @@ modelPresets:
       default: llama-cpp/qwen4-unbound-strata
       slow: llama-cpp/qwen4-unbound-strata
       smol: llama-cpp/qwen4-unbound-strata
-      advisor: "@default"
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -132,7 +132,7 @@ modelPresets:
       default: llama-cpp/inkling2mini-strata
       slow: llama-cpp/inkling2mini-strata
       smol: llama-cpp/inkling2mini-strata
-      advisor: "@default"
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -152,7 +152,7 @@ modelPresets:
       default: llama-cpp/qwen4-unbound-strata
       slow: llama-cpp/qwen4-unbound-strata
       smol: llama-cpp/qwen4-unbound-strata
-      advisor: "@default"
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
       plan: "@slow"
       vision: "@default"
