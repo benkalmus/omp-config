@@ -164,6 +164,16 @@ modelPresets:
       task: "@default"
       plan: "@slow"
     defaultThinkingLevel: high
+  copilot-mid:
+    modelRoles:
+      default: github-copilot/gpt-6.1-terra-1m
+      slow: github-copilot/gpt-6.1-terra-1m:high
+      smol: github-copilot/gpt-6-luna-1m
+      advisor: github-copilot/claude-haiku-5.5-1m:high
+      task: "@default"
+      plan: "@slow"
+      vision: github-copilot/gpt-6.1-terra-1m
+    defaultThinkingLevel: medium
 defaultThinkingLevel: high
 colorBlindMode: false
 modelPreset: gemini4

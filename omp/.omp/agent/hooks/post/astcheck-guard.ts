@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { basename, dirname, resolve } from "node:path";
-import { existsSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 interface FuncMetric {
 	file: string;
@@ -27,6 +28,7 @@ interface SpacedSubtest {
 }
 
 interface AstReport {
+	production_lines?: number;
 	max_cyclomatic?: number;
 	max_cognitive?: number;
 	max_entry_call_depth?: number;
@@ -64,6 +66,33 @@ function extractEditedGoPaths(toolName: string, input: Record<string, unknown>):
 	];
 }
 
+async function loadHeadBaseline(pi: ExtensionAPI, cwd: string, absPath: string): Promise<AstReport | null> {
+	const gitRel = await pi.exec("git", ["ls-files", "--full-name", absPath], { cwd }).catch(() => null);
+	const relFromRoot = gitRel?.code === 0 ? gitRel.stdout.trim() : "";
+	if (!relFromRoot) return null;
+
+	const headContent = await pi.exec("git", ["show", `HEAD:${relFromRoot}`], { cwd }).catch(() => null);
+	if (!headContent || headContent.code !== 0 || !headContent.stdout) return null;
+
+	const tmpDir = mkdtempSync(join(tmpdir(), "astcheck-head-"));
+	try {
+		const pkgDir = dirname(absPath);
+		const targetBase = basename(absPath);
+		for (const entry of readdirSync(pkgDir)) {
+			if (!entry.endsWith(".go") || entry === targetBase) continue;
+			copyFileSync(join(pkgDir, entry), join(tmpDir, entry));
+		}
+		writeFileSync(join(tmpDir, targetBase), headContent.stdout, "utf8");
+		const res = await pi.exec("astcheck", ["-dir", tmpDir, "-file", targetBase], { cwd });
+		if (res.code !== 0 || !res.stdout) return null;
+		return JSON.parse(res.stdout) as AstReport;
+	} catch {
+		return null;
+	} finally {
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+}
+
 export default function astcheckGuard(pi: ExtensionAPI): void {
 	pi.on("tool_result", async (event, ctx) => {
 		if (event.isError) return;
@@ -86,14 +115,10 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 				notes.push(`ERROR ${rel}: astcheck failed to run: ${message}`);
 				continue;
 			}
-			if (res.code !== 0) {
+			if (res.code !== 0 || !res.stdout) {
 				const detail =
 					(res.stderr?.trim().split("\n")[0] ?? "") || (res.stdout.trim().split("\n")[0] ?? "");
 				notes.push(`ERROR ${rel}: astcheck exited ${res.code}${detail ? `: ${detail}` : ""}`);
-				continue;
-			}
-			if (!res.stdout) {
-				notes.push(`ERROR ${rel}: astcheck returned empty output`);
 				continue;
 			}
 
@@ -105,7 +130,17 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 				continue;
 			}
 
+			const base = await loadHeadBaseline(pi, ctx.cwd, absPath);
+			const baseFuncs = new Map<string, FuncMetric>();
+			for (const fn of base?.functions ?? []) {
+				baseFuncs.set(fn.name, fn);
+			}
+			const baseSpaced = new Set((base?.spaced_subtests ?? []).map(s => s.name));
+			const baseSingleUse = new Set((base?.single_use_structs ?? []).map(s => s.name));
+
 			const isTestFile = rel.endsWith("_test.go");
+			const fileLines = readFileSync(absPath, "utf8").split("\n").length - 1;
+			const baseLines = base?.production_lines;
 			const cyc = rep.max_cyclomatic ?? 0;
 			const cog = rep.max_cognitive ?? 0;
 			const pt = rep.pass_through_count ?? 0;
@@ -113,46 +148,48 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 			const spaced = rep.spaced_subtests ?? [];
 			const functions = rep.functions ?? [];
 
-			// Note: astcheck -file still computes max_entry_call_depth across the entire
-			// package (including untouched sibling files), so only per-file metrics are
-			// checked on single-file edits; full package depth is verified in Phase 3.
 			const violations: string[] = [];
 			if (!isTestFile) {
 				for (const fn of functions) {
+					const prev = baseFuncs.get(fn.name);
+					const preExistingOverLimit = prev !== undefined && (prev.cyclomatic > 10 || prev.cognitive > 15);
+					const worsened = prev !== undefined && (fn.cyclomatic > prev.cyclomatic || fn.cognitive > prev.cognitive);
 					if (fn.cyclomatic > 10 || fn.cognitive > 15) {
-						violations.push(`${fn.name}@L${fn.line} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
+						if (!preExistingOverLimit || worsened) {
+							violations.push(`${fn.name}@L${fn.line} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
+						}
 					}
-					if (fn.pass_through) {
+					if (fn.pass_through && !prev?.pass_through) {
 						violations.push(`${fn.name}@L${fn.line} (pass-through wrapper)`);
 					}
-					if (!fn.exported && (fn.param_count ?? 0) > 6) {
+					if (!fn.exported && (fn.param_count ?? 0) > 6 && (prev?.param_count ?? 0) <= 6) {
 						violations.push(
 							`${fn.name}@L${fn.line} (params=${fn.param_count}, max 6; use cohesive scope struct or Options/Config struct)`
 						);
 					}
 				}
-				if (cyc > 10 && !functions.some(fn => fn.cyclomatic > 10)) {
-					violations.push(`max_cyclomatic=${cyc} (max 10)`);
-				}
-				if (cog > 15 && !functions.some(fn => fn.cognitive > 15)) {
-					violations.push(`max_cognitive=${cog} (max 15)`);
-				}
-				if (pt > 0 && !functions.some(fn => fn.pass_through)) {
-					violations.push(`pass_through_count=${pt} (must be 0)`);
-				}
 				for (const s of singleUse) {
-					violations.push(
-						`${s.name}@L${s.line} (single-use struct with 0 methods and ${s.sig_refs} sig ref; remove one-shot parameter bag or give it cohesive methods)`
-					);
+					if (!baseSingleUse.has(s.name)) {
+						violations.push(
+							`${s.name}@L${s.line} (single-use struct with 0 methods and ${s.sig_refs} sig ref; remove one-shot parameter bag or give it cohesive methods)`
+						);
+					}
 				}
 			}
 			for (const s of spaced) {
-				violations.push(`L${s.line} spaced t.Run ${JSON.stringify(s.name)}`);
+				if (!baseSpaced.has(s.name)) {
+					violations.push(`L${s.line} spaced t.Run ${JSON.stringify(s.name)}`);
+				}
 			}
 
 			if (violations.length > 0) {
+				const lineInfo = !isTestFile
+					? baseLines !== undefined
+						? `file_lines=${fileLines} (HEAD=${baseLines})`
+						: `file_lines=${fileLines}`
+					: "";
 				notes.push(
-					`FIX ${rel} (max_cyc=${cyc} max_cog=${cog} pass_through=${pt} single_use=${singleUse.length}): ${violations.slice(0, 6).join("; ")}`
+					`FIX ${rel} (${lineInfo ? lineInfo + " " : ""}max_cyc=${cyc} max_cog=${cog} pass_through=${pt} single_use=${singleUse.length}): ${violations.slice(0, 6).join("; ")}`
 				);
 			}
 		}

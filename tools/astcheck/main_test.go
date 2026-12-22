@@ -101,7 +101,7 @@ func TestAnalyzeDir(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := analyzeDir(filepath.Join("testdata", tt.fixtureDir), "")
+			got, err := analyzeDir(filepath.Join("testdata", tt.fixtureDir), "", "")
 			if err != nil {
 				t.Fatalf("analyzeDir: %v", err)
 			}
@@ -161,7 +161,7 @@ func TestAnalyzeDirFiltered(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := analyzeDir(dir, tt.fileFilter)
+			got, err := analyzeDir(dir, tt.fileFilter, "")
 			if err != nil {
 				t.Fatalf("analyzeDir: %v", err)
 			}
@@ -190,7 +190,7 @@ func TestAnalyzeDirFiltered(t *testing.T) {
 }
 
 func TestAnalyzeDirReportsAllFunctions(t *testing.T) {
-	got, err := analyzeDir(filepath.Join("testdata", "many-functions"), "")
+	got, err := analyzeDir(filepath.Join("testdata", "many-functions"), "", "")
 	if err != nil {
 		t.Fatalf("analyzeDir: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestAnalyzeDirReportsAllFunctions(t *testing.T) {
 }
 
 func TestAnalyzeDirParamsAndSingleUseStructs(t *testing.T) {
-	got, err := analyzeDir(filepath.Join("testdata", "params-and-single-use-structs"), "")
+	got, err := analyzeDir(filepath.Join("testdata", "params-and-single-use-structs"), "", "")
 	if err != nil {
 		t.Fatalf("analyzeDir: %v", err)
 	}
@@ -220,5 +220,19 @@ func TestAnalyzeDirParamsAndSingleUseStructs(t *testing.T) {
 	}
 	if got.SingleUseStructs[0].Name != "oneShotBag" {
 		t.Errorf("SingleUseStructs[0].Name = %q, want oneShotBag", got.SingleUseStructs[0].Name)
+	}
+}
+
+func TestAnalyzeDir_NamedRoot(t *testing.T) {
+	dir := filepath.Join("testdata", "entry-call-depth-and-passthrough")
+	rep, err := analyzeDir(dir, "", "stepOne")
+	if err != nil {
+		t.Fatalf("analyzeDir(%q): %v", dir, err)
+	}
+	if rep.MaxEntryCallDepth != 1 {
+		t.Fatalf("max_entry_call_depth from stepOne = %d, want 1", rep.MaxEntryCallDepth)
+	}
+	if _, err := analyzeDir(dir, "", "nonExistentRoot"); err == nil {
+		t.Fatal("expected error for missing -root function, got nil")
 	}
 }

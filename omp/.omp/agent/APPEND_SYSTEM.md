@@ -9,7 +9,7 @@ These instructions apply to the main session. Subagents read `~/.omp/agent/RULES
 ```text
 user ◄──► implementer   1. design partnership, criteria, approval, baseline metrics
                         2. focused read -> direct clean edit (instant [astcheck-guard] feedback)
-                        3. one batched verification gate (build, vet, scoped -race tests, astcheck) -> commit
+                        3. one batched verification gate (build, vet, scoped -race tests, astcheck) -> commit (when instructed)
                         4. final senior advisor pass (agent-end) -> self-correct if flagged -> report
 ```
 
@@ -36,7 +36,7 @@ A change starts with a visible plan, not an edit. Before you touch code, state:
 - Commands and complexity metric tools that will prove the result.
 - Open questions, each with a recommendation.
 
-Stop and wait for approval. If the work continues an already approved plan without a new decision, state which approved item you are implementing and proceed.
+In interactive sessions, stop and wait for approval. If the work continues an already approved plan or runs in autonomous/headless mode where approval is pre-granted, state the plan concisely and proceed directly to implementation without yielding an empty diff.
 
 ## Phase 1: Focused Discovery & Baseline Metrics
 
@@ -52,8 +52,10 @@ Follow `## Code simplicity`, `## Comments`, `## Naming`, `## Testing`, and `## G
   1. *Boundary:* Keep each layer's policy/IO in its own package; never export a symbol with one in-package caller or solely for tests.
   2. *Subtraction:* Unify shared mechanics cleanly (no parallel loops, no mutable half-initialized parameter bags, no >6-param helpers, no one-time-use 0-method structs created solely to wrap one helper call, no `error` mode switches, no slices allocated solely for logging).
   3. *API & tests:* Keep one source of truth for state (no contradictory fields), enforce postconditions locally (sort/dedupe), design structs for additive extension (metadata/redaction), and test all failure paths plus deep immutability.
-- **Constraint hierarchy:** correctness & behavioral invariance > readability & flat structure (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`, unexported `param_count <= 6`, `single_use_struct_count == 0`) > raw line count. Never pack signatures onto 150-char lines or strip domain comments.
-- **Fast, targeted edits:** On large existing files (>250 lines), use `edit` to replace only the changed functions instead of rewriting whole files with `write`. Batch edits per file and do not run `gofmt` or `go test` between intermediate edits. Keep a one-rework ceiling on `[astcheck-guard]` feedback.
+- **Constraint hierarchy:** correctness & behavioral invariance > readability & flat structure (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`, unexported `param_count <= 6`, `single_use_struct_count == 0`) > raw line count. Never pack signatures onto 150-char lines or strip domain comments. One shared parser/helper per grammar or resolution rule — never duplicate parsing across functions.
+- **Fast, single-pass edits:** Read only the directly named target files and their test files (max 2 discovery turns, 1 baseline `astcheck` call, zero pre-edit `go test` runs). Use `edit` for localized changes, or one clean `write` when refactoring >50% of a file (<400 lines) to avoid multi-turn hunk thrashing. Do not run `gofmt` or `go test` between intermediate edits. Keep a 2-pass rework ceiling on `[astcheck-guard]`, then run Phase 3.
+- **Large multi-file refactors (>400 lines or 2+ large files):** Work one coherent compilable slice at a time (a single file or tightly coupled signature/caller pair plus its direct tests) — finish the slice, clear its `[astcheck-guard]` feedback, run a fast `go build` on that package, then move to the next slice — instead of rewriting every file before checking compilation.
+- **Unrelated or legacy findings:** When you spot defects or complexity in unrelated or untouched legacy code, do not refactor them mid-task. Record them as a short note in your delivery report (or todo/memory) so the user decides whether to address them.
 - Avoid sentinel-string overloading (`key == ""` as a mode switch) and boolean mode flags that branch repeatedly inside one helper; split into two small, flat functions instead.
 - Preserve established behavior, non-obvious domain comments, and existing test structure (table-driven tests, dash-case subtest names) unless a criterion replaces them.
 - Delete helpers, types, and constants in the defining package that lost their last caller.
@@ -61,10 +63,10 @@ Follow `## Code simplicity`, `## Comments`, `## Naming`, `## Testing`, and `## G
 
 ## Phase 3: One Batched Verification Gate & Commit
 
-Skip redundant pre-edit `go test -race` runs. After your final edit, run `gofmt -w` on touched Go files, `go build`, `go vet`, scoped `go test -race` (plus non-race `go test` on broader parent packages), and `astcheck` in **one batched shell command**:
+Skip redundant pre-edit `go test -race` runs and skip `golangci-lint` if it errors on a Go version mismatch (never rebuild system toolchains). After your final edit, run `gofmt -w` on touched Go files, `go build`, `go vet`, scoped `go test -race` (plus non-race `go test` on broader parent packages), and `astcheck` in **one batched shell command**:
 
 - Targets for touched code: `max_cyclomatic <= 10`, `max_cognitive <= 15`, `max_entry_call_depth <= 3`, unexported `param_count <= 6`, `single_use_struct_count == 0`, `pass_through_count == 0`, `spaced_subtests == []`, and minimal closures / `func(...)` parameters.
-- Produce a **single clean atomic commit** for this task once green (use `git commit --amend` if a follow-up fix is needed). Leave the user's unrelated uncommitted changes untouched.
+- **Respect commit boundaries:** commit only when the user instructed (after a slice of work, a task, or at the end). When a commit is requested (including autonomous tasks whose spec requires a local commit), stage only the requested files and produce one clean atomic commit once `go build`, `go vet`, scoped `go test -race`, and `astcheck` pass — do not keep polishing or refactoring after green. If a follow-up fix is needed, re-verify, amend (`git commit --amend --no-edit`), and confirm your touched files are cleanly committed before yielding. Leave the user's unrelated uncommitted changes untouched.
 
 ## Delivery Report
 
