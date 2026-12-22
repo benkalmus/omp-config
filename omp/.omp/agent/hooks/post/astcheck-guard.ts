@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { basename, dirname, join, resolve } from "node:path";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 interface FuncMetric {
@@ -76,12 +76,22 @@ async function loadHeadBaseline(pi: ExtensionAPI, cwd: string, absPath: string):
 
 	const tmpDir = mkdtempSync(join(tmpdir(), "astcheck-head-"));
 	try {
-		const pkgDir = dirname(absPath);
+		const pkgRel = dirname(relFromRoot);
 		const targetBase = basename(absPath);
-		for (const entry of readdirSync(pkgDir)) {
-			if (!entry.endsWith(".go") || entry === targetBase) continue;
-			copyFileSync(join(pkgDir, entry), join(tmpDir, entry));
-		}
+		const treeSpec = pkgRel === "." ? "HEAD" : `HEAD:${pkgRel}`;
+		const listed = await pi.exec("git", ["ls-tree", "--name-only", treeSpec], { cwd }).catch(() => null);
+		const headGoFiles = (listed?.code === 0 ? listed.stdout.split("\n") : [])
+			.map(s => s.trim())
+			.filter(name => name.endsWith(".go") && name !== targetBase);
+		await Promise.all(
+			headGoFiles.map(async name => {
+				const sibRel = pkgRel === "." ? name : `${pkgRel}/${name}`;
+				const sib = await pi.exec("git", ["show", `HEAD:${sibRel}`], { cwd }).catch(() => null);
+				if (sib?.code === 0 && sib.stdout) {
+					writeFileSync(join(tmpDir, name), sib.stdout, "utf8");
+				}
+			})
+		);
 		writeFileSync(join(tmpDir, targetBase), headContent.stdout, "utf8");
 		const res = await pi.exec("astcheck", ["-dir", tmpDir, "-file", targetBase], { cwd });
 		if (res.code !== 0 || !res.stdout) return null;
