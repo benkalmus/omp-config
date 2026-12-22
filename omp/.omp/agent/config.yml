@@ -167,7 +167,7 @@ modelPresets:
   copilot-mid:
     modelRoles:
       default: github-copilot/claude-haiku-5.5-1m
-      slow: github-copilot/gpt-6.1-sol-1m:high
+      slow: github-copilot/gpt-6.1-sol-1m:medium
       smol: github-copilot/gpt-6-luna-1m
       advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
