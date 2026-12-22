@@ -134,16 +134,22 @@ async function loadHeadBaseline(
 
 	const gitRel = await pi
 		.exec("git", ["ls-files", "-z", "--full-name", "--", targetBase], { cwd: pkgDir })
-		.catch(() => null);
-	const relFromRoot = gitRel?.code === 0 ? gitRel.stdout.split("\0")[0] ?? "" : "";
+		.catch(err => ({ code: 1, stdout: "", stderr: String(err) }));
+	if (gitRel.code !== 0) {
+		return { kind: "error", message: `git ls-files exited ${gitRel.code}` };
+	}
+	const relFromRoot = gitRel.stdout.split("\0")[0] ?? "";
 	if (!relFromRoot) {
 		return { kind: "new_file" };
 	}
 
-	const existsInHead = await pi
-		.exec("git", ["cat-file", "-e", `HEAD:${relFromRoot}`], { cwd: pkgDir })
-		.catch(() => null);
-	if (!existsInHead || existsInHead.code !== 0) {
+	const inHead = await pi
+		.exec("git", ["ls-tree", "--full-tree", "-z", "--name-only", "HEAD", "--", relFromRoot], { cwd: pkgDir })
+		.catch(err => ({ code: 1, stdout: "", stderr: String(err) }));
+	if (inHead.code !== 0) {
+		return { kind: "error", message: `git ls-tree HEAD exited ${inHead.code}` };
+	}
+	if (!inHead.stdout.split("\0")[0]) {
 		return { kind: "new_file" };
 	}
 
