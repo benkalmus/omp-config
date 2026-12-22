@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -101,7 +102,7 @@ func TestAnalyzeDir(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := analyzeDir(filepath.Join("testdata", tt.fixtureDir), "", "")
+			got, err := analyzeDir(filepath.Join("testdata", tt.fixtureDir), "", "", false)
 			if err != nil {
 				t.Fatalf("analyzeDir: %v", err)
 			}
@@ -161,7 +162,7 @@ func TestAnalyzeDirFiltered(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := analyzeDir(dir, tt.fileFilter, "")
+			got, err := analyzeDir(dir, tt.fileFilter, "", false)
 			if err != nil {
 				t.Fatalf("analyzeDir: %v", err)
 			}
@@ -190,7 +191,7 @@ func TestAnalyzeDirFiltered(t *testing.T) {
 }
 
 func TestAnalyzeDirReportsAllFunctions(t *testing.T) {
-	got, err := analyzeDir(filepath.Join("testdata", "many-functions"), "", "")
+	got, err := analyzeDir(filepath.Join("testdata", "many-functions"), "", "", false)
 	if err != nil {
 		t.Fatalf("analyzeDir: %v", err)
 	}
@@ -207,7 +208,7 @@ func TestAnalyzeDirReportsAllFunctions(t *testing.T) {
 }
 
 func TestAnalyzeDirParamsAndSingleUseStructs(t *testing.T) {
-	got, err := analyzeDir(filepath.Join("testdata", "params-and-single-use-structs"), "", "")
+	got, err := analyzeDir(filepath.Join("testdata", "params-and-single-use-structs"), "", "", false)
 	if err != nil {
 		t.Fatalf("analyzeDir: %v", err)
 	}
@@ -225,14 +226,72 @@ func TestAnalyzeDirParamsAndSingleUseStructs(t *testing.T) {
 
 func TestAnalyzeDir_NamedRoot(t *testing.T) {
 	dir := filepath.Join("testdata", "entry-call-depth-and-passthrough")
-	rep, err := analyzeDir(dir, "", "stepOne")
+	rep, err := analyzeDir(dir, "", "stepOne", false)
 	if err != nil {
 		t.Fatalf("analyzeDir(%q): %v", dir, err)
 	}
 	if rep.MaxEntryCallDepth != 1 {
 		t.Fatalf("max_entry_call_depth from stepOne = %d, want 1", rep.MaxEntryCallDepth)
 	}
-	if _, err := analyzeDir(dir, "", "nonExistentRoot"); err == nil {
+	if _, err := analyzeDir(dir, "", "nonExistentRoot", false); err == nil {
 		t.Fatal("expected error for missing -root function, got nil")
+	}
+}
+
+func TestAnalyzeDir_ShallowAndFileFilter(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "client.go"), []byte("package p\nfunc Top() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "client.go"), []byte("package sub\nfunc Child(a, b, c, d, e, f, g int) {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := analyzeDir(root, "./client.go", "", true)
+	if err != nil {
+		t.Fatalf("analyzeDir shallow: %v", err)
+	}
+	if len(got.Functions) != 1 || got.Functions[0].Name != "Top" {
+		t.Fatalf("shallow functions = %+v, want only Top", got.Functions)
+	}
+
+	if _, err := analyzeDir(root, "missing.go", "", true); err == nil {
+		t.Fatal("expected error for unmatched -file filter, got nil")
+	}
+}
+
+func TestAnalyzeDir_RootDoesNotCollideWithMethod(t *testing.T) {
+	root := t.TempDir()
+	src := `package p
+
+type Worker struct{}
+
+func (Worker) Run() { deep1() }
+func deep1() { deep2() }
+func deep2() {}
+func Run() {}
+`
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := analyzeDir(root, "", "Run", true)
+	if err != nil {
+		t.Fatalf("analyzeDir -root Run: %v", err)
+	}
+	if rep.MaxEntryCallDepth != 0 {
+		t.Fatalf("max_entry_call_depth for top-level Run = %d, want 0 (must not match Worker.Run)", rep.MaxEntryCallDepth)
+	}
+
+	methodRep, err := analyzeDir(root, "", "Worker.Run", true)
+	if err != nil {
+		t.Fatalf("analyzeDir -root Worker.Run: %v", err)
+	}
+	if methodRep.MaxEntryCallDepth != 2 {
+		t.Fatalf("max_entry_call_depth for Worker.Run = %d, want 2", methodRep.MaxEntryCallDepth)
 	}
 }
