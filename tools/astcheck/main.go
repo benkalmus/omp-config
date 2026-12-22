@@ -119,9 +119,10 @@ type funcInfo struct {
 func main() {
 	dir := flag.String("dir", ".", "directory to analyze recursively")
 	fileFilter := flag.String("file", "", "optional file basename or relative path to report while keeping package-wide call depth")
+	rootFunc := flag.String("root", "", "optional function name to root max_entry_call_depth calculation")
 	flag.Parse()
 
-	rep, err := analyzeDir(*dir, *fileFilter)
+	rep, err := analyzeDir(*dir, *fileFilter, *rootFunc)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "astcheck: %v\n", err)
 		os.Exit(1)
@@ -134,7 +135,7 @@ func main() {
 	}
 }
 
-func analyzeDir(root, fileFilter string) (Report, error) {
+func analyzeDir(root, fileFilter, rootFunc string) (Report, error) {
 	st := &walkState{
 		root:     root,
 		fset:     token.NewFileSet(),
@@ -148,13 +149,18 @@ func analyzeDir(root, fileFilter string) (Report, error) {
 
 	functions := make([]FuncMetric, 0)
 	singleUse := make([]SingleUseStruct, 0)
+	rootMatches := 0
 	for _, pkg := range st.packages {
-		metrics, depth := analyzePackage(pkg)
+		metrics, depth, matched := analyzePackage(pkg, rootFunc)
 		functions = append(functions, metrics...)
 		singleUse = append(singleUse, findSingleUseStructs(pkg)...)
+		rootMatches += matched
 		if depth > st.report.MaxEntryCallDepth {
 			st.report.MaxEntryCallDepth = depth
 		}
+	}
+	if rootFunc != "" && rootMatches == 0 {
+		return st.report, fmt.Errorf("root function %q not found", rootFunc)
 	}
 	targetFuncs := filterFunctionsByFile(functions, fileFilter)
 	targetSingleUse := filterSingleUseStructsByFile(singleUse, fileFilter)
@@ -301,13 +307,21 @@ func (st *walkState) inspectDecls(pkg *packageData, rel string, file *ast.File) 
 	}
 }
 
-func analyzePackage(pkg *packageData) ([]FuncMetric, int) {
+func analyzePackage(pkg *packageData, rootFunc string) ([]FuncMetric, int, int) {
 	idx := indexPackageFuncs(pkg.funcs)
 	adjacency := make([][]int, len(pkg.funcs))
 	entryTargets := make([][]int, len(pkg.funcs))
+	matched := 0
 	for i, info := range pkg.funcs {
 		adjacency[i] = resolveCalls(info.calls, idx)
-		entryTargets[i] = resolveCalls(info.entryCalls, idx)
+		if rootFunc == "" {
+			entryTargets[i] = resolveCalls(info.entryCalls, idx)
+			continue
+		}
+		if info.bareName == rootFunc || info.metric.Name == rootFunc {
+			entryTargets[i] = adjacency[i]
+			matched++
+		}
 	}
 	callers := countCallers(adjacency)
 	metrics := make([]FuncMetric, len(pkg.funcs))
@@ -316,7 +330,7 @@ func analyzePackage(pkg *packageData) ([]FuncMetric, int) {
 		m.PassThrough = m.singleCall && !m.Exported && callers[i] <= 1
 		metrics[i] = m
 	}
-	return metrics, maxEntryDepth(entryTargets, adjacency)
+	return metrics, maxEntryDepth(entryTargets, adjacency), matched
 }
 
 func indexPackageFuncs(funcs []*funcInfo) packageIndex {

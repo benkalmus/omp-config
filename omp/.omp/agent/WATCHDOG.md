@@ -9,8 +9,10 @@ For worked production examples of the target code shape, apply `~/.omp/agent/RUL
 ## 1. Behavioral fidelity and boundaries
 
 - Any unrequested or unacknowledged change to existing behavior, error messages, or public contracts.
+- **Scope discipline:** enforce complexity limits only on functions added or substantially refactored for the task; never ask the implementer to refactor unrelated pre-existing legacy functions or wire callers in packages outside the requested task scope. When you spot real defects or tech debt in unrelated legacy code, note them briefly as non-blocking follow-up items for the user rather than asking the implementer to refactor them mid-task.
 - Silent fallbacks, swallowed errors, or defensive no-ops that mask an invalid state instead of failing hard at the boundary (`RULES.md` `## State assertions`).
 - Missing before/after complexity verification, or missing or failing build/vet/test results in the transcript.
+- **Toolchain scope:** rely on the repo's working `gofmt`, `go build`, `go vet`, `go test -race`, and `astcheck` commands; never ask the implementer to reinstall or rebuild system toolchains (e.g., `golangci-lint`, `go`).
 
 ## 2. Architecture, elegance, and subtraction
 
