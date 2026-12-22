@@ -79,10 +79,12 @@ type Report struct {
 }
 
 type walkState struct {
-	root     string
-	fset     *token.FileSet
-	report   Report
-	packages map[string]*packageData
+	root      string
+	shallow   bool
+	fset      *token.FileSet
+	report    Report
+	packages  map[string]*packageData
+	seenFiles map[string]struct{}
 }
 
 type structDecl struct {
@@ -120,9 +122,10 @@ func main() {
 	dir := flag.String("dir", ".", "directory to analyze recursively")
 	fileFilter := flag.String("file", "", "optional file basename or relative path to report while keeping package-wide call depth")
 	rootFunc := flag.String("root", "", "optional function name to root max_entry_call_depth calculation")
+	shallow := flag.Bool("shallow", false, "analyze only Go files directly in -dir without recursing into subdirectories")
 	flag.Parse()
 
-	rep, err := analyzeDir(*dir, *fileFilter, *rootFunc)
+	rep, err := analyzeDir(*dir, *fileFilter, *rootFunc, *shallow)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "astcheck: %v\n", err)
 		os.Exit(1)
@@ -135,16 +138,23 @@ func main() {
 	}
 }
 
-func analyzeDir(root, fileFilter, rootFunc string) (Report, error) {
+func analyzeDir(root, fileFilter, rootFunc string, shallow bool) (Report, error) {
 	st := &walkState{
-		root:     root,
-		fset:     token.NewFileSet(),
-		report:   Report{RootDir: root},
-		packages: make(map[string]*packageData),
+		root:      root,
+		shallow:   shallow,
+		fset:      token.NewFileSet(),
+		report:    Report{RootDir: root},
+		packages:  make(map[string]*packageData),
+		seenFiles: make(map[string]struct{}),
 	}
 
 	if err := filepath.WalkDir(root, st.visitEntry); err != nil {
 		return st.report, err
+	}
+
+	normFilter := normalizeFileFilter(root, fileFilter)
+	if normFilter != "" && !hasMatchingFile(st.seenFiles, normFilter) {
+		return st.report, fmt.Errorf("file filter %q matched no Go files", fileFilter)
 	}
 
 	functions := make([]FuncMetric, 0)
@@ -162,8 +172,8 @@ func analyzeDir(root, fileFilter, rootFunc string) (Report, error) {
 	if rootFunc != "" && rootMatches == 0 {
 		return st.report, fmt.Errorf("root function %q not found", rootFunc)
 	}
-	targetFuncs := filterFunctionsByFile(functions, fileFilter)
-	targetSingleUse := filterSingleUseStructsByFile(singleUse, fileFilter)
+	targetFuncs := filterFunctionsByFile(functions, normFilter)
+	targetSingleUse := filterSingleUseStructsByFile(singleUse, normFilter)
 	aggregateReport(&st.report, targetFuncs)
 	sort.Slice(targetFuncs, func(i, j int) bool {
 		if targetFuncs[i].File != targetFuncs[j].File {
@@ -177,8 +187,30 @@ func analyzeDir(root, fileFilter, rootFunc string) (Report, error) {
 	st.report.Functions = targetFuncs
 	st.report.SingleUseStructs = targetSingleUse
 	st.report.SingleUseStructCount = len(targetSingleUse)
-	st.report.SpacedSubtests = filterSubtestsByFile(st.report.SpacedSubtests, fileFilter)
+	st.report.SpacedSubtests = filterSubtestsByFile(st.report.SpacedSubtests, normFilter)
 	return st.report, nil
+}
+
+func normalizeFileFilter(root, filter string) string {
+	if filter == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(filter)
+	if filepath.IsAbs(cleaned) {
+		if rel, err := filepath.Rel(root, cleaned); err == nil && !strings.HasPrefix(rel, "..") {
+			return rel
+		}
+	}
+	return cleaned
+}
+
+func hasMatchingFile(seen map[string]struct{}, filter string) bool {
+	for rel := range seen {
+		if matchesFileFilter(rel, filter) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesFileFilter(rel, filter string) bool {
@@ -232,7 +264,7 @@ func (st *walkState) visitEntry(path string, d fs.DirEntry, err error) error {
 		return err
 	}
 	if d.IsDir() {
-		return skipIgnoredDir(path, st.root, d.Name())
+		return skipIgnoredDir(path, st.root, d.Name(), st.shallow)
 	}
 	if !strings.HasSuffix(path, ".go") {
 		return nil
@@ -240,9 +272,12 @@ func (st *walkState) visitEntry(path string, d fs.DirEntry, err error) error {
 	return st.parseGoFile(path)
 }
 
-func skipIgnoredDir(path, root, name string) error {
+func skipIgnoredDir(path, root, name string, shallow bool) error {
 	if path == root {
 		return nil
+	}
+	if shallow {
+		return filepath.SkipDir
 	}
 	if name == ".git" || name == "vendor" || name == "node_modules" || name == "testdata" {
 		return filepath.SkipDir
@@ -265,6 +300,7 @@ func (st *walkState) parseGoFile(path string) error {
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", rel, err)
 	}
+	st.seenFiles[rel] = struct{}{}
 
 	if strings.HasSuffix(path, "_test.go") {
 		st.report.TestFiles++
@@ -318,8 +354,12 @@ func analyzePackage(pkg *packageData, rootFunc string) ([]FuncMetric, int, int) 
 			entryTargets[i] = resolveCalls(info.entryCalls, idx)
 			continue
 		}
-		if info.bareName == rootFunc || info.metric.Name == rootFunc {
-			entryTargets[i] = adjacency[i]
+		if info.metric.Name == rootFunc {
+			if len(info.entryCalls) > 0 {
+				entryTargets[i] = resolveCalls(info.entryCalls, idx)
+			} else {
+				entryTargets[i] = adjacency[i]
+			}
 			matched++
 		}
 	}

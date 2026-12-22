@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { basename, dirname, join, resolve } from "node:path";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 interface FuncMetric {
@@ -40,6 +40,24 @@ interface AstReport {
 	spaced_subtests?: SpacedSubtest[];
 }
 
+type BaselineResult =
+	| { kind: "ok"; report: AstReport; headLines: number }
+	| { kind: "new_file" }
+	| { kind: "error"; message: string };
+
+const IGNORED_DIRS = new Set([".git", "vendor", "node_modules", "testdata"]);
+const GIT_SHOW_BATCH = 8;
+
+function countLines(src: string): number {
+	if (src.length === 0) return 0;
+	const parts = src.split("\n");
+	return src.endsWith("\n") ? parts.length - 1 : parts.length;
+}
+
+function hasIgnoredSegment(pathStr: string): boolean {
+	return pathStr.split(/[\\/]/).some(seg => IGNORED_DIRS.has(seg));
+}
+
 function extractEditedGoPaths(toolName: string, input: Record<string, unknown>): string[] {
 	const paths: string[] = [];
 	if (toolName === "write" && typeof input.path === "string") {
@@ -59,45 +77,106 @@ function extractEditedGoPaths(toolName: string, input: Record<string, unknown>):
 			}
 		}
 	}
-	return [
-		...new Set(
-			paths.filter(p => p.endsWith(".go") && !p.split("/").includes("testdata"))
-		),
-	];
+	return [...new Set(paths.filter(p => p.endsWith(".go") && !hasIgnoredSegment(p)))];
 }
 
-async function loadHeadBaseline(pi: ExtensionAPI, cwd: string, absPath: string): Promise<AstReport | null> {
-	const gitRel = await pi.exec("git", ["ls-files", "--full-name", absPath], { cwd }).catch(() => null);
-	const relFromRoot = gitRel?.code === 0 ? gitRel.stdout.trim() : "";
-	if (!relFromRoot) return null;
+async function fetchHeadSiblings(
+	pi: ExtensionAPI,
+	pkgDir: string,
+	pkgRel: string,
+	targetBase: string,
+	tmpDir: string
+): Promise<string | null> {
+	const treeSpec = pkgRel === "." ? "HEAD" : `HEAD:${pkgRel}`;
+	const listed = await pi
+		.exec("git", ["ls-tree", "--full-tree", "-z", "--name-only", treeSpec], { cwd: pkgDir })
+		.catch(err => ({ code: 1, stdout: "", stderr: String(err) }));
+	if (listed.code !== 0) {
+		return `git ls-tree ${treeSpec} failed (${listed.code})`;
+	}
+	const headGoFiles = listed.stdout
+		.split("\0")
+		.filter(name => name.endsWith(".go") && !name.endsWith("_test.go") && name !== targetBase);
 
-	const headContent = await pi.exec("git", ["show", `HEAD:${relFromRoot}`], { cwd }).catch(() => null);
-	if (!headContent || headContent.code !== 0 || !headContent.stdout) return null;
+	for (let i = 0; i < headGoFiles.length; i += GIT_SHOW_BATCH) {
+		const batch = headGoFiles.slice(i, i + GIT_SHOW_BATCH);
+		const results = await Promise.all(
+			batch.map(async name => {
+				const sibRel = pkgRel === "." ? name : `${pkgRel}/${name}`;
+				const sib = await pi
+					.exec("git", ["show", `HEAD:${sibRel}`], { cwd: pkgDir })
+					.catch(err => ({ code: 1, stdout: "", stderr: String(err) }));
+				if (sib.code !== 0) {
+					return `git show HEAD:${sibRel} failed (${sib.code})`;
+				}
+				writeFileSync(join(tmpDir, name), sib.stdout, "utf8");
+				return null;
+			})
+		);
+		const failed = results.find(Boolean);
+		if (failed) return failed;
+	}
+	return null;
+}
+
+async function loadHeadBaseline(
+	pi: ExtensionAPI,
+	pkgDir: string,
+	targetBase: string,
+	isTestFile: boolean
+): Promise<BaselineResult> {
+	const inRepo = await pi
+		.exec("git", ["rev-parse", "--is-inside-work-tree"], { cwd: pkgDir })
+		.catch(() => null);
+	if (!inRepo || inRepo.code !== 0 || inRepo.stdout.trim() !== "true") {
+		return { kind: "new_file" };
+	}
+
+	const gitRel = await pi
+		.exec("git", ["ls-files", "-z", "--full-name", "--", targetBase], { cwd: pkgDir })
+		.catch(() => null);
+	const relFromRoot = gitRel?.code === 0 ? gitRel.stdout.split("\0")[0] ?? "" : "";
+	if (!relFromRoot) {
+		return { kind: "new_file" };
+	}
+
+	const existsInHead = await pi
+		.exec("git", ["cat-file", "-e", `HEAD:${relFromRoot}`], { cwd: pkgDir })
+		.catch(() => null);
+	if (!existsInHead || existsInHead.code !== 0) {
+		return { kind: "new_file" };
+	}
+
+	const headContent = await pi
+		.exec("git", ["show", `HEAD:${relFromRoot}`], { cwd: pkgDir })
+		.catch(err => ({ code: 1, stdout: "", stderr: String(err) }));
+	if (headContent.code !== 0) {
+		return { kind: "error", message: `git show HEAD:${relFromRoot} exited ${headContent.code}` };
+	}
 
 	const tmpDir = mkdtempSync(join(tmpdir(), "astcheck-head-"));
 	try {
-		const pkgRel = dirname(relFromRoot);
-		const targetBase = basename(absPath);
-		const treeSpec = pkgRel === "." ? "HEAD" : `HEAD:${pkgRel}`;
-		const listed = await pi.exec("git", ["ls-tree", "--name-only", treeSpec], { cwd }).catch(() => null);
-		const headGoFiles = (listed?.code === 0 ? listed.stdout.split("\n") : [])
-			.map(s => s.trim())
-			.filter(name => name.endsWith(".go") && name !== targetBase);
-		await Promise.all(
-			headGoFiles.map(async name => {
-				const sibRel = pkgRel === "." ? name : `${pkgRel}/${name}`;
-				const sib = await pi.exec("git", ["show", `HEAD:${sibRel}`], { cwd }).catch(() => null);
-				if (sib?.code === 0 && sib.stdout) {
-					writeFileSync(join(tmpDir, name), sib.stdout, "utf8");
-				}
-			})
-		);
+		if (!isTestFile) {
+			const sibErr = await fetchHeadSiblings(pi, pkgDir, dirname(relFromRoot), targetBase, tmpDir);
+			if (sibErr) return { kind: "error", message: sibErr };
+		}
 		writeFileSync(join(tmpDir, targetBase), headContent.stdout, "utf8");
-		const res = await pi.exec("astcheck", ["-dir", tmpDir, "-file", targetBase], { cwd });
-		if (res.code !== 0 || !res.stdout) return null;
-		return JSON.parse(res.stdout) as AstReport;
-	} catch {
-		return null;
+		const res = await pi.exec("astcheck", ["-dir", tmpDir, "-file", targetBase, "-shallow"], { cwd: pkgDir });
+		if (res.code !== 0 || !res.stdout) {
+			const detail =
+				(res.stderr?.trim().split("\n")[0] ?? "") || (res.stdout.trim().split("\n")[0] ?? "");
+			return {
+				kind: "error",
+				message: `astcheck on HEAD exited ${res.code}${detail ? `: ${detail}` : ""}`,
+			};
+		}
+		return {
+			kind: "ok",
+			report: JSON.parse(res.stdout) as AstReport,
+			headLines: countLines(headContent.stdout),
+		};
+	} catch (err) {
+		return { kind: "error", message: err instanceof Error ? err.message : String(err) };
 	} finally {
 		rmSync(tmpDir, { recursive: true, force: true });
 	}
@@ -117,9 +196,16 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 			const absPath = resolve(ctx.cwd, rel);
 			if (!existsSync(absPath)) continue;
 
+			const realAbs = realpathSync(absPath);
+			if (hasIgnoredSegment(realAbs)) continue;
+
+			const pkgDir = dirname(realAbs);
+			const targetBase = basename(realAbs);
+			const isTestFile = targetBase.endsWith("_test.go");
+
 			let res: { code: number; stdout: string; stderr?: string };
 			try {
-				res = await pi.exec("astcheck", ["-dir", dirname(absPath), "-file", basename(absPath)], { cwd: ctx.cwd });
+				res = await pi.exec("astcheck", ["-dir", pkgDir, "-file", targetBase, "-shallow"], { cwd: pkgDir });
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);
 				notes.push(`ERROR ${rel}: astcheck failed to run: ${message}`);
@@ -140,17 +226,31 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 				continue;
 			}
 
-			const base = await loadHeadBaseline(pi, ctx.cwd, absPath);
-			const baseFuncs = new Map<string, FuncMetric>();
-			for (const fn of base?.functions ?? []) {
-				baseFuncs.set(fn.name, fn);
+			const baseline = await loadHeadBaseline(pi, pkgDir, targetBase, isTestFile);
+			if (baseline.kind === "error") {
+				notes.push(`ERROR ${rel}: HEAD baseline failed (${baseline.message}); skipping diff check`);
+				continue;
 			}
-			const baseSpaced = new Set((base?.spaced_subtests ?? []).map(s => s.name));
+
+			const base = baseline.kind === "ok" ? baseline.report : null;
+			const baseLines = baseline.kind === "ok" ? baseline.headLines : undefined;
+
+			const baseFuncs = new Map<string, FuncMetric[]>();
+			for (const fn of base?.functions ?? []) {
+				const list = baseFuncs.get(fn.name);
+				if (list) {
+					list.push(fn);
+				} else {
+					baseFuncs.set(fn.name, [fn]);
+				}
+			}
+			const baseSpacedCounts = new Map<string, number>();
+			for (const s of base?.spaced_subtests ?? []) {
+				baseSpacedCounts.set(s.name, (baseSpacedCounts.get(s.name) ?? 0) + 1);
+			}
 			const baseSingleUse = new Set((base?.single_use_structs ?? []).map(s => s.name));
 
-			const isTestFile = rel.endsWith("_test.go");
-			const fileLines = readFileSync(absPath, "utf8").split("\n").length - 1;
-			const baseLines = base?.production_lines;
+			const fileLines = countLines(readFileSync(realAbs, "utf8"));
 			const cyc = rep.max_cyclomatic ?? 0;
 			const cog = rep.max_cognitive ?? 0;
 			const pt = rep.pass_through_count ?? 0;
@@ -160,21 +260,24 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 
 			const violations: string[] = [];
 			if (!isTestFile) {
+				const seenFuncs = new Map<string, number>();
 				for (const fn of functions) {
-					const prev = baseFuncs.get(fn.name);
-					const preExistingOverLimit = prev !== undefined && (prev.cyclomatic > 10 || prev.cognitive > 15);
-					const worsened = prev !== undefined && (fn.cyclomatic > prev.cyclomatic || fn.cognitive > prev.cognitive);
-					if (fn.cyclomatic > 10 || fn.cognitive > 15) {
-						if (!preExistingOverLimit || worsened) {
-							violations.push(`${fn.name}@L${fn.line} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
-						}
+					const occ = seenFuncs.get(fn.name) ?? 0;
+					seenFuncs.set(fn.name, occ + 1);
+					const prev = baseFuncs.get(fn.name)?.[occ];
+					const cycBad = fn.cyclomatic > 10 && (!prev || prev.cyclomatic <= 10 || fn.cyclomatic > prev.cyclomatic);
+					const cogBad = fn.cognitive > 15 && (!prev || prev.cognitive <= 15 || fn.cognitive > prev.cognitive);
+					if (cycBad || cogBad) {
+						violations.push(`${fn.name}@L${fn.line} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
 					}
 					if (fn.pass_through && !prev?.pass_through) {
 						violations.push(`${fn.name}@L${fn.line} (pass-through wrapper)`);
 					}
-					if (!fn.exported && (fn.param_count ?? 0) > 6 && (prev?.param_count ?? 0) <= 6) {
+					const curParams = fn.param_count ?? 0;
+					const prevParams = prev?.param_count ?? 0;
+					if (!fn.exported && curParams > 6 && (!prev || prevParams <= 6 || curParams > prevParams)) {
 						violations.push(
-							`${fn.name}@L${fn.line} (params=${fn.param_count}, max 6; use cohesive scope struct or Options/Config struct)`
+							`${fn.name}@L${fn.line} (params=${curParams}, max 6; use cohesive scope struct or Options/Config struct)`
 						);
 					}
 				}
@@ -186,8 +289,11 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 					}
 				}
 			}
+			const seenSpaced = new Map<string, number>();
 			for (const s of spaced) {
-				if (!baseSpaced.has(s.name)) {
+				const count = (seenSpaced.get(s.name) ?? 0) + 1;
+				seenSpaced.set(s.name, count);
+				if (count > (baseSpacedCounts.get(s.name) ?? 0)) {
 					violations.push(`L${s.line} spaced t.Run ${JSON.stringify(s.name)}`);
 				}
 			}
