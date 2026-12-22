@@ -1,6 +1,6 @@
 ---
 description: Do not discard Go type assertion ok check
-condition: ',\s*_\s*:=[^\n]*\.\('
+condition: ',\s*_\s*:?=[^\n]*\.\('
 scope: "tool:edit(*.go), tool:write(*.go)"
 interruptMode: never
 repeatMode: once
