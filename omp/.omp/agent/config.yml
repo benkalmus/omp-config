@@ -76,7 +76,7 @@ bash:
       approval: deny
     - match: rm -fr*
       approval: deny
-  gitGuard: true
+  gitGuard: false
 hideThinkingBlock: true
 update:
   auto: false
