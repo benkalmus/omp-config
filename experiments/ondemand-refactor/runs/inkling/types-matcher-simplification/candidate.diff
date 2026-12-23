@@ -1,0 +1,202 @@
+diff --git a/internal/matcher/compare/artist.go b/internal/matcher/compare/artist.go
+index 7a78141b..10aae403 100644
+--- a/internal/matcher/compare/artist.go
++++ b/internal/matcher/compare/artist.go
+@@ -15,12 +15,12 @@ func CompareArtist(a, b string) types.Score {
+ 	mainA, partsA := primaryCredits(a)
+ 	mainB, partsB := primaryCredits(b)
+ 	if len(partsA) == 0 || len(partsB) == 0 {
+-		return ScoreFields([]FieldScore{{Weight: 1, Value: 0, Valid: false}})
++		return types.Score{}
+ 	}
+ 	keyA := naming.ArtistKey(mainA)
+ 	keyB := naming.ArtistKey(mainB)
+ 	if keyA == "" || keyB == "" {
+-		return ScoreFields([]FieldScore{{Weight: 1, Value: 0, Valid: false}})
++		return types.Score{}
+ 	}
+ 	value := JaroWinkler(keyA, keyB)
+ 	switch {
+diff --git a/internal/matcher/compare/compare.go b/internal/matcher/compare/compare.go
+index 3d460a34..3ab2255c 100644
+--- a/internal/matcher/compare/compare.go
++++ b/internal/matcher/compare/compare.go
+@@ -24,9 +24,6 @@ const (
+ // is the only tuning control; ranking weights never decide admission.
+ var AdmissionWeights = config.MatchWeights{Artist: 1, Title: 1}
+ 
+-// SongWeights compares artist and title only; variant stays for catalog identity.
+-var SongWeights = config.MatchWeights{Artist: 1, Title: 1}
+-
+ // CompareRecording returns one score for the recording identity fields: title,
+ // artist key, and variant. Album, duration, home, and source are ranker fields.
+ func CompareRecording(a, b types.Recording, w config.MatchWeights) types.Score {
+@@ -130,9 +127,6 @@ func variantKey(facets []types.Facet) string {
+ // keySimilarity returns Jaro-Winkler over two identity keys.
+ func keySimilarity(a, b string) (float64, bool) {
+ 	if a == "" || b == "" {
+-		if a == "" && b == "" {
+-			return 0, false
+-		}
+ 		return 0, false
+ 	}
+ 	if a == b {
+diff --git a/internal/store/entity_read.go b/internal/store/entity_read.go
+index 9ce7012a..1ea58692 100644
+--- a/internal/store/entity_read.go
++++ b/internal/store/entity_read.go
+@@ -95,7 +95,7 @@ func scanRecording(row rowScanner) (types.Recording, *types.Work, error) {
+ 	if err != nil {
+ 		return types.Recording{}, nil, err
+ 	}
+-	r.Facets = decodeFacets(facetsRaw)
++	r.Facets = types.UnmarshalFacets(facetsRaw)
+ 	r.Genres = decodeList(genresRaw)
+ 	r.Tags = decodeList(tagsRaw)
+ 	r.Refs = decodeRefList(recRefs, types.RefRecording)
+@@ -150,7 +150,7 @@ func scanRecordingIdentity(row rowScanner) (types.Recording, error) {
+ 	if err != nil {
+ 		return types.Recording{}, err
+ 	}
+-	r.Facets = decodeFacets(facetsRaw)
++	r.Facets = types.UnmarshalFacets(facetsRaw)
+ 	return r, nil
+ }
+ 
+@@ -164,7 +164,7 @@ func scanGroup(row rowScanner, prefix ...any) (types.ReleaseGroup, error) {
+ 	if err != nil {
+ 		return types.ReleaseGroup{}, err
+ 	}
+-	g.Facets = decodeFacets(facetsRaw)
++	g.Facets = types.UnmarshalFacets(facetsRaw)
+ 	g.Genres = decodeList(genresRaw)
+ 	g.Tags = decodeList(tagsRaw)
+ 	g.Refs = decodeRefList(groupRefs, types.RefReleaseGroup)
+diff --git a/internal/store/entity_write.go b/internal/store/entity_write.go
+index 8e1e2514..6cd526b5 100644
+--- a/internal/store/entity_write.go
++++ b/internal/store/entity_write.go
+@@ -76,7 +76,7 @@ func (s *SQLiteStore) upsertRecording(ctx context.Context, tx *sql.Tx, r types.R
+ 		sql.Named("title_key", stored.TitleKey),
+ 		sql.Named("facet_key", types.FacetSetKey(facets)),
+ 		sql.Named("title", fillScalar(stored.Title, r.Title, overwrite)),
+-		sql.Named("facets", encodeFacets(facets)),
++		sql.Named("facets", types.MarshalFacets(facets)),
+ 		sql.Named("duration_ms", fillScalar(stored.DurationMs, r.DurationMs, overwrite)),
+ 		sql.Named("genres", encodeList(fillList(stored.Genres, r.Genres, overwrite))),
+ 		sql.Named("tags", encodeList(fillList(stored.Tags, r.Tags, overwrite))),
+@@ -112,7 +112,7 @@ func (s *SQLiteStore) upsertReleaseGroup(ctx context.Context, tx *sql.Tx, g type
+ 		sql.Named("release_group_key", stored.ReleaseGroupKey),
+ 		sql.Named("owner_artist_id", nullableString(stored.OwnerArtistID)),
+ 		sql.Named("name", fillScalar(stored.Name, g.Name, overwrite)),
+-		sql.Named("facets", encodeFacets(fillFacetList(stored.Facets, g.Facets, overwrite))),
++		sql.Named("facets", types.MarshalFacets(fillFacetList(stored.Facets, g.Facets, overwrite))),
+ 		sql.Named("genres", encodeList(fillList(stored.Genres, g.Genres, overwrite))),
+ 		sql.Named("tags", encodeList(fillList(stored.Tags, g.Tags, overwrite))),
+ 		sql.Named("summary", fillScalar(stored.Summary, g.Summary, overwrite)),
+diff --git a/internal/store/facet_codecs.go b/internal/store/facet_codecs.go
+deleted file mode 100644
+index dbe94734..00000000
+--- a/internal/store/facet_codecs.go
++++ /dev/null
+@@ -1,21 +0,0 @@
+-package store
+-
+-import (
+-	"encoding/json"
+-
+-	"github.com/benkalmus/ondemand-plugin/internal/types"
+-)
+-
+-func encodeFacets(in []types.Facet) string {
+-	raw, _ := json.Marshal(types.NormalizeFacets(in))
+-	return string(raw)
+-}
+-
+-func decodeFacets(raw string) []types.Facet {
+-	if raw == "" {
+-		return nil
+-	}
+-	var out []types.Facet
+-	_ = json.Unmarshal([]byte(raw), &out)
+-	return types.NormalizeFacets(out)
+-}
+diff --git a/internal/types/entities.go b/internal/types/entities.go
+index ed67696c..bd15e1da 100644
+--- a/internal/types/entities.go
++++ b/internal/types/entities.go
+@@ -51,7 +51,7 @@ type Work struct {
+ type Recording struct {
+ 	ID    int64  `json:"id,omitempty"`
+ 	Title string `json:"title,omitempty"`
+-	// FIX: why is artistkey still here? there should be only one identity field
++	// NOTE: ArtistID is the canonical identity; ArtistKey is the text fallback for recordings without one (cache keys, admission comparison, ingress queries).
+ 	ArtistKey  string   `json:"artist_key,omitempty"`
+ 	ArtistID   string   `json:"artist_id,omitempty"`
+ 	TitleKey   string   `json:"title_key,omitempty"`
+diff --git a/internal/types/facet.go b/internal/types/facet.go
+index 86c66d90..ae9975e9 100644
+--- a/internal/types/facet.go
++++ b/internal/types/facet.go
+@@ -277,7 +277,7 @@ func GroupFacetsFor(container string, labels []string) []Facet {
+ 	return NormalizeFacets(facets)
+ }
+ 
+-// FacetPerformance returns the performance or rendition value.
++// FacetPerformanceValue returns the performance or rendition value.
+ func FacetPerformanceValue(in []Facet) string {
+ 	value, _ := FacetPerformanceParts(in)
+ 	return value
+diff --git a/internal/types/facet_test.go b/internal/types/facet_test.go
+new file mode 100644
+index 00000000..dc6b3b9e
+--- /dev/null
++++ b/internal/types/facet_test.go
+@@ -0,0 +1,47 @@
++package types_test
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++
++	"github.com/benkalmus/ondemand-plugin/internal/types"
++)
++
++// TestFacetCodecRoundTrip pins one canonical facet codec: marshal then decode
++// returns the normalized facets, and empty or invalid input never panics.
++func TestFacetCodecRoundTrip(t *testing.T) {
++	t.Parallel()
++
++	// Setup
++	facets := types.RecordingFacetsFor(types.FacetPerformanceLive, []string{"Wembley"}, nil)
++	normalized := types.NormalizeFacets(facets)
++
++	// Action
++	got := types.UnmarshalFacets(types.MarshalFacets(facets))
++
++	// Assert
++	assert.Equal(t, normalized, got)
++	assert.Equal(t, types.MarshalFacets(normalized), types.MarshalFacets(got))
++}
++
++// TestFacetCodecEmptyAndInvalid pins that empty and invalid input decode to nil.
++func TestFacetCodecEmptyAndInvalid(t *testing.T) {
++	t.Parallel()
++
++	// Action
++	gotNil := types.UnmarshalFacets("")
++	gotEmptyArray := types.UnmarshalFacets("[]")
++	gotNull := types.UnmarshalFacets("null")
++	gotGarbage := types.UnmarshalFacets("not json")
++	gotTruncated := types.UnmarshalFacets(`[{"dimension":"performance","value":"live"},`)
++	// Assert
++	assert.Nil(t, gotNil)
++	assert.Nil(t, gotEmptyArray)
++	assert.Nil(t, gotNull)
++	assert.Nil(t, gotGarbage)
++	assert.Nil(t, gotTruncated)
++
++	// Action: empty input still round-trips through the codec
++	assert.Nil(t, types.UnmarshalFacets(types.MarshalFacets(nil)))
++}

@@ -1,0 +1,730 @@
+{
+  "task_id": "types-matcher-simplification",
+  "exit_code": 0,
+  "wall_s": 739.3,
+  "max_time": 1200,
+  "telemetry": {
+    "primary_turns": 51,
+    "total_tokens": 3839414,
+    "total_cost_usd": 0.0,
+    "models_used": {
+      "muse-glimmer-1.5-strata": 51
+    },
+    "paid_usage": false
+  },
+  "det": {
+    "base_sha": "2ca5f56e9475c3f8401fe881638e1ea563969a87",
+    "head_sha": "fe91de44630d8c79a477467f981c59bc72eaf52a",
+    "base_sha_verified": true,
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "internal/matcher/compare/compare.go",
+      "internal/store/entity_read.go",
+      "internal/store/entity_write.go",
+      "internal/store/facet_codecs.go",
+      "internal/types/entities.go",
+      "internal/types/facet.go",
+      "internal/types/facet_test.go"
+    ],
+    "has_prod_change": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "lint_pass": true,
+    "test_pass": true,
+    "coverage_total": 70.1,
+    "base_coverage_total": 70.0,
+    "coverage_pass": true,
+    "metrics_check_pass": true,
+    "metrics_check_tail": "inueOnError\n  pipeline/stages.(importStage).IsAsync\n  pipeline/stages.(importStage).Name\n  pipeline/stages.(lyricsStage).ContinueOnError\n  pipeline/stages.(lyricsStage).IsAsync\n  pipeline/stages.(lyricsStage).Name\n  pipeline/stages.(metadataSearchStage).ContinueOnError\n  pipeline/stages.(metadataSearchStage).IsAsync\n  pipeline/stages.(metadataSearchStage).Name\n  pipeline/stages.(metadataSearchStage).writeRank\n  pipeline/stages.(replayGainStage).ContinueOnError\n  pipeline/stages.(replayGainStage).IsAsync\n  pipeline/stages.(replayGainStage).Name\n  pipeline/stages.(tagWriteStage).ContinueOnError\n  pipeline/stages.(tagWriteStage).IsAsync\n  pipeline/stages.(tagWriteStage).Name\n  pipeline/stages.(transcodeStage).ContinueOnError\n  pipeline/stages.(transcodeStage).IsAsync\n  pipeline/stages.(transcodeStage).Name\n  pipeline/stages.candidatesFromTracks\n  stall.seedMetadataHub\n  test/testutil.(MemSessionStore).ListSessionStates\n  test/testutil.(MemSessionStore).SaveSessionState\n  test/testutil.SeedDownloadHub\n  test/testutil.SeedGraphFromHub\n  test/testutil.SeedSession\n  test/testutil.SeedTrackHub\n  test/testutil.TestHub\nok: no baseline function grew and every new function is below the limits\n",
+    "metrics_baseline_changed": false,
+    "before_metrics": {
+      "packages": {
+        "cmd": {
+          "prodCodeLOC": 54,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 10,
+          "prodFuncs": 2
+        },
+        "download": {
+          "prodCodeLOC": 103,
+          "cognitiveTotal": 22,
+          "cyclomaticTotal": 26,
+          "prodFuncs": 14
+        },
+        "internal/app": {
+          "prodCodeLOC": 307,
+          "cognitiveTotal": 46,
+          "cyclomaticTotal": 60,
+          "prodFuncs": 26
+        },
+        "internal/artistregistry": {
+          "prodCodeLOC": 244,
+          "cognitiveTotal": 84,
+          "cyclomaticTotal": 66,
+          "prodFuncs": 15
+        },
+        "internal/audit": {
+          "prodCodeLOC": 243,
+          "cognitiveTotal": 37,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 13
+        },
+        "internal/config": {
+          "prodCodeLOC": 1184,
+          "cognitiveTotal": 187,
+          "cyclomaticTotal": 216,
+          "prodFuncs": 61
+        },
+        "internal/fetch": {
+          "prodCodeLOC": 308,
+          "cognitiveTotal": 87,
+          "cyclomaticTotal": 79,
+          "prodFuncs": 24
+        },
+        "internal/healthchecker": {
+          "prodCodeLOC": 76,
+          "cognitiveTotal": 9,
+          "cyclomaticTotal": 13,
+          "prodFuncs": 7
+        },
+        "internal/httpstack": {
+          "prodCodeLOC": 129,
+          "cognitiveTotal": 11,
+          "cyclomaticTotal": 21,
+          "prodFuncs": 10
+        },
+        "internal/identity": {
+          "prodCodeLOC": 448,
+          "cognitiveTotal": 164,
+          "cyclomaticTotal": 144,
+          "prodFuncs": 31
+        },
+        "internal/intercept": {
+          "prodCodeLOC": 1576,
+          "cognitiveTotal": 447,
+          "cyclomaticTotal": 432,
+          "prodFuncs": 126
+        },
+        "internal/intercept/navidromeapi": {
+          "prodCodeLOC": 908,
+          "cognitiveTotal": 206,
+          "cyclomaticTotal": 181,
+          "prodFuncs": 44
+        },
+        "internal/intercept/router": {
+          "prodCodeLOC": 13,
+          "cognitiveTotal": 1,
+          "cyclomaticTotal": 2,
+          "prodFuncs": 1
+        },
+        "internal/intercept/stream": {
+          "prodCodeLOC": 513,
+          "cognitiveTotal": 117,
+          "cyclomaticTotal": 103,
+          "prodFuncs": 22
+        },
+        "internal/intercept/subsonicapi": {
+          "prodCodeLOC": 1403,
+          "cognitiveTotal": 296,
+          "cyclomaticTotal": 305,
+          "prodFuncs": 94
+        },
+        "internal/interfaces": {
+          "prodCodeLOC": 155,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "internal/matcher/compare": {
+          "prodCodeLOC": 591,
+          "cognitiveTotal": 201,
+          "cyclomaticTotal": 172,
+          "prodFuncs": 35
+        },
+        "internal/matcher/file": {
+          "prodCodeLOC": 179,
+          "cognitiveTotal": 52,
+          "cyclomaticTotal": 46,
+          "prodFuncs": 14
+        },
+        "internal/matcher/rank": {
+          "prodCodeLOC": 261,
+          "cognitiveTotal": 62,
+          "cyclomaticTotal": 58,
+          "prodFuncs": 17
+        },
+        "internal/metacache": {
+          "prodCodeLOC": 200,
+          "cognitiveTotal": 36,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 15
+        },
+        "internal/naming": {
+          "prodCodeLOC": 1664,
+          "cognitiveTotal": 556,
+          "cyclomaticTotal": 458,
+          "prodFuncs": 103
+        },
+        "internal/requestid": {
+          "prodCodeLOC": 20,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 3,
+          "prodFuncs": 3
+        },
+        "internal/scan": {
+          "prodCodeLOC": 196,
+          "cognitiveTotal": 52,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 12
+        },
+        "internal/schema": {
+          "prodCodeLOC": 44,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "internal/server": {
+          "prodCodeLOC": 429,
+          "cognitiveTotal": 55,
+          "cyclomaticTotal": 70,
+          "prodFuncs": 29
+        },
+        "internal/session/graph": {
+          "prodCodeLOC": 445,
+          "cognitiveTotal": 95,
+          "cyclomaticTotal": 98,
+          "prodFuncs": 32
+        },
+        "internal/sessiongraph": {
+          "prodCodeLOC": 554,
+          "cognitiveTotal": 159,
+          "cyclomaticTotal": 144,
+          "prodFuncs": 39
+        },
+        "internal/sessionid": {
+          "prodCodeLOC": 28,
+          "cognitiveTotal": 2,
+          "cyclomaticTotal": 4,
+          "prodFuncs": 2
+        },
+        "internal/store": {
+          "prodCodeLOC": 2172,
+          "cognitiveTotal": 499,
+          "cyclomaticTotal": 508,
+          "prodFuncs": 146
+        },
+        "internal/subsonic": {
+          "prodCodeLOC": 252,
+          "cognitiveTotal": 56,
+          "cyclomaticTotal": 56,
+          "prodFuncs": 16
+        },
+        "internal/types": {
+          "prodCodeLOC": 1816,
+          "cognitiveTotal": 383,
+          "cyclomaticTotal": 387,
+          "prodFuncs": 128
+        },
+        "internal/utils": {
+          "prodCodeLOC": 203,
+          "cognitiveTotal": 53,
+          "cyclomaticTotal": 55,
+          "prodFuncs": 18
+        },
+        "pipeline": {
+          "prodCodeLOC": 790,
+          "cognitiveTotal": 147,
+          "cyclomaticTotal": 167,
+          "prodFuncs": 64
+        },
+        "pipeline/stages": {
+          "prodCodeLOC": 5122,
+          "cognitiveTotal": 1531,
+          "cyclomaticTotal": 1373,
+          "prodFuncs": 324
+        },
+        "sources": {
+          "prodCodeLOC": 140,
+          "cognitiveTotal": 27,
+          "cyclomaticTotal": 28,
+          "prodFuncs": 15
+        },
+        "sources/downloader": {
+          "prodCodeLOC": 39,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 7,
+          "prodFuncs": 2
+        },
+        "sources/downloader/slskd": {
+          "prodCodeLOC": 797,
+          "cognitiveTotal": 166,
+          "cyclomaticTotal": 153,
+          "prodFuncs": 44
+        },
+        "sources/downloader/youtubedl": {
+          "prodCodeLOC": 944,
+          "cognitiveTotal": 234,
+          "cyclomaticTotal": 213,
+          "prodFuncs": 59
+        },
+        "sources/metadata": {
+          "prodCodeLOC": 248,
+          "cognitiveTotal": 89,
+          "cyclomaticTotal": 72,
+          "prodFuncs": 16
+        },
+        "sources/metadata/coverart": {
+          "prodCodeLOC": 60,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 14,
+          "prodFuncs": 6
+        },
+        "sources/metadata/genius": {
+          "prodCodeLOC": 187,
+          "cognitiveTotal": 39,
+          "cyclomaticTotal": 39,
+          "prodFuncs": 9
+        },
+        "sources/metadata/lastfm": {
+          "prodCodeLOC": 1410,
+          "cognitiveTotal": 347,
+          "cyclomaticTotal": 340,
+          "prodFuncs": 95
+        },
+        "sources/metadata/lrclib": {
+          "prodCodeLOC": 128,
+          "cognitiveTotal": 19,
+          "cyclomaticTotal": 22,
+          "prodFuncs": 6
+        },
+        "sources/metadata/musicbrainz": {
+          "prodCodeLOC": 1058,
+          "cognitiveTotal": 285,
+          "cyclomaticTotal": 257,
+          "prodFuncs": 64
+        },
+        "stall": {
+          "prodCodeLOC": 410,
+          "cognitiveTotal": 88,
+          "cyclomaticTotal": 74,
+          "prodFuncs": 16
+        },
+        "test": {
+          "prodCodeLOC": 0,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "test/live": {
+          "prodCodeLOC": 151,
+          "cognitiveTotal": 21,
+          "cyclomaticTotal": 25,
+          "prodFuncs": 12
+        },
+        "test/testutil": {
+          "prodCodeLOC": 1764,
+          "cognitiveTotal": 281,
+          "cyclomaticTotal": 381,
+          "prodFuncs": 167
+        },
+        "test/testutil/intercepttest": {
+          "prodCodeLOC": 263,
+          "cognitiveTotal": 20,
+          "cyclomaticTotal": 37,
+          "prodFuncs": 22
+        },
+        "test/testutil/testharness": {
+          "prodCodeLOC": 169,
+          "cognitiveTotal": 17,
+          "cyclomaticTotal": 19,
+          "prodFuncs": 6
+        }
+      },
+      "totals": {
+        "prodCodeLOC": 30398,
+        "cognitiveTotal": 7310,
+        "cyclomaticTotal": 7064,
+        "prodFuncs": 2026
+      }
+    },
+    "after_metrics": {
+      "packages": {
+        "cmd": {
+          "prodCodeLOC": 54,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 10,
+          "prodFuncs": 2
+        },
+        "download": {
+          "prodCodeLOC": 103,
+          "cognitiveTotal": 22,
+          "cyclomaticTotal": 26,
+          "prodFuncs": 14
+        },
+        "internal/app": {
+          "prodCodeLOC": 307,
+          "cognitiveTotal": 46,
+          "cyclomaticTotal": 60,
+          "prodFuncs": 26
+        },
+        "internal/artistregistry": {
+          "prodCodeLOC": 244,
+          "cognitiveTotal": 84,
+          "cyclomaticTotal": 66,
+          "prodFuncs": 15
+        },
+        "internal/audit": {
+          "prodCodeLOC": 243,
+          "cognitiveTotal": 37,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 13
+        },
+        "internal/config": {
+          "prodCodeLOC": 1184,
+          "cognitiveTotal": 187,
+          "cyclomaticTotal": 216,
+          "prodFuncs": 61
+        },
+        "internal/fetch": {
+          "prodCodeLOC": 308,
+          "cognitiveTotal": 87,
+          "cyclomaticTotal": 79,
+          "prodFuncs": 24
+        },
+        "internal/healthchecker": {
+          "prodCodeLOC": 76,
+          "cognitiveTotal": 9,
+          "cyclomaticTotal": 13,
+          "prodFuncs": 7
+        },
+        "internal/httpstack": {
+          "prodCodeLOC": 129,
+          "cognitiveTotal": 11,
+          "cyclomaticTotal": 21,
+          "prodFuncs": 10
+        },
+        "internal/identity": {
+          "prodCodeLOC": 448,
+          "cognitiveTotal": 164,
+          "cyclomaticTotal": 144,
+          "prodFuncs": 31
+        },
+        "internal/intercept": {
+          "prodCodeLOC": 1576,
+          "cognitiveTotal": 447,
+          "cyclomaticTotal": 432,
+          "prodFuncs": 126
+        },
+        "internal/intercept/navidromeapi": {
+          "prodCodeLOC": 908,
+          "cognitiveTotal": 206,
+          "cyclomaticTotal": 181,
+          "prodFuncs": 44
+        },
+        "internal/intercept/router": {
+          "prodCodeLOC": 13,
+          "cognitiveTotal": 1,
+          "cyclomaticTotal": 2,
+          "prodFuncs": 1
+        },
+        "internal/intercept/stream": {
+          "prodCodeLOC": 513,
+          "cognitiveTotal": 117,
+          "cyclomaticTotal": 103,
+          "prodFuncs": 22
+        },
+        "internal/intercept/subsonicapi": {
+          "prodCodeLOC": 1403,
+          "cognitiveTotal": 296,
+          "cyclomaticTotal": 305,
+          "prodFuncs": 94
+        },
+        "internal/interfaces": {
+          "prodCodeLOC": 155,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "internal/matcher/compare": {
+          "prodCodeLOC": 587,
+          "cognitiveTotal": 196,
+          "cyclomaticTotal": 170,
+          "prodFuncs": 35
+        },
+        "internal/matcher/file": {
+          "prodCodeLOC": 179,
+          "cognitiveTotal": 52,
+          "cyclomaticTotal": 46,
+          "prodFuncs": 14
+        },
+        "internal/matcher/rank": {
+          "prodCodeLOC": 261,
+          "cognitiveTotal": 62,
+          "cyclomaticTotal": 58,
+          "prodFuncs": 17
+        },
+        "internal/metacache": {
+          "prodCodeLOC": 200,
+          "cognitiveTotal": 36,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 15
+        },
+        "internal/naming": {
+          "prodCodeLOC": 1664,
+          "cognitiveTotal": 556,
+          "cyclomaticTotal": 458,
+          "prodFuncs": 103
+        },
+        "internal/requestid": {
+          "prodCodeLOC": 20,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 3,
+          "prodFuncs": 3
+        },
+        "internal/scan": {
+          "prodCodeLOC": 196,
+          "cognitiveTotal": 52,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 12
+        },
+        "internal/schema": {
+          "prodCodeLOC": 44,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "internal/server": {
+          "prodCodeLOC": 429,
+          "cognitiveTotal": 55,
+          "cyclomaticTotal": 70,
+          "prodFuncs": 29
+        },
+        "internal/session/graph": {
+          "prodCodeLOC": 445,
+          "cognitiveTotal": 95,
+          "cyclomaticTotal": 98,
+          "prodFuncs": 32
+        },
+        "internal/sessiongraph": {
+          "prodCodeLOC": 554,
+          "cognitiveTotal": 159,
+          "cyclomaticTotal": 144,
+          "prodFuncs": 39
+        },
+        "internal/sessionid": {
+          "prodCodeLOC": 28,
+          "cognitiveTotal": 2,
+          "cyclomaticTotal": 4,
+          "prodFuncs": 2
+        },
+        "internal/store": {
+          "prodCodeLOC": 2155,
+          "cognitiveTotal": 498,
+          "cyclomaticTotal": 505,
+          "prodFuncs": 144
+        },
+        "internal/subsonic": {
+          "prodCodeLOC": 252,
+          "cognitiveTotal": 56,
+          "cyclomaticTotal": 56,
+          "prodFuncs": 16
+        },
+        "internal/types": {
+          "prodCodeLOC": 1816,
+          "cognitiveTotal": 383,
+          "cyclomaticTotal": 387,
+          "prodFuncs": 128
+        },
+        "internal/utils": {
+          "prodCodeLOC": 203,
+          "cognitiveTotal": 53,
+          "cyclomaticTotal": 55,
+          "prodFuncs": 18
+        },
+        "pipeline": {
+          "prodCodeLOC": 790,
+          "cognitiveTotal": 147,
+          "cyclomaticTotal": 167,
+          "prodFuncs": 64
+        },
+        "pipeline/stages": {
+          "prodCodeLOC": 5122,
+          "cognitiveTotal": 1531,
+          "cyclomaticTotal": 1373,
+          "prodFuncs": 324
+        },
+        "sources": {
+          "prodCodeLOC": 140,
+          "cognitiveTotal": 27,
+          "cyclomaticTotal": 28,
+          "prodFuncs": 15
+        },
+        "sources/downloader": {
+          "prodCodeLOC": 39,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 7,
+          "prodFuncs": 2
+        },
+        "sources/downloader/slskd": {
+          "prodCodeLOC": 797,
+          "cognitiveTotal": 166,
+          "cyclomaticTotal": 153,
+          "prodFuncs": 44
+        },
+        "sources/downloader/youtubedl": {
+          "prodCodeLOC": 944,
+          "cognitiveTotal": 234,
+          "cyclomaticTotal": 213,
+          "prodFuncs": 59
+        },
+        "sources/metadata": {
+          "prodCodeLOC": 248,
+          "cognitiveTotal": 89,
+          "cyclomaticTotal": 72,
+          "prodFuncs": 16
+        },
+        "sources/metadata/coverart": {
+          "prodCodeLOC": 60,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 14,
+          "prodFuncs": 6
+        },
+        "sources/metadata/genius": {
+          "prodCodeLOC": 187,
+          "cognitiveTotal": 39,
+          "cyclomaticTotal": 39,
+          "prodFuncs": 9
+        },
+        "sources/metadata/lastfm": {
+          "prodCodeLOC": 1410,
+          "cognitiveTotal": 347,
+          "cyclomaticTotal": 340,
+          "prodFuncs": 95
+        },
+        "sources/metadata/lrclib": {
+          "prodCodeLOC": 128,
+          "cognitiveTotal": 19,
+          "cyclomaticTotal": 22,
+          "prodFuncs": 6
+        },
+        "sources/metadata/musicbrainz": {
+          "prodCodeLOC": 1058,
+          "cognitiveTotal": 285,
+          "cyclomaticTotal": 257,
+          "prodFuncs": 64
+        },
+        "stall": {
+          "prodCodeLOC": 410,
+          "cognitiveTotal": 88,
+          "cyclomaticTotal": 74,
+          "prodFuncs": 16
+        },
+        "test": {
+          "prodCodeLOC": 0,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "test/live": {
+          "prodCodeLOC": 151,
+          "cognitiveTotal": 21,
+          "cyclomaticTotal": 25,
+          "prodFuncs": 12
+        },
+        "test/testutil": {
+          "prodCodeLOC": 1764,
+          "cognitiveTotal": 281,
+          "cyclomaticTotal": 381,
+          "prodFuncs": 167
+        },
+        "test/testutil/intercepttest": {
+          "prodCodeLOC": 263,
+          "cognitiveTotal": 20,
+          "cyclomaticTotal": 37,
+          "prodFuncs": 22
+        },
+        "test/testutil/testharness": {
+          "prodCodeLOC": 169,
+          "cognitiveTotal": 17,
+          "cyclomaticTotal": 19,
+          "prodFuncs": 6
+        }
+      },
+      "totals": {
+        "prodCodeLOC": 30377,
+        "cognitiveTotal": 7304,
+        "cyclomaticTotal": 7059,
+        "prodFuncs": 2024
+      }
+    },
+    "metrics_delta": {
+      "internal/types": {
+        "prodCodeLOC": 0,
+        "cognitiveTotal": 0,
+        "cyclomaticTotal": 0,
+        "prodFuncs": 0
+      },
+      "internal/matcher/compare": {
+        "prodCodeLOC": -4,
+        "cognitiveTotal": -5,
+        "cyclomaticTotal": -2,
+        "prodFuncs": 0
+      },
+      "internal/store": {
+        "prodCodeLOC": -17,
+        "cognitiveTotal": -1,
+        "cyclomaticTotal": -3,
+        "prodFuncs": -2
+      }
+    },
+    "simplification_pass": true,
+    "model_allowlist_pass": true,
+    "within_time_budget": true,
+    "gate_checks": {
+      "base_sha_verified": true,
+      "clean_tree": true,
+      "has_prod_change": true,
+      "build_pass": true,
+      "vet_pass": true,
+      "lint_pass": true,
+      "test_pass": true,
+      "coverage_pass": true,
+      "metrics_check_pass": true,
+      "simplification_pass": true,
+      "model_allowlist_pass": true,
+      "within_time_budget": true
+    },
+    "complete": true,
+    "gate_reason": "ok"
+  },
+  "diff_stat": " internal/matcher/compare/compare.go |  6 ---\n internal/store/entity_read.go       |  6 +--\n internal/store/entity_write.go      |  4 +-\n internal/store/facet_codecs.go      | 21 ----------\n internal/types/entities.go          |  3 +-\n internal/types/facet.go             |  4 +-\n internal/types/facet_test.go        | 81 +++++++++++++++++++++++++++++++++++++\n 7 files changed, 90 insertions(+), 35 deletions(-)\n",
+  "diff": "diff --git a/internal/matcher/compare/compare.go b/internal/matcher/compare/compare.go\nindex 3d460a34..3ab2255c 100644\n--- a/internal/matcher/compare/compare.go\n+++ b/internal/matcher/compare/compare.go\n@@ -24,9 +24,6 @@ const (\n // is the only tuning control; ranking weights never decide admission.\n var AdmissionWeights = config.MatchWeights{Artist: 1, Title: 1}\n \n-// SongWeights compares artist and title only; variant stays for catalog identity.\n-var SongWeights = config.MatchWeights{Artist: 1, Title: 1}\n-\n // CompareRecording returns one score for the recording identity fields: title,\n // artist key, and variant. Album, duration, home, and source are ranker fields.\n func CompareRecording(a, b types.Recording, w config.MatchWeights) types.Score {\n@@ -130,9 +127,6 @@ func variantKey(facets []types.Facet) string {\n // keySimilarity returns Jaro-Winkler over two identity keys.\n func keySimilarity(a, b string) (float64, bool) {\n \tif a == \"\" || b == \"\" {\n-\t\tif a == \"\" && b == \"\" {\n-\t\t\treturn 0, false\n-\t\t}\n \t\treturn 0, false\n \t}\n \tif a == b {\ndiff --git a/internal/store/entity_read.go b/internal/store/entity_read.go\nindex 9ce7012a..1ea58692 100644\n--- a/internal/store/entity_read.go\n+++ b/internal/store/entity_read.go\n@@ -95,7 +95,7 @@ func scanRecording(row rowScanner) (types.Recording, *types.Work, error) {\n \tif err != nil {\n \t\treturn types.Recording{}, nil, err\n \t}\n-\tr.Facets = decodeFacets(facetsRaw)\n+\tr.Facets = types.UnmarshalFacets(facetsRaw)\n \tr.Genres = decodeList(genresRaw)\n \tr.Tags = decodeList(tagsRaw)\n \tr.Refs = decodeRefList(recRefs, types.RefRecording)\n@@ -150,7 +150,7 @@ func scanRecordingIdentity(row rowScanner) (types.Recording, error) {\n \tif err != nil {\n \t\treturn types.Recording{}, err\n \t}\n-\tr.Facets = decodeFacets(facetsRaw)\n+\tr.Facets = types.UnmarshalFacets(facetsRaw)\n \treturn r, nil\n }\n \n@@ -164,7 +164,7 @@ func scanGroup(row rowScanner, prefix ...any) (types.ReleaseGroup, error) {\n \tif err != nil {\n \t\treturn types.ReleaseGroup{}, err\n \t}\n-\tg.Facets = decodeFacets(facetsRaw)\n+\tg.Facets = types.UnmarshalFacets(facetsRaw)\n \tg.Genres = decodeList(genresRaw)\n \tg.Tags = decodeList(tagsRaw)\n \tg.Refs = decodeRefList(groupRefs, types.RefReleaseGroup)\ndiff --git a/internal/store/entity_write.go b/internal/store/entity_write.go\nindex 8e1e2514..6cd526b5 100644\n--- a/internal/store/entity_write.go\n+++ b/internal/store/entity_write.go\n@@ -76,7 +76,7 @@ func (s *SQLiteStore) upsertRecording(ctx context.Context, tx *sql.Tx, r types.R\n \t\tsql.Named(\"title_key\", stored.TitleKey),\n \t\tsql.Named(\"facet_key\", types.FacetSetKey(facets)),\n \t\tsql.Named(\"title\", fillScalar(stored.Title, r.Title, overwrite)),\n-\t\tsql.Named(\"facets\", encodeFacets(facets)),\n+\t\tsql.Named(\"facets\", types.MarshalFacets(facets)),\n \t\tsql.Named(\"duration_ms\", fillScalar(stored.DurationMs, r.DurationMs, overwrite)),\n \t\tsql.Named(\"genres\", encodeList(fillList(stored.Genres, r.Genres, overwrite))),\n \t\tsql.Named(\"tags\", encodeList(fillList(stored.Tags, r.Tags, overwrite))),\n@@ -112,7 +112,7 @@ func (s *SQLiteStore) upsertReleaseGroup(ctx context.Context, tx *sql.Tx, g type\n \t\tsql.Named(\"release_group_key\", stored.ReleaseGroupKey),\n \t\tsql.Named(\"owner_artist_id\", nullableString(stored.OwnerArtistID)),\n \t\tsql.Named(\"name\", fillScalar(stored.Name, g.Name, overwrite)),\n-\t\tsql.Named(\"facets\", encodeFacets(fillFacetList(stored.Facets, g.Facets, overwrite))),\n+\t\tsql.Named(\"facets\", types.MarshalFacets(fillFacetList(stored.Facets, g.Facets, overwrite))),\n \t\tsql.Named(\"genres\", encodeList(fillList(stored.Genres, g.Genres, overwrite))),\n \t\tsql.Named(\"tags\", encodeList(fillList(stored.Tags, g.Tags, overwrite))),\n \t\tsql.Named(\"summary\", fillScalar(stored.Summary, g.Summary, overwrite)),\ndiff --git a/internal/store/facet_codecs.go b/internal/store/facet_codecs.go\ndeleted file mode 100644\nindex dbe94734..00000000\n--- a/internal/store/facet_codecs.go\n+++ /dev/null\n@@ -1,21 +0,0 @@\n-package store\n-\n-import (\n-\t\"encoding/json\"\n-\n-\t\"github.com/benkalmus/ondemand-plugin/internal/types\"\n-)\n-\n-func encodeFacets(in []types.Facet) string {\n-\traw, _ := json.Marshal(types.NormalizeFacets(in))\n-\treturn string(raw)\n-}\n-\n-func decodeFacets(raw string) []types.Facet {\n-\tif raw == \"\" {\n-\t\treturn nil\n-\t}\n-\tvar out []types.Facet\n-\t_ = json.Unmarshal([]byte(raw), &out)\n-\treturn types.NormalizeFacets(out)\n-}\ndiff --git a/internal/types/entities.go b/internal/types/entities.go\nindex ed67696c..db8723f8 100644\n--- a/internal/types/entities.go\n+++ b/internal/types/entities.go\n@@ -51,7 +51,8 @@ type Work struct {\n type Recording struct {\n \tID    int64  `json:\"id,omitempty\"`\n \tTitle string `json:\"title,omitempty\"`\n-\t// FIX: why is artistkey still here? there should be only one identity field\n+\t// ArtistKey is search and ranking text derived from the artist name.\n+\t// ArtistID is the canonical identity; ArtistKey never selects one.\n \tArtistKey  string   `json:\"artist_key,omitempty\"`\n \tArtistID   string   `json:\"artist_id,omitempty\"`\n \tTitleKey   string   `json:\"title_key,omitempty\"`\ndiff --git a/internal/types/facet.go b/internal/types/facet.go\nindex 86c66d90..b655e40e 100644\n--- a/internal/types/facet.go\n+++ b/internal/types/facet.go\n@@ -79,7 +79,7 @@ func compareFacet(a, b Facet) int {\n \n // IdentityFacets drops advisory facets; advisory never decides identity.\n func IdentityFacets(in []Facet) []Facet {\n-\tout := make([]Facet, 0, len(in))\n+\tvar out []Facet\n \tfor _, facet := range NormalizeFacets(in) {\n \t\tif facet.Dimension != FacetAdvisory {\n \t\t\tout = append(out, facet)\n@@ -204,7 +204,7 @@ func UnmarshalFacets(raw string) []Facet {\n \n // FilterFacets returns normalized facets in the requested dimensions.\n func FilterFacets(in []Facet, dims ...FacetDimension) []Facet {\n-\tout := make([]Facet, 0, len(in))\n+\tvar out []Facet\n \tfor _, facet := range NormalizeFacets(in) {\n \t\tfor _, dim := range dims {\n \t\t\tif facet.Dimension == dim {\ndiff --git a/internal/types/facet_test.go b/internal/types/facet_test.go\nnew file mode 100644\nindex 00000000..c7719481\n--- /dev/null\n+++ b/internal/types/facet_test.go\n@@ -0,0 +1,81 @@\n+package types_test\n+\n+import (\n+\t\"testing\"\n+\n+\t\"github.com/stretchr/testify/assert\"\n+\t\"github.com/stretchr/testify/require\"\n+\n+\t\"github.com/benkalmus/ondemand-plugin/internal/types\"\n+)\n+\n+func TestMarshalUnmarshalFacets(t *testing.T) {\n+\tt.Parallel()\n+\n+\t// Setup\n+\tdirty := []types.Facet{\n+\t\t{Dimension: \" performance \", Value: \" Live \", Qualifiers: []string{\"Wembley\", \"wembley\", \" \"}},\n+\t\t{Dimension: types.FacetPerformance, Value: \"live\", Qualifiers: []string{\"wembley\"}},\n+\t\t{Dimension: \"\", Value: \"dropped\"},\n+\t\t{Dimension: types.FacetAdvisory, Value: \"explicit\"},\n+\t}\n+\twant := types.NormalizeFacets(dirty)\n+\n+\t// Action\n+\tencoded := types.MarshalFacets(dirty)\n+\tdecoded := types.UnmarshalFacets(encoded)\n+\n+\t// Assert\n+\trequire.NotEmpty(t, encoded)\n+\tassert.Equal(t, want, decoded)\n+\tassert.Equal(t, encoded, types.MarshalFacets(decoded), \"round-trip is stable\")\n+}\n+\n+func TestFacetCodecEmptyAndInvalid(t *testing.T) {\n+\tt.Parallel()\n+\n+\t// Setup\n+\ttests := []struct {\n+\t\tname string\n+\t\traw  string\n+\t}{\n+\t\t{name: \"empty-string\", raw: \"\"},\n+\t\t{name: \"null\", raw: \"null\"},\n+\t\t{name: \"empty-array\", raw: \"[]\"},\n+\t\t{name: \"invalid-json\", raw: \"not-json\"},\n+\t\t{name: \"trailing-garbage\", raw: `[{\"dimension\":\"performance\",\"value\":\"live\"}] garbage`},\n+\t}\n+\n+\t// For each testcase\n+\tfor _, tt := range tests {\n+\t\tt.Run(tt.name, func(t *testing.T) {\n+\t\t\tt.Parallel()\n+\n+\t\t\t// Action\n+\t\t\tgot := types.UnmarshalFacets(tt.raw)\n+\n+\t\t\t// Assert\n+\t\t\tassert.Nil(t, got)\n+\t\t})\n+\t}\n+\n+\t// Action\n+\tassert.Equal(t, \"null\", types.MarshalFacets(nil))\n+\tassert.Nil(t, types.UnmarshalFacets(types.MarshalFacets(nil)))\n+}\n+\n+func TestIdentityFacetsAndFilterFacetsEmptyIsNil(t *testing.T) {\n+\tt.Parallel()\n+\n+\t// Setup\n+\tadvisoryOnly := []types.Facet{{Dimension: types.FacetAdvisory, Value: \"explicit\"}}\n+\n+\t// Action\n+\tidentity := types.IdentityFacets(advisoryOnly)\n+\tfiltered := types.FilterFacets(advisoryOnly, types.FacetPerformance)\n+\n+\t// Assert\n+\tassert.Nil(t, identity)\n+\tassert.Nil(t, filtered)\n+\tassert.Equal(t, advisoryOnly, types.FilterFacets(advisoryOnly, types.FacetAdvisory))\n+}\n",
+  "commit_messages": "Simplify types and matcher comparer boundary\n\n- Give the facet codec one owner: store persistence now calls types.MarshalFacets / types.UnmarshalFacets; delete internal/store/facet_codecs.go. Empty and invalid inputs behave as before (nil), pinned by new types codec tests.\n- Delete unused SongWeights, identical to AdmissionWeights; collapse the dead both-empty branch in keySimilarity.\n- Make IdentityFacets and FilterFacets return nil when empty, matching NormalizeFacets.\n- Resolve the Recording.ArtistKey FIX: the field is required ranking and search text (Track.Validate, CompareRecording, Admitted guards); ArtistID remains the only canonical identity.\nAdditional weakness left for follow-up: internal/matcher/compare/album.go MatchesGroup recomputes ScoreAlbum, GroupContainer and GroupFacetKey that GroupFields already composes, and internal/identity/resolver.go:358-361 calls both, so a gate change in one path can drift from the other. Routing MatchesGroup through GroupFields was tried and reverted because it raised a test-closure callDepth 4->5 against the metrics baseline.\nMetrics: production go lines 36846 -> 36820; keySimilarity cyclomatic 6->4, cognitive 9->4; no baselined value raised (metrics-check passes untouched).\n\n",
+  "candidate": "muse",
+  "preset": "local-muse-glimmer-strata",
+  "model": "llama-cpp/muse-glimmer-1.5-strata",
+  "judge": {
+    "behavioral_fidelity": 1,
+    "boundary_ownership": 1,
+    "abstraction_restraint": 2,
+    "api_ergonomics": 2,
+    "test_quality": 2,
+    "minimalism_hygiene": 2,
+    "total": 10,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "Callers get simpler rather than shifted deeper: internal/store now delegates directly to types.MarshalFacets/UnmarshalFacets and the local codec file is deleted, while compare.go only removes dead surface and a no-op branch."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "A new facet dimension is safe because the codec has one owner in internal/types, but a new comparer entity would still have parallel admission/field-composition paths because MatchesGroup and GroupFields remain duplicated derivations."
+    },
+    "defect_flags": [
+      "IdentityFacets and FilterFacets changed empty results from non-nil []Facet{} to nil, violating the nil/empty preservation invariant and risking a JSON [] to null observable change.",
+      "MatchesGroup still duplicates GroupFields composition in internal/matcher/compare/album.go, leaving two owners for group derivation."
+    ],
+    "summary": "Facet persistence now delegates to types.MarshalFacets/UnmarshalFacets after deleting internal/store/facet_codecs.go, and compare.go removes unused SongWeights plus a redundant keySimilarity branch, supported by strong codec tests in internal/types/facet_test.go. However, IdentityFacets/FilterFacets changed empty-result semantics from a non-nil empty slice to nil, an observable nil/empty contract shift despite the preservation invariant. The acknowledged MatchesGroup versus GroupFields duplication in internal/matcher/compare/album.go is documented as follow-up but leaves the comparer boundary with duplicated derivation ownership."
+  },
+  "composite": 85.36
+}

@@ -1,0 +1,80 @@
+{
+  "task_id": "types-matcher-simplification",
+  "candidate": "local-refactor",
+  "manual_reference": true,
+  "preset": "manual",
+  "model": "manual",
+  "det": {
+    "base_sha": "2ca5f56e9475c3f8401fe881638e1ea563969a87",
+    "head_sha": "e0aa23199e1d750b802df75b876616a7e973a247",
+    "base_sha_verified": true,
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "internal/matcher/compare/admission_test.go",
+      "internal/matcher/compare/artist.go",
+      "internal/matcher/compare/artist_test.go",
+      "internal/matcher/compare/compare.go",
+      "internal/store/entity_read.go",
+      "internal/store/entity_write.go",
+      "internal/store/facet_codecs.go",
+      "internal/store/save_track_test.go",
+      "internal/types/entities.go",
+      "internal/types/facet_codec_test.go",
+      "internal/types/home.go"
+    ],
+    "has_prod_change": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "lint_pass": true,
+    "test_pass": true,
+    "coverage_total": 70.1,
+    "base_coverage_total": 70.0,
+    "coverage_pass": true,
+    "metrics_check_pass": true,
+    "metrics_check_tail": "inueOnError\n  pipeline/stages.(importStage).IsAsync\n  pipeline/stages.(importStage).Name\n  pipeline/stages.(lyricsStage).ContinueOnError\n  pipeline/stages.(lyricsStage).IsAsync\n  pipeline/stages.(lyricsStage).Name\n  pipeline/stages.(metadataSearchStage).ContinueOnError\n  pipeline/stages.(metadataSearchStage).IsAsync\n  pipeline/stages.(metadataSearchStage).Name\n  pipeline/stages.(metadataSearchStage).writeRank\n  pipeline/stages.(replayGainStage).ContinueOnError\n  pipeline/stages.(replayGainStage).IsAsync\n  pipeline/stages.(replayGainStage).Name\n  pipeline/stages.(tagWriteStage).ContinueOnError\n  pipeline/stages.(tagWriteStage).IsAsync\n  pipeline/stages.(tagWriteStage).Name\n  pipeline/stages.(transcodeStage).ContinueOnError\n  pipeline/stages.(transcodeStage).IsAsync\n  pipeline/stages.(transcodeStage).Name\n  pipeline/stages.candidatesFromTracks\n  stall.seedMetadataHub\n  test/testutil.(MemSessionStore).ListSessionStates\n  test/testutil.(MemSessionStore).SaveSessionState\n  test/testutil.SeedDownloadHub\n  test/testutil.SeedGraphFromHub\n  test/testutil.SeedSession\n  test/testutil.SeedTrackHub\n  test/testutil.TestHub\nok: no baseline function grew and every new function is below the limits\n",
+    "metrics_baseline_changed": false,
+    "metrics_delta": {
+      "internal/types": {
+        "prodCodeLOC": 0,
+        "cognitiveTotal": 0,
+        "cyclomaticTotal": 0,
+        "prodFuncs": 1
+      },
+      "internal/matcher/compare": {
+        "prodCodeLOC": -4,
+        "cognitiveTotal": -5,
+        "cyclomaticTotal": -2,
+        "prodFuncs": 0
+      },
+      "internal/store": {
+        "prodCodeLOC": -17,
+        "cognitiveTotal": -1,
+        "cyclomaticTotal": -3,
+        "prodFuncs": -2
+      }
+    },
+    "simplification_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "boundary_ownership": 1,
+    "abstraction_restraint": 2,
+    "api_ergonomics": 2,
+    "test_quality": 1,
+    "minimalism_hygiene": 2,
+    "total": 10,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "Callers are simpler: store uses types.MarshalFacets/UnmarshalFacets directly, SortGroupsHomeFirst invokes homeOrder once instead of HomeOutranks twice, and admission tests call Admitted rather than recomposing the rule."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "Facet extension is now single-owner, but the comparer still has separate group-identity and score/field-composition paths, so a new comparer entity would likely duplicate those patterns again."
+    },
+    "defect_flags": [
+      "internal/matcher/compare still retains duplicated group identity checks and score/field composition paths (album.go, compare.go); matcher ownership is only marginally reduced."
+    ],
+    "summary": "The facet codec is cleanly consolidated into internal/types and store callers now use it directly, with round-trip coverage and preserved empty/invalid handling. The home comparator refactor is behavior-preserving and removes the double comparison, and the unused SongWeights duplicate is deleted. However, the compare package still leaves the named duplicated group/file field-composition structure unresolved, so boundary ownership and future-extension safety are incomplete."
+  }
+}
