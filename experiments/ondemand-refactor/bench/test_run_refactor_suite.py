@@ -13,6 +13,57 @@ def pkg(loc, cog, cyc=10, funcs=5):
     return {"prodCodeLOC": loc, "cognitiveTotal": cog, "cyclomaticTotal": cyc, "prodFuncs": funcs}
 
 
+def full_pkg(loc, cog, cyc, funcs, cog_max=4, cyc_max=3, test_loc=10, test_funcs=2):
+    return {
+        "prodCodeLOC": loc,
+        "testCodeLOC": test_loc,
+        "prodFuncs": funcs,
+        "testFuncs": test_funcs,
+        "cognitiveTotal": cog,
+        "cognitiveMax": cog_max,
+        "cyclomaticTotal": cyc,
+        "cyclomaticMax": cyc_max,
+        "prodImporters": [],
+        "testImporters": [],
+    }
+
+
+def astcheck_pkg(func_count=2, max_cognitive=5, total_cognitive=7, max_cyclomatic=4, total_cyclomatic=8, max_entry_call_depth=3):
+    return {
+        "production_files": 1,
+        "test_files": 1,
+        "production_lines": 20,
+        "test_lines": 5,
+        "func_count": func_count,
+        "max_cyclomatic": max_cyclomatic,
+        "total_cyclomatic": total_cyclomatic,
+        "max_cognitive": max_cognitive,
+        "total_cognitive": total_cognitive,
+        "max_entry_call_depth": max_entry_call_depth,
+        "max_params": 3,
+        "func_param_count": 0,
+        "func_field_count": 0,
+        "closure_count": 0,
+        "pass_through_count": 0,
+        "single_use_struct_count": 0,
+    }
+
+
+def repo_fn(key, package, cyclomatic=2, cognitive=1, max_depth=1, body_lines=5, callees=0, call_depth=1):
+    return {
+        "key": key,
+        "package": package,
+        "file": "x.go",
+        "line": 1,
+        "cyclomatic": cyclomatic,
+        "cognitive": cognitive,
+        "maxDepth": max_depth,
+        "bodyLines": body_lines,
+        "callees": callees,
+        "callDepth": call_depth,
+    }
+
+
 class CoverageTests(unittest.TestCase):
     def test_coverage_loss_limit_boundary(self):
         self.assertTrue(rfs.coverage_passes(75.3, 77.3))
@@ -124,6 +175,109 @@ class CompositeTests(unittest.TestCase):
             rfs.compute_composite({"total": 9}, True, 300.0, 1800),
             rfs.compute_composite({"total": 9}, True, 1500.0, 1800),
         )
+
+
+class MetricSnapshotTests(unittest.TestCase):
+    def test_build_snapshot_preserves_maxima_and_functions(self):
+        snapshot = rfs.build_repo_metric_snapshot(
+            [{"dir": "internal/types", "prodCodeLOC": 100, "testCodeLOC": 20, "prodFuncs": 2, "testFuncs": 1,
+              "cognitiveTotal": 30, "cognitiveMax": 16, "cyclomaticTotal": 25, "cyclomaticMax": 11}],
+            [repo_fn("internal/types.Foo", "internal/types", cyclomatic=11, cognitive=16)],
+        )
+        self.assertEqual(snapshot["packages"]["internal/types"]["cognitiveMax"], 16)
+        self.assertEqual(snapshot["totals"]["cognitiveMax"], 16)
+        self.assertEqual(snapshot["functions"]["internal/types.Foo"]["cognitive"], 16)
+
+    def test_metric_deltas_include_maxima_and_test_metrics(self):
+        before = {"packages": {"internal/types": full_pkg(100, 30, 25, 2, cog_max=16, cyc_max=11, test_loc=20, test_funcs=1)}}
+        after = {"packages": {"internal/types": full_pkg(90, 28, 24, 2, cog_max=15, cyc_max=10, test_loc=30, test_funcs=3)}}
+        delta = rfs.metric_deltas(before, after, ["internal/types"])["internal/types"]
+        self.assertEqual(delta["prodCodeLOC"], -10)
+        self.assertEqual(delta["cognitiveMax"], -1)
+        self.assertEqual(delta["cyclomaticMax"], -1)
+        self.assertEqual(delta["testCodeLOC"], 10)
+        self.assertEqual(delta["testFuncs"], 2)
+
+    def test_function_metric_diff_detects_add_remove_change_and_hotspots(self):
+        before = {"functions": {
+            "internal/types.Keep": repo_fn("internal/types.Keep", "internal/types", cognitive=16),
+            "internal/types.Remove": repo_fn("internal/types.Remove", "internal/types"),
+            "internal/types.Change": repo_fn("internal/types.Change", "internal/types", cognitive=1),
+        }}
+        after = {"functions": {
+            "internal/types.Keep": repo_fn("internal/types.Keep", "internal/types", cognitive=16),
+            "internal/types.Add": repo_fn("internal/types.Add", "internal/types"),
+            "internal/types.Change": repo_fn("internal/types.Change", "internal/types", cognitive=4),
+        }}
+        diff = rfs.function_metric_diff(before, after, ["internal/types"])["internal/types"]
+        self.assertEqual(diff["added_count"], 1)
+        self.assertEqual(diff["removed_count"], 1)
+        self.assertEqual(diff["changed_count"], 1)
+        self.assertEqual(diff["changed"][0]["deltas"], {"cognitive": 3})
+        self.assertEqual(diff["hotspot_before"], 1)
+        self.assertEqual(diff["hotspot_after"], 1)
+
+
+class AstcheckDeltaTests(unittest.TestCase):
+    def test_astcheck_delta_reports_package_and_root_changes(self):
+        before = {
+            "available": True,
+            "packages": {"internal/matcher/compare": astcheck_pkg(max_cognitive=24, total_cognitive=160)},
+            "roots": {"internal/matcher/compare": [{"root": "MatchesGroup", "max_entry_call_depth": 5}]},
+        }
+        after = {
+            "available": True,
+            "packages": {"internal/matcher/compare": astcheck_pkg(max_cognitive=22, total_cognitive=158)},
+            "roots": {"internal/matcher/compare": [{"root": "MatchesGroup", "max_entry_call_depth": 3}]},
+        }
+        delta = rfs.astcheck_delta(before, after, ["internal/matcher/compare"])["internal/matcher/compare"]
+        self.assertEqual(delta["max_cognitive"], -2)
+        self.assertEqual(delta["total_cognitive"], -2)
+        self.assertEqual(delta["roots"][0]["max_entry_call_depth_delta"], -2)
+
+    def test_normalize_astcheck_package_keeps_hygiene_fields(self):
+        normalized = rfs.normalize_astcheck_package({
+            "production_lines": 20,
+            "max_cognitive": 27,
+            "single_use_struct_count": 1,
+            "functions": [{"file": "album.go", "name": "MatchesGroup", "line": 15, "lines": 16, "cyclomatic": 6, "cognitive": 5}],
+        }, "internal/matcher/compare")
+        self.assertEqual(normalized["package"], "internal/matcher/compare")
+        self.assertEqual(normalized["max_cognitive"], 27)
+        self.assertEqual(normalized["single_use_struct_count"], 1)
+        self.assertEqual(normalized["functions"][0]["name"], "MatchesGroup")
+
+
+class AcceptanceTests(unittest.TestCase):
+    def test_normalize_judge_output_requires_all_acceptance_criteria(self):
+        judge = rfs.normalize_judge_output({
+            "behavioral_fidelity": 2,
+            "boundary_ownership": 1,
+            "abstraction_restraint": 2,
+            "api_ergonomics": 2,
+            "test_quality": 1,
+            "minimalism_hygiene": 2,
+            "acceptance": {
+                "facet_codec_single_owner": True,
+                "comparer_duplication_removed": False,
+                "additional_weakness_named": True,
+                "tests_verify_contract": True,
+            },
+        }, "types-matcher-simplification")
+        self.assertEqual(judge["total"], 10)
+        self.assertFalse(judge["acceptance_pass"])
+
+    def test_acceptance_missing_criteria_fail(self):
+        self.assertFalse(rfs.acceptance_pass({"acceptance": {"facet_codec_single_owner": True}}, "types-matcher-simplification"))
+
+    def test_judge_prompt_includes_metric_report_and_acceptance(self):
+        prompt = rfs.judge_prompt(
+            "types-matcher-simplification", "spec", {"complete": True},
+            {"repo_metrics_delta": {}}, "stat", "diff", "commits",
+        )
+        self.assertIn("## Metric Report", prompt)
+        self.assertIn("comparer_duplication_removed", prompt)
+        self.assertIn('"acceptance"', prompt)
 
 
 if __name__ == "__main__":
