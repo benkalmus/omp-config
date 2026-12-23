@@ -1,0 +1,338 @@
+diff --git a/internal/matcher/compare/admission_test.go b/internal/matcher/compare/admission_test.go
+index 77b8d8d3..569cb72b 100644
+--- a/internal/matcher/compare/admission_test.go
++++ b/internal/matcher/compare/admission_test.go
+@@ -46,10 +46,7 @@ func TestMatches(t *testing.T) {
+ 			t.Parallel()
+ 
+ 			// Action
+-			got := tc.a.ArtistKey != "" && tc.a.TitleKey != "" &&
+-				(Identical(tc.a, tc.b) ||
+-					(types.RecordingFacetKey(tc.a) == types.RecordingFacetKey(tc.b) &&
+-						CompareRecording(tc.a, tc.b, AdmissionWeights).Balanced >= tc.floor))
++			got := Admitted(tc.a, tc.b, tc.floor)
+ 
+ 			// Assert
+ 			assert.Equal(t, tc.want, got)
+diff --git a/internal/matcher/compare/compare.go b/internal/matcher/compare/compare.go
+index 3d460a34..3ab2255c 100644
+--- a/internal/matcher/compare/compare.go
++++ b/internal/matcher/compare/compare.go
+@@ -24,9 +24,6 @@ const (
+ // is the only tuning control; ranking weights never decide admission.
+ var AdmissionWeights = config.MatchWeights{Artist: 1, Title: 1}
+ 
+-// SongWeights compares artist and title only; variant stays for catalog identity.
+-var SongWeights = config.MatchWeights{Artist: 1, Title: 1}
+-
+ // CompareRecording returns one score for the recording identity fields: title,
+ // artist key, and variant. Album, duration, home, and source are ranker fields.
+ func CompareRecording(a, b types.Recording, w config.MatchWeights) types.Score {
+@@ -130,9 +127,6 @@ func variantKey(facets []types.Facet) string {
+ // keySimilarity returns Jaro-Winkler over two identity keys.
+ func keySimilarity(a, b string) (float64, bool) {
+ 	if a == "" || b == "" {
+-		if a == "" && b == "" {
+-			return 0, false
+-		}
+ 		return 0, false
+ 	}
+ 	if a == b {
+diff --git a/internal/store/entity_read.go b/internal/store/entity_read.go
+index 9ce7012a..1ea58692 100644
+--- a/internal/store/entity_read.go
++++ b/internal/store/entity_read.go
+@@ -95,7 +95,7 @@ func scanRecording(row rowScanner) (types.Recording, *types.Work, error) {
+ 	if err != nil {
+ 		return types.Recording{}, nil, err
+ 	}
+-	r.Facets = decodeFacets(facetsRaw)
++	r.Facets = types.UnmarshalFacets(facetsRaw)
+ 	r.Genres = decodeList(genresRaw)
+ 	r.Tags = decodeList(tagsRaw)
+ 	r.Refs = decodeRefList(recRefs, types.RefRecording)
+@@ -150,7 +150,7 @@ func scanRecordingIdentity(row rowScanner) (types.Recording, error) {
+ 	if err != nil {
+ 		return types.Recording{}, err
+ 	}
+-	r.Facets = decodeFacets(facetsRaw)
++	r.Facets = types.UnmarshalFacets(facetsRaw)
+ 	return r, nil
+ }
+ 
+@@ -164,7 +164,7 @@ func scanGroup(row rowScanner, prefix ...any) (types.ReleaseGroup, error) {
+ 	if err != nil {
+ 		return types.ReleaseGroup{}, err
+ 	}
+-	g.Facets = decodeFacets(facetsRaw)
++	g.Facets = types.UnmarshalFacets(facetsRaw)
+ 	g.Genres = decodeList(genresRaw)
+ 	g.Tags = decodeList(tagsRaw)
+ 	g.Refs = decodeRefList(groupRefs, types.RefReleaseGroup)
+diff --git a/internal/store/entity_write.go b/internal/store/entity_write.go
+index 8e1e2514..6cd526b5 100644
+--- a/internal/store/entity_write.go
++++ b/internal/store/entity_write.go
+@@ -76,7 +76,7 @@ func (s *SQLiteStore) upsertRecording(ctx context.Context, tx *sql.Tx, r types.R
+ 		sql.Named("title_key", stored.TitleKey),
+ 		sql.Named("facet_key", types.FacetSetKey(facets)),
+ 		sql.Named("title", fillScalar(stored.Title, r.Title, overwrite)),
+-		sql.Named("facets", encodeFacets(facets)),
++		sql.Named("facets", types.MarshalFacets(facets)),
+ 		sql.Named("duration_ms", fillScalar(stored.DurationMs, r.DurationMs, overwrite)),
+ 		sql.Named("genres", encodeList(fillList(stored.Genres, r.Genres, overwrite))),
+ 		sql.Named("tags", encodeList(fillList(stored.Tags, r.Tags, overwrite))),
+@@ -112,7 +112,7 @@ func (s *SQLiteStore) upsertReleaseGroup(ctx context.Context, tx *sql.Tx, g type
+ 		sql.Named("release_group_key", stored.ReleaseGroupKey),
+ 		sql.Named("owner_artist_id", nullableString(stored.OwnerArtistID)),
+ 		sql.Named("name", fillScalar(stored.Name, g.Name, overwrite)),
+-		sql.Named("facets", encodeFacets(fillFacetList(stored.Facets, g.Facets, overwrite))),
++		sql.Named("facets", types.MarshalFacets(fillFacetList(stored.Facets, g.Facets, overwrite))),
+ 		sql.Named("genres", encodeList(fillList(stored.Genres, g.Genres, overwrite))),
+ 		sql.Named("tags", encodeList(fillList(stored.Tags, g.Tags, overwrite))),
+ 		sql.Named("summary", fillScalar(stored.Summary, g.Summary, overwrite)),
+diff --git a/internal/store/facet_codecs.go b/internal/store/facet_codecs.go
+deleted file mode 100644
+index dbe94734..00000000
+--- a/internal/store/facet_codecs.go
++++ /dev/null
+@@ -1,21 +0,0 @@
+-package store
+-
+-import (
+-	"encoding/json"
+-
+-	"github.com/benkalmus/ondemand-plugin/internal/types"
+-)
+-
+-func encodeFacets(in []types.Facet) string {
+-	raw, _ := json.Marshal(types.NormalizeFacets(in))
+-	return string(raw)
+-}
+-
+-func decodeFacets(raw string) []types.Facet {
+-	if raw == "" {
+-		return nil
+-	}
+-	var out []types.Facet
+-	_ = json.Unmarshal([]byte(raw), &out)
+-	return types.NormalizeFacets(out)
+-}
+diff --git a/internal/store/save_track_test.go b/internal/store/save_track_test.go
+index 95741c8c..d35e1299 100644
+--- a/internal/store/save_track_test.go
++++ b/internal/store/save_track_test.go
+@@ -412,3 +412,26 @@ func TestSaveCarrierTrack_RejectsInvalid(t *testing.T) {
+ 	require.NoError(t, err)
+ 	assert.Equal(t, before, after, "file rejection rolls back metadata, relationships, and ownership")
+ }
++
++// TestSaveTrack_FacetRoundTrip pins facet persistence through the shared codec:
++// recording and group facets survive save and load unchanged.
++func TestSaveTrack_FacetRoundTrip(t *testing.T) {
++	// Setup
++	t.Parallel()
++	s := newInternalTestStore(t)
++	ctx := t.Context()
++	track := carrierTrack("/music/facets.flac", "facets-1")
++	track.Recording.Facets = types.RecordingFacetsFor(types.FacetPerformanceLive, []string{"Wembley"}, nil)
++	track.Groups[0].Group.Facets = types.GroupFacetsFor(types.FacetContainerAlbum, []string{"deluxe"})
++
++	// Action
++	recID, _, err := doSaveTrack(t, ctx, s, track, "alice")
++	require.NoError(t, err)
++	got, err := s.loadTrack(ctx, recID)
++	require.NoError(t, err)
++
++	// Assert
++	assert.Equal(t, types.NormalizeFacets(track.Recording.Facets), got.Recording.Facets, "recording facets round-trip through storage")
++	require.Len(t, got.Groups, 1)
++	assert.Equal(t, types.NormalizeFacets(track.Groups[0].Group.Facets), got.Groups[0].Group.Facets, "group facets round-trip through storage")
++}
+diff --git a/internal/types/entities.go b/internal/types/entities.go
+index ed67696c..d5ca6205 100644
+--- a/internal/types/entities.go
++++ b/internal/types/entities.go
+@@ -51,7 +51,7 @@ type Work struct {
+ type Recording struct {
+ 	ID    int64  `json:"id,omitempty"`
+ 	Title string `json:"title,omitempty"`
+-	// FIX: why is artistkey still here? there should be only one identity field
++	// ArtistKey is ranking text for the main artist's display name; identity is ArtistID.
+ 	ArtistKey  string   `json:"artist_key,omitempty"`
+ 	ArtistID   string   `json:"artist_id,omitempty"`
+ 	TitleKey   string   `json:"title_key,omitempty"`
+diff --git a/internal/types/facet_test.go b/internal/types/facet_test.go
+new file mode 100644
+index 00000000..73387046
+--- /dev/null
++++ b/internal/types/facet_test.go
+@@ -0,0 +1,61 @@
++package types_test
++
++import (
++	"testing"
++
++	"github.com/benkalmus/ondemand-plugin/internal/types"
++	"github.com/stretchr/testify/assert"
++)
++
++// TestFacetCodecRoundTrip pins the single facet codec: normalized facets survive
++// marshal and unmarshal unchanged, and re-encoding the decoded facets is stable.
++func TestFacetCodecRoundTrip(t *testing.T) {
++	t.Parallel()
++
++	// Setup
++	facets := types.RecordingFacetsFor(types.FacetPerformanceLive, []string{"Wembley"}, []string{"demo"})
++
++	// Action
++	raw := types.MarshalFacets(facets)
++	got := types.UnmarshalFacets(raw)
++
++	// Assert
++	assert.Equal(t, types.NormalizeFacets(facets), got, "normalized facets round-trip through the codec")
++	assert.Equal(t, raw, types.MarshalFacets(got), "re-encoding the decoded facets is stable")
++}
++
++// TestFacetCodecEmptyAndInvalid pins empty and invalid input handling: the codec
++// never panics and never returns a partial facet set.
++func TestFacetCodecEmptyAndInvalid(t *testing.T) {
++	t.Parallel()
++
++	// Define testcases
++	tests := []struct {
++		name string
++		raw  string
++	}{
++		{name: "empty-string", raw: ""},
++		{name: "null", raw: "null"},
++		{name: "invalid-json", raw: "not-json"},
++		{name: "empty-array", raw: "[]"},
++	}
++
++	// For each testcase
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++
++			// Action
++			got := types.UnmarshalFacets(tc.raw)
++
++			// Assert
++			assert.Nil(t, got)
++		})
++	}
++
++	// Action
++	got := types.UnmarshalFacets(types.MarshalFacets(nil))
++
++	// Assert
++	assert.Nil(t, got, "nil facets encode to null and decode back to nil")
++}
+diff --git a/internal/types/home.go b/internal/types/home.go
+index f2194858..ce59f24f 100644
+--- a/internal/types/home.go
++++ b/internal/types/home.go
+@@ -2,6 +2,7 @@ package types
+ 
+ import (
+ 	"slices"
++	"strings"
+ )
+ 
+ var sourcePrecedence = []string{
+@@ -38,24 +39,48 @@ func GroupCompatible(recording Recording, group ReleaseGroup) bool {
+ 
+ // HomeOutranks resolves distinct accepted group identities without consulting row IDs or opaque provider IDs. A compatible group leads; otherwise the compatibility tier decides.
+ func HomeOutranks(a, b ReleaseGroup, recording Recording) bool {
++	return homeCompare(a, b, recording) < 0
++}
++
++// homeCompare orders two groups for home-first sorting: negative when a leads. The sort calls it once per pair.
++func homeCompare(a, b ReleaseGroup, recording Recording) int {
+ 	if ca, cb := GroupCompatible(recording, a), GroupCompatible(recording, b); ca != cb {
+-		return ca
++		if ca {
++			return -1
++		}
++		return 1
+ 	}
+ 	if !IsAlbumOnlyRecording(recording) {
+ 		if ta, tb := GroupCompatibilityTier(recording, a), GroupCompatibilityTier(recording, b); ta != tb {
+-			return ta > tb
++			return higherFirst(ta, tb)
+ 		}
+ 	}
+ 	if ta, tb := homeTypeTier(GroupContainer(a)), homeTypeTier(GroupContainer(b)); ta != tb {
+-		return ta > tb
++		return higherFirst(ta, tb)
+ 	}
+ 	if ya, yb := homeYear(a.Year), homeYear(b.Year); ya != yb {
+-		return ya < yb
++		return lowerFirst(ya, yb)
+ 	}
+ 	if ra, rb := rankOf(a.Refs), rankOf(b.Refs); ra != rb {
+-		return ra < rb
++		return lowerFirst(ra, rb)
++	}
++	return homeIdentityCompare(a, b)
++}
++
++// higherFirst orders descending: the larger value leads.
++func higherFirst(a, b int) int {
++	if a > b {
++		return -1
+ 	}
+-	return homeIdentityLess(a, b)
++	return 1
++}
++
++// lowerFirst orders ascending: the smaller value leads.
++func lowerFirst(a, b int) int {
++	if a < b {
++		return -1
++	}
++	return 1
+ }
+ 
+ // SortGroupsHomeFirst stable-sorts appearances so Groups[0] is home. Call after mint, donation, reassignment, and store load; display reads Groups[0] without recomputing.
+@@ -65,29 +90,22 @@ func (t *Track) SortGroupsHomeFirst() {
+ 	}
+ 	rec := t.Recording
+ 	slices.SortStableFunc(t.Groups, func(a, b Appearance) int {
+-		// FIX: why the fuck would it need to call HomeOutranks twice?!
+-		if HomeOutranks(a.Group, b.Group, rec) {
+-			return -1
+-		}
+-		if HomeOutranks(b.Group, a.Group, rec) {
+-			return 1
+-		}
+-		return 0
++		return homeCompare(a.Group, b.Group, rec)
+ 	})
+ }
+ 
+-// homeIdentityLess orders by precedence order after canonical dedupe so equal sets compare equal regardless of input order.
+-func homeIdentityLess(a, b ReleaseGroup) bool {
+-	if a.OwnerArtistID != b.OwnerArtistID {
+-		return a.OwnerArtistID < b.OwnerArtistID
++// homeIdentityCompare orders by precedence order after canonical dedupe so equal sets compare equal regardless of input order.
++func homeIdentityCompare(a, b ReleaseGroup) int {
++	if c := strings.Compare(a.OwnerArtistID, b.OwnerArtistID); c != 0 {
++		return c
+ 	}
+-	if a.ReleaseGroupKey != b.ReleaseGroupKey {
+-		return a.ReleaseGroupKey < b.ReleaseGroupKey
++	if c := strings.Compare(a.ReleaseGroupKey, b.ReleaseGroupKey); c != 0 {
++		return c
+ 	}
+-	if ca, cb := GroupContainer(a), GroupContainer(b); ca != cb {
+-		return ca < cb
++	if c := strings.Compare(GroupContainer(a), GroupContainer(b)); c != 0 {
++		return c
+ 	}
+-	return slices.Compare(LabelsInOrder(GroupLabels(a)), LabelsInOrder(GroupLabels(b))) < 0
++	return slices.Compare(LabelsInOrder(GroupLabels(a)), LabelsInOrder(GroupLabels(b)))
+ }
+ 
+ func homeTypeTier(container string) int {

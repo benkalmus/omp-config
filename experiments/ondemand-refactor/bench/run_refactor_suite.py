@@ -336,18 +336,26 @@ def compute_composite(judge, complete, wall_s, max_time):
     return round(judge_pts + 20.0 + time_pts, 2)
 
 
+def judge_model_allowed(model):
+    return model.startswith("openrouter/deepseek/deepseek-v4.1-flash-1214")
+
+
 def invoke_judge(prompt, model, thinking, timeout=300):
+    if not judge_model_allowed(model):
+        return {"total": 0, "defect_flags": ["judge_model_not_allowed"], "summary": f"disallowed judge model: {model}"}
     with tempfile.TemporaryDirectory() as jdir:
         live = Path.home() / ".omp" / "agent"
         os.symlink(live / "agent.db", Path(jdir) / "agent.db")
         os.symlink(live / "models.yml", Path(jdir) / "models.yml")
         if (live / "models.db").exists():
             shutil.copy2(live / "models.db", Path(jdir) / "models.db")
+        prompt_path = Path(jdir) / "judge-prompt.md"
+        prompt_path.write_text(prompt)
         env = os.environ.copy()
         env["PI_CODING_AGENT_DIR"] = jdir
         cmd = [
             "omp", "-p", "--no-session", "--no-title", "--no-tools",
-            "--model", model, "--thinking", thinking, prompt,
+            "--model", model, "--thinking", thinking, f"@{prompt_path}",
         ]
         p = run_cmd(cmd, env=env, timeout=timeout)
         out = p.stdout.strip()
@@ -504,7 +512,7 @@ def evaluate_candidate(wt, repo, base_sha, task_id, base_metrics, base_coverage,
         remove_snapshot(repo, snap)
 
     diff_stat = git(wt, "diff", "--stat", f"{base_sha}..HEAD").stdout
-    diff_full = git(wt, "diff", f"{base_sha}..HEAD").stdout
+    diff_full = git(wt, "diff", f"{base_sha}..HEAD", "--", ".", ":(exclude)metrics/baseline.json").stdout
     if len(diff_full) > DIFF_LIMIT:
         diff_full = diff_full[:DIFF_LIMIT] + "\n... [truncated] ...\n"
     commits_out = git(wt, "log", "--format=%B", f"{base_sha}..HEAD").stdout
@@ -564,6 +572,7 @@ def run_single_task(candidate_key, candidate, workflow_dir, task_id, repo, base_
     res["candidate"] = candidate_key
     res["preset"] = wf["preset"]
     res["model"] = wf["model"]
+    (task_run_dir / "det-result.json").write_text(json.dumps(res, indent=2))
     if skip_judge:
         judge = {"total": 0, "defect_flags": ["judge_skipped"], "summary": "judge skipped"}
     elif not res["det"]["changed_files"]:
@@ -581,7 +590,10 @@ def run_single_task(candidate_key, candidate, workflow_dir, task_id, repo, base_
             )},
             res["det"]["metrics_delta"], res["diff_stat"], res["diff"], res["commit_messages"],
         )
-        judge = invoke_judge(prompt, judge_model, judge_thinking)
+        try:
+            judge = invoke_judge(prompt, judge_model, judge_thinking)
+        except Exception as exc:
+            judge = {"total": 0, "defect_flags": ["judge_exception"], "summary": str(exc)[:600]}
     res["judge"] = judge
     res["composite"] = compute_composite(judge, res["det"]["complete"], wall_s, max_time)
     (task_run_dir / "result.json").write_text(json.dumps(res, indent=2))
@@ -616,6 +628,8 @@ def main():
     for key in candidate_keys:
         if key not in LOCAL_CANDIDATES:
             ap.error(f"unknown local candidate {key}; choose from {', '.join(LOCAL_CANDIDATES)}")
+    if not args.skip_judge and not judge_model_allowed(args.judge_model):
+        ap.error("judge model must be openrouter/deepseek/deepseek-v4.1-flash-1214")
 
     results = []
     workers = max(1, args.max_workers)

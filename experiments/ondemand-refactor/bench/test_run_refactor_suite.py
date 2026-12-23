@@ -109,6 +109,13 @@ class TelemetryTests(unittest.TestCase):
             self.assertEqual(tel["models_used"], {"qwen4-35b-a3b-balanced": 2})
 
 
+class JudgeModelTests(unittest.TestCase):
+    def test_only_deepseek_v41_1214_is_allowed(self):
+        self.assertTrue(rfs.judge_model_allowed("openrouter/deepseek/deepseek-v4.1-flash-1214"))
+        self.assertFalse(rfs.judge_model_allowed("openrouter/deepseek/deepseek-v4.1-flash-1217"))
+        self.assertFalse(rfs.judge_model_allowed("github-copilot/claude-opus-5.5-1m"))
+
+
 class CompositeTests(unittest.TestCase):
     def test_incomplete_run_is_capped_below_complete_floor(self):
         self.assertLessEqual(rfs.compute_composite({"total": 12}, False, 10.0, 1800), 25.0)

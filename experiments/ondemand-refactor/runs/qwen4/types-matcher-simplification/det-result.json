@@ -1,0 +1,706 @@
+{
+  "task_id": "types-matcher-simplification",
+  "candidate": "qwen4",
+  "preset": "local-qwen4-strata",
+  "model": "llama-cpp/qwen4-35b-a3b-balanced",
+  "exit_code": 0,
+  "wall_s": 941.0,
+  "telemetry": {
+    "primary_turns": 57,
+    "total_tokens": 6242328,
+    "total_cost_usd": 0.0,
+    "models_used": {
+      "qwen4-35b-a3b-balanced": 57
+    },
+    "paid_usage": false
+  },
+  "det": {
+    "base_sha": "2ca5f56e9475c3f8401fe881638e1ea563969a87",
+    "head_sha": "91d7e7de4a0a60e066bf8d4008a3fc2666f4bebd",
+    "base_sha_verified": true,
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "internal/matcher/compare/admission_test.go",
+      "internal/matcher/compare/compare.go",
+      "internal/store/entity_read.go",
+      "internal/store/entity_write.go",
+      "internal/store/facet_codecs.go",
+      "internal/store/save_track_test.go",
+      "internal/types/entities.go",
+      "internal/types/facet_test.go",
+      "internal/types/home.go",
+      "metrics/baseline.json"
+    ],
+    "has_prod_change": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "lint_pass": true,
+    "test_pass": true,
+    "coverage_total": 70.1,
+    "base_coverage_total": 70.0,
+    "coverage_pass": true,
+    "metrics_check_pass": true,
+    "metrics_check_tail": "inueOnError\n  pipeline/stages.(importStage).IsAsync\n  pipeline/stages.(importStage).Name\n  pipeline/stages.(lyricsStage).ContinueOnError\n  pipeline/stages.(lyricsStage).IsAsync\n  pipeline/stages.(lyricsStage).Name\n  pipeline/stages.(metadataSearchStage).ContinueOnError\n  pipeline/stages.(metadataSearchStage).IsAsync\n  pipeline/stages.(metadataSearchStage).Name\n  pipeline/stages.(metadataSearchStage).writeRank\n  pipeline/stages.(replayGainStage).ContinueOnError\n  pipeline/stages.(replayGainStage).IsAsync\n  pipeline/stages.(replayGainStage).Name\n  pipeline/stages.(tagWriteStage).ContinueOnError\n  pipeline/stages.(tagWriteStage).IsAsync\n  pipeline/stages.(tagWriteStage).Name\n  pipeline/stages.(transcodeStage).ContinueOnError\n  pipeline/stages.(transcodeStage).IsAsync\n  pipeline/stages.(transcodeStage).Name\n  pipeline/stages.candidatesFromTracks\n  stall.seedMetadataHub\n  test/testutil.(MemSessionStore).ListSessionStates\n  test/testutil.(MemSessionStore).SaveSessionState\n  test/testutil.SeedDownloadHub\n  test/testutil.SeedGraphFromHub\n  test/testutil.SeedSession\n  test/testutil.SeedTrackHub\n  test/testutil.TestHub\nok: no baseline function grew and every new function is below the limits\n",
+    "metrics_baseline_changed": true,
+    "before_metrics": {
+      "packages": {
+        "cmd": {
+          "prodCodeLOC": 54,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 10,
+          "prodFuncs": 2
+        },
+        "download": {
+          "prodCodeLOC": 103,
+          "cognitiveTotal": 22,
+          "cyclomaticTotal": 26,
+          "prodFuncs": 14
+        },
+        "internal/app": {
+          "prodCodeLOC": 307,
+          "cognitiveTotal": 46,
+          "cyclomaticTotal": 60,
+          "prodFuncs": 26
+        },
+        "internal/artistregistry": {
+          "prodCodeLOC": 244,
+          "cognitiveTotal": 84,
+          "cyclomaticTotal": 66,
+          "prodFuncs": 15
+        },
+        "internal/audit": {
+          "prodCodeLOC": 243,
+          "cognitiveTotal": 37,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 13
+        },
+        "internal/config": {
+          "prodCodeLOC": 1184,
+          "cognitiveTotal": 187,
+          "cyclomaticTotal": 216,
+          "prodFuncs": 61
+        },
+        "internal/fetch": {
+          "prodCodeLOC": 308,
+          "cognitiveTotal": 87,
+          "cyclomaticTotal": 79,
+          "prodFuncs": 24
+        },
+        "internal/healthchecker": {
+          "prodCodeLOC": 76,
+          "cognitiveTotal": 9,
+          "cyclomaticTotal": 13,
+          "prodFuncs": 7
+        },
+        "internal/httpstack": {
+          "prodCodeLOC": 129,
+          "cognitiveTotal": 11,
+          "cyclomaticTotal": 21,
+          "prodFuncs": 10
+        },
+        "internal/identity": {
+          "prodCodeLOC": 448,
+          "cognitiveTotal": 164,
+          "cyclomaticTotal": 144,
+          "prodFuncs": 31
+        },
+        "internal/intercept": {
+          "prodCodeLOC": 1576,
+          "cognitiveTotal": 447,
+          "cyclomaticTotal": 432,
+          "prodFuncs": 126
+        },
+        "internal/intercept/navidromeapi": {
+          "prodCodeLOC": 908,
+          "cognitiveTotal": 206,
+          "cyclomaticTotal": 181,
+          "prodFuncs": 44
+        },
+        "internal/intercept/router": {
+          "prodCodeLOC": 13,
+          "cognitiveTotal": 1,
+          "cyclomaticTotal": 2,
+          "prodFuncs": 1
+        },
+        "internal/intercept/stream": {
+          "prodCodeLOC": 513,
+          "cognitiveTotal": 117,
+          "cyclomaticTotal": 103,
+          "prodFuncs": 22
+        },
+        "internal/intercept/subsonicapi": {
+          "prodCodeLOC": 1403,
+          "cognitiveTotal": 296,
+          "cyclomaticTotal": 305,
+          "prodFuncs": 94
+        },
+        "internal/interfaces": {
+          "prodCodeLOC": 155,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "internal/matcher/compare": {
+          "prodCodeLOC": 591,
+          "cognitiveTotal": 201,
+          "cyclomaticTotal": 172,
+          "prodFuncs": 35
+        },
+        "internal/matcher/file": {
+          "prodCodeLOC": 179,
+          "cognitiveTotal": 52,
+          "cyclomaticTotal": 46,
+          "prodFuncs": 14
+        },
+        "internal/matcher/rank": {
+          "prodCodeLOC": 261,
+          "cognitiveTotal": 62,
+          "cyclomaticTotal": 58,
+          "prodFuncs": 17
+        },
+        "internal/metacache": {
+          "prodCodeLOC": 200,
+          "cognitiveTotal": 36,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 15
+        },
+        "internal/naming": {
+          "prodCodeLOC": 1664,
+          "cognitiveTotal": 556,
+          "cyclomaticTotal": 458,
+          "prodFuncs": 103
+        },
+        "internal/requestid": {
+          "prodCodeLOC": 20,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 3,
+          "prodFuncs": 3
+        },
+        "internal/scan": {
+          "prodCodeLOC": 196,
+          "cognitiveTotal": 52,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 12
+        },
+        "internal/schema": {
+          "prodCodeLOC": 44,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "internal/server": {
+          "prodCodeLOC": 429,
+          "cognitiveTotal": 55,
+          "cyclomaticTotal": 70,
+          "prodFuncs": 29
+        },
+        "internal/session/graph": {
+          "prodCodeLOC": 445,
+          "cognitiveTotal": 95,
+          "cyclomaticTotal": 98,
+          "prodFuncs": 32
+        },
+        "internal/sessiongraph": {
+          "prodCodeLOC": 554,
+          "cognitiveTotal": 159,
+          "cyclomaticTotal": 144,
+          "prodFuncs": 39
+        },
+        "internal/sessionid": {
+          "prodCodeLOC": 28,
+          "cognitiveTotal": 2,
+          "cyclomaticTotal": 4,
+          "prodFuncs": 2
+        },
+        "internal/store": {
+          "prodCodeLOC": 2172,
+          "cognitiveTotal": 499,
+          "cyclomaticTotal": 508,
+          "prodFuncs": 146
+        },
+        "internal/subsonic": {
+          "prodCodeLOC": 252,
+          "cognitiveTotal": 56,
+          "cyclomaticTotal": 56,
+          "prodFuncs": 16
+        },
+        "internal/types": {
+          "prodCodeLOC": 1816,
+          "cognitiveTotal": 383,
+          "cyclomaticTotal": 387,
+          "prodFuncs": 128
+        },
+        "internal/utils": {
+          "prodCodeLOC": 203,
+          "cognitiveTotal": 53,
+          "cyclomaticTotal": 55,
+          "prodFuncs": 18
+        },
+        "pipeline": {
+          "prodCodeLOC": 790,
+          "cognitiveTotal": 147,
+          "cyclomaticTotal": 167,
+          "prodFuncs": 64
+        },
+        "pipeline/stages": {
+          "prodCodeLOC": 5122,
+          "cognitiveTotal": 1531,
+          "cyclomaticTotal": 1373,
+          "prodFuncs": 324
+        },
+        "sources": {
+          "prodCodeLOC": 140,
+          "cognitiveTotal": 27,
+          "cyclomaticTotal": 28,
+          "prodFuncs": 15
+        },
+        "sources/downloader": {
+          "prodCodeLOC": 39,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 7,
+          "prodFuncs": 2
+        },
+        "sources/downloader/slskd": {
+          "prodCodeLOC": 797,
+          "cognitiveTotal": 166,
+          "cyclomaticTotal": 153,
+          "prodFuncs": 44
+        },
+        "sources/downloader/youtubedl": {
+          "prodCodeLOC": 944,
+          "cognitiveTotal": 234,
+          "cyclomaticTotal": 213,
+          "prodFuncs": 59
+        },
+        "sources/metadata": {
+          "prodCodeLOC": 248,
+          "cognitiveTotal": 89,
+          "cyclomaticTotal": 72,
+          "prodFuncs": 16
+        },
+        "sources/metadata/coverart": {
+          "prodCodeLOC": 60,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 14,
+          "prodFuncs": 6
+        },
+        "sources/metadata/genius": {
+          "prodCodeLOC": 187,
+          "cognitiveTotal": 39,
+          "cyclomaticTotal": 39,
+          "prodFuncs": 9
+        },
+        "sources/metadata/lastfm": {
+          "prodCodeLOC": 1410,
+          "cognitiveTotal": 347,
+          "cyclomaticTotal": 340,
+          "prodFuncs": 95
+        },
+        "sources/metadata/lrclib": {
+          "prodCodeLOC": 128,
+          "cognitiveTotal": 19,
+          "cyclomaticTotal": 22,
+          "prodFuncs": 6
+        },
+        "sources/metadata/musicbrainz": {
+          "prodCodeLOC": 1058,
+          "cognitiveTotal": 285,
+          "cyclomaticTotal": 257,
+          "prodFuncs": 64
+        },
+        "stall": {
+          "prodCodeLOC": 410,
+          "cognitiveTotal": 88,
+          "cyclomaticTotal": 74,
+          "prodFuncs": 16
+        },
+        "test": {
+          "prodCodeLOC": 0,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "test/live": {
+          "prodCodeLOC": 151,
+          "cognitiveTotal": 21,
+          "cyclomaticTotal": 25,
+          "prodFuncs": 12
+        },
+        "test/testutil": {
+          "prodCodeLOC": 1764,
+          "cognitiveTotal": 281,
+          "cyclomaticTotal": 381,
+          "prodFuncs": 167
+        },
+        "test/testutil/intercepttest": {
+          "prodCodeLOC": 263,
+          "cognitiveTotal": 20,
+          "cyclomaticTotal": 37,
+          "prodFuncs": 22
+        },
+        "test/testutil/testharness": {
+          "prodCodeLOC": 169,
+          "cognitiveTotal": 17,
+          "cyclomaticTotal": 19,
+          "prodFuncs": 6
+        }
+      },
+      "totals": {
+        "prodCodeLOC": 30398,
+        "cognitiveTotal": 7310,
+        "cyclomaticTotal": 7064,
+        "prodFuncs": 2026
+      }
+    },
+    "after_metrics": {
+      "packages": {
+        "cmd": {
+          "prodCodeLOC": 54,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 10,
+          "prodFuncs": 2
+        },
+        "download": {
+          "prodCodeLOC": 103,
+          "cognitiveTotal": 22,
+          "cyclomaticTotal": 26,
+          "prodFuncs": 14
+        },
+        "internal/app": {
+          "prodCodeLOC": 307,
+          "cognitiveTotal": 46,
+          "cyclomaticTotal": 60,
+          "prodFuncs": 26
+        },
+        "internal/artistregistry": {
+          "prodCodeLOC": 244,
+          "cognitiveTotal": 84,
+          "cyclomaticTotal": 66,
+          "prodFuncs": 15
+        },
+        "internal/audit": {
+          "prodCodeLOC": 243,
+          "cognitiveTotal": 37,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 13
+        },
+        "internal/config": {
+          "prodCodeLOC": 1184,
+          "cognitiveTotal": 187,
+          "cyclomaticTotal": 216,
+          "prodFuncs": 61
+        },
+        "internal/fetch": {
+          "prodCodeLOC": 308,
+          "cognitiveTotal": 87,
+          "cyclomaticTotal": 79,
+          "prodFuncs": 24
+        },
+        "internal/healthchecker": {
+          "prodCodeLOC": 76,
+          "cognitiveTotal": 9,
+          "cyclomaticTotal": 13,
+          "prodFuncs": 7
+        },
+        "internal/httpstack": {
+          "prodCodeLOC": 129,
+          "cognitiveTotal": 11,
+          "cyclomaticTotal": 21,
+          "prodFuncs": 10
+        },
+        "internal/identity": {
+          "prodCodeLOC": 448,
+          "cognitiveTotal": 164,
+          "cyclomaticTotal": 144,
+          "prodFuncs": 31
+        },
+        "internal/intercept": {
+          "prodCodeLOC": 1576,
+          "cognitiveTotal": 447,
+          "cyclomaticTotal": 432,
+          "prodFuncs": 126
+        },
+        "internal/intercept/navidromeapi": {
+          "prodCodeLOC": 908,
+          "cognitiveTotal": 206,
+          "cyclomaticTotal": 181,
+          "prodFuncs": 44
+        },
+        "internal/intercept/router": {
+          "prodCodeLOC": 13,
+          "cognitiveTotal": 1,
+          "cyclomaticTotal": 2,
+          "prodFuncs": 1
+        },
+        "internal/intercept/stream": {
+          "prodCodeLOC": 513,
+          "cognitiveTotal": 117,
+          "cyclomaticTotal": 103,
+          "prodFuncs": 22
+        },
+        "internal/intercept/subsonicapi": {
+          "prodCodeLOC": 1403,
+          "cognitiveTotal": 296,
+          "cyclomaticTotal": 305,
+          "prodFuncs": 94
+        },
+        "internal/interfaces": {
+          "prodCodeLOC": 155,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "internal/matcher/compare": {
+          "prodCodeLOC": 587,
+          "cognitiveTotal": 196,
+          "cyclomaticTotal": 170,
+          "prodFuncs": 35
+        },
+        "internal/matcher/file": {
+          "prodCodeLOC": 179,
+          "cognitiveTotal": 52,
+          "cyclomaticTotal": 46,
+          "prodFuncs": 14
+        },
+        "internal/matcher/rank": {
+          "prodCodeLOC": 261,
+          "cognitiveTotal": 62,
+          "cyclomaticTotal": 58,
+          "prodFuncs": 17
+        },
+        "internal/metacache": {
+          "prodCodeLOC": 200,
+          "cognitiveTotal": 36,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 15
+        },
+        "internal/naming": {
+          "prodCodeLOC": 1664,
+          "cognitiveTotal": 556,
+          "cyclomaticTotal": 458,
+          "prodFuncs": 103
+        },
+        "internal/requestid": {
+          "prodCodeLOC": 20,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 3,
+          "prodFuncs": 3
+        },
+        "internal/scan": {
+          "prodCodeLOC": 196,
+          "cognitiveTotal": 52,
+          "cyclomaticTotal": 42,
+          "prodFuncs": 12
+        },
+        "internal/schema": {
+          "prodCodeLOC": 44,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "internal/server": {
+          "prodCodeLOC": 429,
+          "cognitiveTotal": 55,
+          "cyclomaticTotal": 70,
+          "prodFuncs": 29
+        },
+        "internal/session/graph": {
+          "prodCodeLOC": 445,
+          "cognitiveTotal": 95,
+          "cyclomaticTotal": 98,
+          "prodFuncs": 32
+        },
+        "internal/sessiongraph": {
+          "prodCodeLOC": 554,
+          "cognitiveTotal": 159,
+          "cyclomaticTotal": 144,
+          "prodFuncs": 39
+        },
+        "internal/sessionid": {
+          "prodCodeLOC": 28,
+          "cognitiveTotal": 2,
+          "cyclomaticTotal": 4,
+          "prodFuncs": 2
+        },
+        "internal/store": {
+          "prodCodeLOC": 2155,
+          "cognitiveTotal": 498,
+          "cyclomaticTotal": 505,
+          "prodFuncs": 144
+        },
+        "internal/subsonic": {
+          "prodCodeLOC": 252,
+          "cognitiveTotal": 56,
+          "cyclomaticTotal": 56,
+          "prodFuncs": 16
+        },
+        "internal/types": {
+          "prodCodeLOC": 1829,
+          "cognitiveTotal": 385,
+          "cyclomaticTotal": 391,
+          "prodFuncs": 131
+        },
+        "internal/utils": {
+          "prodCodeLOC": 203,
+          "cognitiveTotal": 53,
+          "cyclomaticTotal": 55,
+          "prodFuncs": 18
+        },
+        "pipeline": {
+          "prodCodeLOC": 790,
+          "cognitiveTotal": 147,
+          "cyclomaticTotal": 167,
+          "prodFuncs": 64
+        },
+        "pipeline/stages": {
+          "prodCodeLOC": 5122,
+          "cognitiveTotal": 1531,
+          "cyclomaticTotal": 1373,
+          "prodFuncs": 324
+        },
+        "sources": {
+          "prodCodeLOC": 140,
+          "cognitiveTotal": 27,
+          "cyclomaticTotal": 28,
+          "prodFuncs": 15
+        },
+        "sources/downloader": {
+          "prodCodeLOC": 39,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 7,
+          "prodFuncs": 2
+        },
+        "sources/downloader/slskd": {
+          "prodCodeLOC": 797,
+          "cognitiveTotal": 166,
+          "cyclomaticTotal": 153,
+          "prodFuncs": 44
+        },
+        "sources/downloader/youtubedl": {
+          "prodCodeLOC": 944,
+          "cognitiveTotal": 234,
+          "cyclomaticTotal": 213,
+          "prodFuncs": 59
+        },
+        "sources/metadata": {
+          "prodCodeLOC": 248,
+          "cognitiveTotal": 89,
+          "cyclomaticTotal": 72,
+          "prodFuncs": 16
+        },
+        "sources/metadata/coverart": {
+          "prodCodeLOC": 60,
+          "cognitiveTotal": 8,
+          "cyclomaticTotal": 14,
+          "prodFuncs": 6
+        },
+        "sources/metadata/genius": {
+          "prodCodeLOC": 187,
+          "cognitiveTotal": 39,
+          "cyclomaticTotal": 39,
+          "prodFuncs": 9
+        },
+        "sources/metadata/lastfm": {
+          "prodCodeLOC": 1410,
+          "cognitiveTotal": 347,
+          "cyclomaticTotal": 340,
+          "prodFuncs": 95
+        },
+        "sources/metadata/lrclib": {
+          "prodCodeLOC": 128,
+          "cognitiveTotal": 19,
+          "cyclomaticTotal": 22,
+          "prodFuncs": 6
+        },
+        "sources/metadata/musicbrainz": {
+          "prodCodeLOC": 1058,
+          "cognitiveTotal": 285,
+          "cyclomaticTotal": 257,
+          "prodFuncs": 64
+        },
+        "stall": {
+          "prodCodeLOC": 410,
+          "cognitiveTotal": 88,
+          "cyclomaticTotal": 74,
+          "prodFuncs": 16
+        },
+        "test": {
+          "prodCodeLOC": 0,
+          "cognitiveTotal": 0,
+          "cyclomaticTotal": 0,
+          "prodFuncs": 0
+        },
+        "test/live": {
+          "prodCodeLOC": 151,
+          "cognitiveTotal": 21,
+          "cyclomaticTotal": 25,
+          "prodFuncs": 12
+        },
+        "test/testutil": {
+          "prodCodeLOC": 1764,
+          "cognitiveTotal": 281,
+          "cyclomaticTotal": 381,
+          "prodFuncs": 167
+        },
+        "test/testutil/intercepttest": {
+          "prodCodeLOC": 263,
+          "cognitiveTotal": 20,
+          "cyclomaticTotal": 37,
+          "prodFuncs": 22
+        },
+        "test/testutil/testharness": {
+          "prodCodeLOC": 169,
+          "cognitiveTotal": 17,
+          "cyclomaticTotal": 19,
+          "prodFuncs": 6
+        }
+      },
+      "totals": {
+        "prodCodeLOC": 30390,
+        "cognitiveTotal": 7306,
+        "cyclomaticTotal": 7063,
+        "prodFuncs": 2027
+      }
+    },
+    "metrics_delta": {
+      "internal/types": {
+        "prodCodeLOC": 13,
+        "cognitiveTotal": 2,
+        "cyclomaticTotal": 4,
+        "prodFuncs": 3
+      },
+      "internal/matcher/compare": {
+        "prodCodeLOC": -4,
+        "cognitiveTotal": -5,
+        "cyclomaticTotal": -2,
+        "prodFuncs": 0
+      },
+      "internal/store": {
+        "prodCodeLOC": -17,
+        "cognitiveTotal": -1,
+        "cyclomaticTotal": -3,
+        "prodFuncs": -2
+      }
+    },
+    "simplification_pass": false,
+    "model_allowlist_pass": true,
+    "within_time_budget": true,
+    "gate_checks": {
+      "base_sha_verified": true,
+      "clean_tree": true,
+      "has_prod_change": true,
+      "build_pass": true,
+      "vet_pass": true,
+      "lint_pass": true,
+      "test_pass": true,
+      "coverage_pass": true,
+      "metrics_check_pass": true,
+      "simplification_pass": false,
+      "model_allowlist_pass": true,
+      "within_time_budget": true
+    },
+    "complete": false,
+    "gate_reason": "simplification_pass"
+  }
+}
