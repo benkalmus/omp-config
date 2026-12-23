@@ -95,14 +95,15 @@ type structDecl struct {
 }
 
 type packageData struct {
-	funcs           []*funcInfo
-	structs         []structDecl
-	methodReceivers map[string]int
-	paramTypeRefs   map[string]int
-	resultTypeRefs  map[string]int
-	bodyTypeUsers   map[string]int
-	varTypeRefs     map[string]int
-	fieldTypeRefs   map[string]int
+	funcs               []*funcInfo
+	structs             []structDecl
+	methodReceivers     map[string]int
+	paramTypeRefs       map[string]int
+	resultTypeRefs      map[string]int
+	bodyTypeUsers       map[string]int
+	varTypeRefs         map[string]int
+	fieldTypeRefs       map[string]int
+	directParamTypeRefs map[string]int
 }
 
 type packageIndex struct {
@@ -247,15 +248,24 @@ func filterSubtestsByFile(subs []SpacedSubtest, filter string) []SpacedSubtest {
 }
 
 func filterSingleUseStructsByFile(items []SingleUseStruct, filter string) []SingleUseStruct {
-	if filter == "" {
-		return items
-	}
-	out := make([]SingleUseStruct, 0, len(items))
-	for _, item := range items {
-		if matchesFileFilter(item.File, filter) {
-			out = append(out, item)
+	out := items
+	if filter != "" {
+		out = make([]SingleUseStruct, 0, len(items))
+		for _, item := range items {
+			if matchesFileFilter(item.File, filter) {
+				out = append(out, item)
+			}
 		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].File != out[j].File {
+			return out[i].File < out[j].File
+		}
+		if out[i].Line != out[j].Line {
+			return out[i].Line < out[j].Line
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out
 }
 
@@ -315,12 +325,13 @@ func (st *walkState) parseGoFile(path string) error {
 	pkg := st.packages[pkgDir]
 	if pkg == nil {
 		pkg = &packageData{
-			methodReceivers: make(map[string]int),
-			paramTypeRefs:   make(map[string]int),
-			resultTypeRefs:  make(map[string]int),
-			bodyTypeUsers:   make(map[string]int),
-			varTypeRefs:     make(map[string]int),
-			fieldTypeRefs:   make(map[string]int),
+			methodReceivers:     make(map[string]int),
+			paramTypeRefs:       make(map[string]int),
+			resultTypeRefs:      make(map[string]int),
+			bodyTypeUsers:       make(map[string]int),
+			varTypeRefs:         make(map[string]int),
+			fieldTypeRefs:       make(map[string]int),
+			directParamTypeRefs: make(map[string]int),
 		}
 		st.packages[pkgDir] = pkg
 	}
@@ -330,6 +341,7 @@ func (st *walkState) parseGoFile(path string) error {
 
 func (st *walkState) inspectDecls(pkg *packageData, rel string, file *ast.File) {
 	imports := importAliases(file)
+	contextAliases := contextImportAliases(file)
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.GenDecl:
@@ -337,7 +349,7 @@ func (st *walkState) inspectDecls(pkg *packageData, rel string, file *ast.File) 
 			recordStructDecls(st.fset, rel, d, pkg)
 			recordValueDeclTypeRefs(d, pkg)
 		case *ast.FuncDecl:
-			pkg.funcs = append(pkg.funcs, inspectFuncDecl(st.fset, rel, d, imports))
+			pkg.funcs = append(pkg.funcs, inspectFuncDecl(st.fset, rel, d, imports, contextAliases))
 			recordFuncTypeUsage(d, pkg)
 		}
 	}
@@ -549,7 +561,7 @@ func countStructFuncFields(fields []*ast.Field) int {
 	return count
 }
 
-func inspectFuncDecl(fset *token.FileSet, rel string, fd *ast.FuncDecl, imports map[string]bool) *funcInfo {
+func inspectFuncDecl(fset *token.FileSet, rel string, fd *ast.FuncDecl, imports map[string]bool, contextAliases map[string]bool) *funcInfo {
 	start := fset.Position(fd.Pos()).Line
 	end := fset.Position(fd.End()).Line
 	m := FuncMetric{
@@ -558,7 +570,7 @@ func inspectFuncDecl(fset *token.FileSet, rel string, fd *ast.FuncDecl, imports 
 		Line:       start,
 		Lines:      end - start + 1,
 		Cyclomatic: 1,
-		ParamCount: countNonContextParams(fd.Type.Params),
+		ParamCount: countNonContextParams(fd.Type.Params, contextAliases),
 		FuncParams: countFuncParams(fd.Type.Params),
 		Exported:   fd.Name.IsExported(),
 	}
@@ -594,13 +606,13 @@ func funcDeclName(fd *ast.FuncDecl) string {
 	return name
 }
 
-func countNonContextParams(params *ast.FieldList) int {
+func countNonContextParams(params *ast.FieldList, contextAliases map[string]bool) int {
 	if params == nil {
 		return 0
 	}
 	total := 0
 	for _, field := range params.List {
-		if isContextType(field.Type) {
+		if isContextType(field.Type, contextAliases) {
 			continue
 		}
 		total += max(len(field.Names), 1)
@@ -608,13 +620,35 @@ func countNonContextParams(params *ast.FieldList) int {
 	return total
 }
 
-func isContextType(expr ast.Expr) bool {
-	sel, ok := expr.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "Context" {
-		return false
+func contextImportAliases(file *ast.File) map[string]bool {
+	aliases := make(map[string]bool)
+	for _, imp := range file.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || path != "context" {
+			continue
+		}
+		if imp.Name == nil {
+			aliases["context"] = true
+			continue
+		}
+		if imp.Name.Name != "_" {
+			aliases[imp.Name.Name] = true
+		}
 	}
-	pkg, ok := sel.X.(*ast.Ident)
-	return ok && pkg.Name == "context"
+	return aliases
+}
+
+func isContextType(expr ast.Expr, aliases map[string]bool) bool {
+	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		return isContextType(e.X, aliases)
+	case *ast.SelectorExpr:
+		pkg, ok := e.X.(*ast.Ident)
+		return ok && e.Sel.Name == "Context" && aliases[pkg.Name]
+	case *ast.Ident:
+		return aliases["."] && e.Name == "Context"
+	}
+	return false
 }
 
 func countFuncParams(params *ast.FieldList) int {
@@ -707,6 +741,11 @@ func recordFuncTypeUsage(fd *ast.FuncDecl, pkg *packageData) {
 	for name := range paramSeen {
 		pkg.paramTypeRefs[name]++
 	}
+	directParamSeen := make(map[string]bool)
+	collectDirectFieldListTypes(fd.Type.Params, directParamSeen)
+	for name := range directParamSeen {
+		pkg.directParamTypeRefs[name]++
+	}
 	resSeen := make(map[string]bool)
 	collectFieldListTypes(fd.Type.Results, resSeen)
 	for name := range resSeen {
@@ -727,20 +766,53 @@ func collectBodyTypeRefs(node ast.Node, seen map[string]bool) {
 		return
 	}
 	ast.Inspect(node, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.CompositeLit:
-			collectExprTypeNames(x.Type, seen)
-		case *ast.ValueSpec:
-			collectExprTypeNames(x.Type, seen)
-		case *ast.TypeAssertExpr:
-			collectExprTypeNames(x.Type, seen)
-		case *ast.CallExpr:
-			if id, ok := x.Fun.(*ast.Ident); ok && (id.Name == "new" || id.Name == "make") && len(x.Args) > 0 {
-				collectExprTypeNames(x.Args[0], seen)
-			}
-		}
+		collectBodyTypeNode(n, seen)
 		return true
 	})
+}
+
+func collectBodyTypeNode(n ast.Node, seen map[string]bool) {
+	switch x := n.(type) {
+	case *ast.CompositeLit:
+		collectExprTypeNames(x.Type, seen)
+	case *ast.ValueSpec:
+		collectExprTypeNames(x.Type, seen)
+	case *ast.TypeAssertExpr:
+		collectExprTypeNames(x.Type, seen)
+	case *ast.CallExpr:
+		collectCallTypeRefs(x, seen)
+	case *ast.FuncType:
+		collectFieldListTypes(x.Params, seen)
+		collectFieldListTypes(x.Results, seen)
+	case *ast.TypeSwitchStmt:
+		collectTypeSwitchRefs(x, seen)
+	case *ast.TypeSpec:
+		collectExprTypeNames(x.Type, seen)
+	}
+}
+
+func collectCallTypeRefs(call *ast.CallExpr, seen map[string]bool) {
+	if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "new" || id.Name == "make") {
+		if len(call.Args) > 0 {
+			collectExprTypeNames(call.Args[0], seen)
+		}
+		return
+	}
+	if name := directTypeName(call.Fun); name != "" {
+		seen[name] = true
+	}
+}
+
+func collectTypeSwitchRefs(sw *ast.TypeSwitchStmt, seen map[string]bool) {
+	for _, stmt := range sw.Body.List {
+		clause, ok := stmt.(*ast.CaseClause)
+		if !ok {
+			continue
+		}
+		for _, expr := range clause.List {
+			collectExprTypeNames(expr, seen)
+		}
+	}
 }
 
 func recordFieldListTypeRefs(fields *ast.FieldList, counts map[string]int) {
@@ -758,6 +830,33 @@ func collectFieldListTypes(fields *ast.FieldList, seen map[string]bool) {
 	for _, f := range fields.List {
 		collectExprTypeNames(f.Type, seen)
 	}
+}
+
+func collectDirectFieldListTypes(fields *ast.FieldList, seen map[string]bool) {
+	if fields == nil {
+		return
+	}
+	for _, f := range fields.List {
+		if name := directTypeName(f.Type); name != "" {
+			seen[name] = true
+		}
+	}
+}
+
+func directTypeName(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.ParenExpr:
+		return directTypeName(e.X)
+	case *ast.StarExpr:
+		return directTypeName(e.X)
+	case *ast.IndexExpr:
+		return directTypeName(e.X)
+	case *ast.IndexListExpr:
+		return directTypeName(e.X)
+	}
+	return ""
 }
 
 func collectExprTypeNames(expr ast.Expr, seen map[string]bool) {
@@ -795,7 +894,7 @@ func isOneShotParamBag(s structDecl, pkg *packageData) bool {
 	if s.hasTag || pkg.methodReceivers[s.name] > 0 || pkg.fieldTypeRefs[s.name] > 0 || pkg.varTypeRefs[s.name] > 0 {
 		return false
 	}
-	if pkg.paramTypeRefs[s.name] != 1 || pkg.resultTypeRefs[s.name] > 0 {
+	if pkg.paramTypeRefs[s.name] != 1 || pkg.directParamTypeRefs[s.name] == 0 || pkg.resultTypeRefs[s.name] > 0 {
 		return false
 	}
 	return pkg.bodyTypeUsers[s.name] <= 1

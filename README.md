@@ -161,11 +161,13 @@ omp has no `permissions` block. It restricts a task agent by its `tools` list. T
 
 `task.structured` is on in `config.yml`. Each subagent result is available at `agent://<id>` after the spawn returns.
 
-### Advisor and astcheck hook
+### Advisor and hooks
 
 The advisor roster defines one `Final senior code advisor` with `scope: main`, `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the review priorities live in `WATCHDOG.md`.
 
 `omp/.omp/agent/hooks/post/astcheck-guard.ts` runs `astcheck -dir <package> -file <file>` after each Go `edit` or `write`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `make install-tools` installs `astcheck`.
+
+`omp/.omp/agent/hooks/post/tool-loop-guard.ts` stops repeated tool-call loops. It halts a turn when the same call returns the same normalized result twice in a row (`IDENTICAL_CALL_LIMIT`) or when four consecutive calls to the same tool return the same normalized result even with different arguments (`UNCHANGED_RESULT_LIMIT`, excluding distinct successful silent non-search `bash` commands). On a stop it appends a `[tool-loop-guard]` note to the result, notifies the UI, and calls `ctx.abort()` so the model cannot re-issue the call. Run its tests with `node --test test/tool-loop-guard.test.ts`.
 
 ## Keybindings
 

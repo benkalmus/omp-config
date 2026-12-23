@@ -224,6 +224,31 @@ func TestAnalyzeDirParamsAndSingleUseStructs(t *testing.T) {
 	}
 }
 
+func TestAnalyzeDirSingleUseStructsSorted(t *testing.T) {
+	dir := filepath.Join("testdata", "multi-package-single-use")
+	for range 20 {
+		got, err := analyzeDir(dir, "", "", false)
+		if err != nil {
+			t.Fatalf("analyzeDir(%q): %v", dir, err)
+		}
+		names := make([]string, len(got.SingleUseStructs))
+		for i, item := range got.SingleUseStructs {
+			names[i] = item.Name
+		}
+		if !slices.Equal(names, []string{"bagA", "bagB"}) {
+			t.Fatalf("SingleUseStructs names = %v, want [bagA bagB]", names)
+		}
+	}
+
+	filtered, err := analyzeDir(dir, "a/a.go", "", false)
+	if err != nil {
+		t.Fatalf("analyzeDir filtered: %v", err)
+	}
+	if len(filtered.SingleUseStructs) != 1 || filtered.SingleUseStructs[0].Name != "bagA" {
+		t.Fatalf("filtered SingleUseStructs = %+v, want only bagA", filtered.SingleUseStructs)
+	}
+}
+
 func TestAnalyzeDir_NamedRoot(t *testing.T) {
 	dir := filepath.Join("testdata", "entry-call-depth-and-passthrough")
 	rep, err := analyzeDir(dir, "", "stepOne", false)
