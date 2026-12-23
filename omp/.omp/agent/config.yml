@@ -119,9 +119,9 @@ modelPresets:
     defaultThinkingLevel: auto
   local-qwen4-strata:
     modelRoles:
-      default: llama-cpp/qwen4-unbound-strata
-      slow: llama-cpp/qwen4-unbound-strata
-      smol: llama-cpp/qwen4-unbound-strata
+      default: llama-cpp/qwen4-35b-a3b-balanced
+      slow: llama-cpp/qwen4-35b-a3b-balanced
+      smol: llama-cpp/qwen4-35b-a3b-balanced
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
       plan: "@slow"
@@ -179,9 +179,9 @@ modelPresets:
     defaultThinkingLevel: auto
   local-qwen4:
     modelRoles:
-      default: llama-cpp/qwen4-unbound-strata
-      slow: llama-cpp/qwen4-unbound-strata
-      smol: llama-cpp/qwen4-unbound-strata
+      default: llama-cpp/qwen4-35b-a3b-balanced
+      slow: llama-cpp/qwen4-35b-a3b-balanced
+      smol: llama-cpp/qwen4-35b-a3b-balanced
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
       plan: "@slow"
