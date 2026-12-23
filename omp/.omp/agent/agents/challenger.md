@@ -6,7 +6,6 @@ tools:
   - grep
   - glob
   - find
-  - lsp
   - ast_grep
 model: "github-copilot/gpt-6.1-terra-1m:high"
 mcp: none

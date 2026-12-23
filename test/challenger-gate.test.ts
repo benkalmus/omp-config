@@ -17,6 +17,8 @@ test("detects mutating tool calls across edit, write, bash, and eval", () => {
 	assert.equal(isMutatingToolCall("bash", { command: "gofmt -w foo.go" }), true);
 	assert.equal(isMutatingToolCall("bash", { command: "gofumpt -w foo.go" }), true);
 	assert.equal(isMutatingToolCall("eval", { code: "Path('a.go').write_text('x')" }), true);
+	assert.equal(isMutatingToolCall("lsp", { action: "rename", new_name: "Bar" }), true);
+	assert.equal(isMutatingToolCall("lsp", { action: "hover" }), false);
 	assert.equal(isMutatingToolCall("read", { path: "foo.go" }), false);
 	assert.equal(isMutatingToolCall("bash", { command: "python3 -c \"open('app.go').read()\"" }), false);
 	assert.equal(isMutatingToolCall("bash", { command: "go test -race ./..." }), false);
@@ -79,6 +81,11 @@ test("blocks mutations when enabled via /challenger on and unlocks after challen
 	};
 	assert.equal(disallowed?.block, true);
 	assert.match(disallowed?.reason ?? "", /strictly read-only/);
+	const disallowedLsp = (await toolCall({ toolName: "lsp", input: { action: "rename" } }, challengerCtx)) as {
+		block?: boolean;
+		reason?: string;
+	};
+	assert.equal(disallowedLsp?.block, true);
 
 	// Complete challenger task -> unlocks mutations
 	await toolResult(

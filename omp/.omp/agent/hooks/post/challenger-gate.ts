@@ -6,8 +6,13 @@ const CHALLENGER_ALLOWED_TOOLS: Record<string, true> = {
 	grep: true,
 	glob: true,
 	find: true,
-	lsp: true,
 	ast_grep: true,
+};
+const MUTATING_LSP_ACTIONS: Record<string, true> = {
+	rename: true,
+	code_actions: true,
+	codeAction: true,
+	move: true,
 };
 const SHELL_MUTATION_RE =
 	/\b(sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+(-a\s+)?(?!\/dev\/null\b)[^\s|]+|cat\s*<<|(cat|echo|printf)\b[^>]*>>?\s*(?!\/dev\/null\b)[^\s&|;]+|python3?\b[^\n]*(\.write_(text|bytes)\(|open\([^,)]+,\s*(?:mode\s*=\s*)?['"][wax])|gofmt\s+[^\n]*-w|gofumpt\s+[^\n]*-w|mv\s+|cp\s+|rm\s+|git\s+(checkout|reset|apply|commit)\b)/;
@@ -26,6 +31,9 @@ export function createGateState(enabled = false): GateState {
 export function isMutatingToolCall(toolName: string, input: unknown): boolean {
 	if (toolName === "edit" || toolName === "write" || toolName === "ast_edit") {
 		return true;
+	}
+	if (toolName === "lsp" && input && typeof input === "object" && "action" in input) {
+		return Boolean(MUTATING_LSP_ACTIONS[String(input.action ?? "")]);
 	}
 	if (toolName === "bash" && input && typeof input === "object" && "command" in input) {
 		return SHELL_MUTATION_RE.test(String(input.command ?? ""));
