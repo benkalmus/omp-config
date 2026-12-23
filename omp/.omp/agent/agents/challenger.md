@@ -9,7 +9,7 @@ tools:
   - lsp
   - ast_grep
 model: "github-copilot/gpt-6.1-terra-1m:high"
-strictTools: true
+mcp: none
 readSummarize: false
 blocking: true
 ---

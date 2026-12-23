@@ -66,9 +66,19 @@ test("blocks mutations when enabled via /challenger on and unlocks after challen
 	assert.equal(blocked?.block, true);
 	assert.match(blocked?.reason ?? "", /challenger-gate/);
 
-	// Subagents are never blocked
-	const subCtx = { ...ctx, agent: { kind: "sub" } };
+	// Other subagents are never blocked by the primary gate
+	const subCtx = { ...ctx, agent: { kind: "sub", name: "task" } };
 	assert.equal(await toolCall({ toolName: "edit", input: {} }, subCtx), undefined);
+
+	// Challenger subagent itself is strictly read-only at runtime
+	const challengerCtx = { ...ctx, agent: { kind: "sub", name: "challenger" } };
+	assert.equal(await toolCall({ toolName: "read", input: {} }, challengerCtx), undefined);
+	const disallowed = (await toolCall({ toolName: "bash", input: { command: "ls" } }, challengerCtx)) as {
+		block?: boolean;
+		reason?: string;
+	};
+	assert.equal(disallowed?.block, true);
+	assert.match(disallowed?.reason ?? "", /strictly read-only/);
 
 	// Complete challenger task -> unlocks mutations
 	await toolResult(

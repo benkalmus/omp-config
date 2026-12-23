@@ -1,6 +1,14 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const GATE_TAG = "[challenger-gate]";
+const CHALLENGER_ALLOWED_TOOLS: Record<string, true> = {
+	read: true,
+	grep: true,
+	glob: true,
+	find: true,
+	lsp: true,
+	ast_grep: true,
+};
 const SHELL_MUTATION_RE =
 	/\b(sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+(-a\s+)?(?!\/dev\/null\b)[^\s|]+|cat\s*<<|(cat|echo|printf)\b[^>]*>>?\s*(?!\/dev\/null\b)[^\s&|;]+|python3?\b[^\n]*(\.write_(text|bytes)\(|open\([^,)]+,\s*(?:mode\s*=\s*)?['"][wax])|gofmt\s+[^\n]*-w|gofumpt\s+[^\n]*-w|mv\s+|cp\s+|rm\s+|git\s+(checkout|reset|apply|commit)\b)/;
 const EVAL_MUTATION_RE = /\b(write\s*\(|Bun\.write\s*\(|write_text\s*\(|write_bytes\s*\(|open\([^,)]+,\s*(?:mode\s*=\s*)?['"][wax])/;
@@ -68,7 +76,15 @@ export default function challengerGate(pi: ExtensionAPI): void {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (ctx.agent?.kind === "sub") return;
+		if (ctx.agent?.kind === "sub") {
+			if (ctx.agent.name === "challenger" && !CHALLENGER_ALLOWED_TOOLS[event.toolName]) {
+				return {
+					block: true,
+					reason: `${GATE_TAG} Subagent "challenger" is strictly read-only; tool "${event.toolName}" is disallowed.`,
+				};
+			}
+			return;
+		}
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (state.sessionId !== sessionId) {
 			state.sessionId = sessionId;
