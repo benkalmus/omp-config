@@ -113,6 +113,27 @@ test("input key order does not hide identical calls", () => {
 	assert.equal(second.stop, true);
 });
 
+test("distinct successful silent bash mutations do not trigger unchanged-result stop", () => {
+	const state = createGuardState();
+	for (const command of [
+		"mkdir -p tmp/a",
+		"gofmt -w main.go",
+		"find pkg/a -name '*.go' -exec gofmt -w {} +",
+		"find pkg/b -name '*.go' -exec gofmt -w {} +",
+		"cp a.txt b.txt",
+		"touch done.flag",
+	]) {
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: { command },
+			content: emptyResult,
+			isError: false,
+		});
+		assert.equal(decision.stop, false);
+	}
+});
+
+
 test("session reset clears counts", () => {
 	const state = createGuardState();
 	const observation = {

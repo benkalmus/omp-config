@@ -156,7 +156,7 @@ The advisor roster defines one `Final senior code advisor` with `scope: main`, `
 
 `omp/.omp/agent/hooks/post/astcheck-guard.ts` runs `astcheck -dir <package> -file <file>` after each Go `edit` or `write`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `make install-tools` installs `astcheck`.
 
-`omp/.omp/agent/hooks/post/tool-loop-guard.ts` stops repeated tool-call loops. It halts a turn when the same call returns the same normalized result twice in a row (`IDENTICAL_CALL_LIMIT`) or when four consecutive calls to the same tool return the same normalized result even with different arguments (`UNCHANGED_RESULT_LIMIT`). On a stop it appends a `[tool-loop-guard]` note to the result, notifies the UI, and calls `ctx.abort()` so the model cannot re-issue the call. Run its tests with `node --test test/tool-loop-guard.test.ts`.
+`omp/.omp/agent/hooks/post/tool-loop-guard.ts` stops repeated tool-call loops. It halts a turn when the same call returns the same normalized result twice in a row (`IDENTICAL_CALL_LIMIT`) or when four consecutive calls to the same tool return the same normalized result even with different arguments (`UNCHANGED_RESULT_LIMIT`, excluding distinct successful silent non-search `bash` commands). On a stop it appends a `[tool-loop-guard]` note to the result, notifies the UI, and calls `ctx.abort()` so the model cannot re-issue the call. Run its tests with `node --test test/tool-loop-guard.test.ts`.
 
 ## Keybindings
 

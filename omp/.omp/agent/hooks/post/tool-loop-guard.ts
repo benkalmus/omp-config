@@ -68,20 +68,41 @@ function resultText(content: unknown): string {
 		.join("\n");
 }
 
-function resultFingerprint(content: unknown, isError: boolean): string {
-	const normalized = resultText(content).replace(/\r\n/g, "\n").trim();
+const SILENT_SUCCESS_OUTPUT = new Set(["", "(no output, exit code 0)"]);
+const READONLY_SEARCH_CMDS = new Set(["find", "fd", "rg", "grep", "ls", "ag", "ack"]);
+
+function isSilentBashSuccess(observation: ToolObservation, normalized: string): boolean {
+	if (observation.isError || observation.toolName !== "bash" || !SILENT_SUCCESS_OUTPUT.has(normalized)) {
+		return false;
+	}
+	const cmd =
+		observation.input && typeof observation.input === "object" && "command" in observation.input
+			? String(observation.input.command ?? "").trim()
+			: "";
+	const firstToken = cmd.split(/\s+/, 1)[0] ?? "";
+	if (!READONLY_SEARCH_CMDS.has(firstToken)) return true;
+	return /(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete)(?:\s|$)|>/.test(cmd);
+}
+
+function resultFingerprint(normalized: string, isError: boolean): string {
 	return createHash("sha256").update(`${isError ? "error" : "ok"}\n${normalized}`).digest("hex");
 }
 
 export function observeToolResult(state: GuardState, observation: ToolObservation): GuardDecision {
-	const result = resultFingerprint(observation.content, observation.isError);
+	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
+	const result = resultFingerprint(normalized, observation.isError);
 	const identicalKey = `${observation.toolName}\n${stableStringify(observation.input)}\n${result}`;
 	const unchangedKey = `${observation.toolName}\n${result}`;
 
 	state.identicalCount = identicalKey === state.identicalKey ? state.identicalCount + 1 : 1;
 	state.identicalKey = identicalKey;
-	state.unchangedCount = unchangedKey === state.unchangedKey ? state.unchangedCount + 1 : 1;
-	state.unchangedKey = unchangedKey;
+	if (isSilentBashSuccess(observation, normalized)) {
+		state.unchangedKey = "";
+		state.unchangedCount = 0;
+	} else {
+		state.unchangedCount = unchangedKey === state.unchangedKey ? state.unchangedCount + 1 : 1;
+		state.unchangedKey = unchangedKey;
+	}
 
 	if (state.identicalCount >= IDENTICAL_CALL_LIMIT) {
 		const count = state.identicalCount;
