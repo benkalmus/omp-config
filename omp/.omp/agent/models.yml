@@ -133,7 +133,7 @@ providers:
         name: Qwen4 35B-A3B Unbound v1.1 (Strata)
         reasoning: true
         input: [text]
-        contextWindow: 393216
+        contextWindow: 358400
         maxTokens: 32768
         thinking:
           mode: effort
