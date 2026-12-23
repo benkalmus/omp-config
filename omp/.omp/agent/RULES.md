@@ -130,10 +130,9 @@ t.Run("drops a failure", ...) // output: drops_a_failure
 - A feature or bug fix starts with a test that defines the contract.
 - Write the fewest tests that prove core workflows and meaningful failure paths.
 - Add edge-case tests for explicit contracts or plausible failures with material consumer impact.
-- Remove tests that only restate construction, forwarding, or internal dispatch without proving a consumer-visible outcome.
 - Keep parser and algorithm matrices at their owning layer. Consumer tests cover representative outcomes instead of replaying those matrices.
+- Group cases in one table when setup, behavior, and assertions match. Use separate scenarios for distinct lifecycles.
 - Prefer multi-step scenarios for stateful behavior, including reuse, extension, recovery, and preservation of existing state.
-- Report coverage changes after subtraction. Do not add low-value tests solely to restore a percentage.
 - Use `t.Context()`, not `context.Background()`.
 - Split a table entry across lines. Do not write a one-line table row.
 - Follow the test skeleton:
@@ -157,6 +156,9 @@ t.Run("drops a failure", ...) // output: drops_a_failure
 
 - Every test follows one of the two skeletons.
 - A phase label earns its place when the phase is not obvious, the setup is large, or one test has several actions and assertions. Do not label the table scaffolding (`// Define testcases`, `// per testcase setup`) unless the block is large.
+- Reuse the existing test doubles and fixtures. Extend a shared mock in place when it lacks a field. Do not fork a copy for one test.
+- Prefer a real test store over a hand-rolled stub where one exists. It exercises the query path.
+- Synchronize the phase a concurrent test asserts. Do not assert an exact winner unless the choosing phase is gated.
 - A test expectation field names the value it expects, so the reader knows what is compared.
 
 ```go
@@ -172,6 +174,7 @@ tests := []struct {
 }{...}
 ```
 
+- Prefer field-based assertions over closure callbacks.
 - Do not assert on incidental diagnostic logs. Test audit records only when they are the component's promised output.
 
 ```go
@@ -182,11 +185,8 @@ require.ErrorIs(t, err, ErrTaskFailed)
 ```
 
 - Do not branch between test cases. Do not branch between assertions. Split the test instead.
-- Reuse the existing test doubles and fixtures. Extend a shared mock in place when it lacks a field. Do not fork a copy for one test.
-- Prefer a real test store over a hand-rolled stub where one exists. It exercises the query path.
-- Prefer field-based assertions over closure callbacks.
-- Group cases in one table when setup, behavior, and assertions match. Use separate scenarios for distinct lifecycles.
-- Synchronize the phase a concurrent test asserts. Do not assert an exact winner unless the choosing phase is gated.
+- Remove tests that only restate construction, forwarding, or internal dispatch without proving a consumer-visible outcome.
+- Report coverage changes after subtraction. Do not add low-value tests solely to restore a percentage.
 
 ```go
 // Problem: duplicated standalone t.Run blocks with spaces and weak error checks.
@@ -241,31 +241,13 @@ func TestPlanner_PriorityOrder(t *testing.T) {
 
 ## Code simplicity
 
+- Constraint hierarchy when goals collide: correctness and behavioral invariance > readability and flat structure (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`) > raw line count. Never pack multiple parameters onto 150-char lines or strip non-obvious domain comments just to shave lines.
+- Reuse before creating. Check for an existing struct, helper, or utility first, and start a design from a working precedent.
+- Change the fewest lines that solve the problem, then check every impacted caller.
 - Keep cyclomatic complexity low. One function does one thing. Split before branching grows. Cyclomatic complexity counts branches inside one function; call depth is the other half.
 - Keep the path from a public entry to the work at minimal number of calls. Three or fewer call depths, beyond that request a user exception.
-- Change the fewest lines that solve the problem, then check every impacted caller.
-- Every field on a struct earns its place, and every struct earns its lifetime. Do not create one-time-use 0-method structs solely to wrap a single helper call or satisfy a parameter-count limit.
-
-```go
-// Problem: a 0-method parameter bag used for one helper call hides complexity behind indirection.
-type fetchArgs struct {
-	endpoint string
-	limit    int
-	strict   bool
-}
-func fetch(ctx context.Context, a fetchArgs) ([]Item, error) { ... }
-
-// Clean: use an Options/Config struct for wide multi-caller constructors,
-// or an unexported scope struct with cohesive methods for shared internal state.
-type ClientOptions struct {
-	Endpoint string
-	Limit    int
-	Strict   bool
-}
-func NewClient(opts ClientOptions) *Client { ... }
-```
-- Constraint hierarchy when goals collide: correctness and behavioral invariance > readability and flat structure (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`) > raw line count. Never pack multiple parameters onto 150-char lines or strip non-obvious domain comments just to shave lines.
 - Flat code wins. Use guard clauses and early returns instead of nested if-else; handle errors before the happy path. A new branch becomes a new function. A branch that only selects a value stays in place.
+- Separate branching logic from assignments and transforms so the logic stands out.
 - Do not overload an empty string (`key == ""`) as a mode sentinel or pass a boolean mode flag that branches repeatedly inside one helper; split into two small functions or use a small unexported scope struct instead.
 
 ```go
@@ -295,13 +277,29 @@ func (c routingCheck) validateSecondaries() error { ... }
 func (c routingCheck) validatePrimaryHeaders(raw json.RawMessage, meta TargetMeta) error { ... }
 func (c routingCheck) validateFallbackHeaders(raw json.RawMessage) error { ... }
 ```
-- Separate branching logic from assignments and transforms so the logic stands out.
-- Reuse before creating. Check for an existing struct, helper, or utility first, and start a design from a working precedent.
-- Separate stateful and stateless functions. Use methods only on a struct that holds meaningful state or dependencies.
-- Keep identity-carrying strings lowercase at rest. Display casing happens at the boundary.
-- Give a constrained string field a typed constant, and define the type above the struct it constrains.
-- Two enums that differ only by case are one vocabulary written twice. Collapse them. No mapping layer between identical concepts.
+- Prefer a direct call over a wrapper around a wrapper. Do not add a wrapper, higher-order function, or one-line helper to move a branch one level down. The branch still counts. Higher order methods are cognitively complex and difficult to follow, avoid them. An interface, or generics are a better approach.
 - Name functions instead of carrying anonymous functions around. Do not carry an anonymous struct across a boundary, and do not pass a closure that another function unpacks.
+- Separate stateful and stateless functions. Use methods only on a struct that holds meaningful state or dependencies.
+- Every field on a struct earns its place, and every struct earns its lifetime. Do not create one-time-use 0-method structs solely to wrap a single helper call or satisfy a parameter-count limit.
+
+```go
+// Problem: a 0-method parameter bag used for one helper call hides complexity behind indirection.
+type fetchArgs struct {
+	endpoint string
+	limit    int
+	strict   bool
+}
+func fetch(ctx context.Context, a fetchArgs) ([]Item, error) { ... }
+
+// Clean: use an Options/Config struct for wide multi-caller constructors,
+// or an unexported scope struct with cohesive methods for shared internal state.
+type ClientOptions struct {
+	Endpoint string
+	Limit    int
+	Strict   bool
+}
+func NewClient(opts ClientOptions) *Client { ... }
+```
 - A generic component depends only on its functional inputs. It returns errors and state; it does not carry a logging hook, severity policy, or other external dependency from the layer it replaced.
 
 ```go
@@ -338,18 +336,20 @@ func NewPool(tasks []Task) *Pool {
 }
 ```
 
-- Prefer a direct call over a wrapper around a wrapper. Do not add a wrapper, higher-order function, or one-line helper to move a branch one level down. The branch still counts. Higher order methods are cognitively complex and difficult to follow, avoid them. An interface, or generics are a better approach.
+- Keep identity-carrying strings lowercase at rest. Display casing happens at the boundary.
+- Give a constrained string field a typed constant, and define the type above the struct it constrains.
+- Two enums that differ only by case are one vocabulary written twice. Collapse them. No mapping layer between identical concepts.
 - Measure touched files with gocyclo. New code stays at or below the complexity it replaces. Count branches along the call chain, not only inside the entry function.
 - Report file duplication as a finding, at the top of the report.
 
 ## Design
 
-- Design for what the caller sees, not for what the duplicates share. Assign each concern to one layer, and test the boundary by removing it.
-- Test a design against a realistic next case before accepting it. The current diff is the weakest evidence.
 - Before modularizing duplicated call sites, read skill://design-by-subtraction.
-- Define a shared interface in its own package, and import it from every consumer.
-- Optimize for the reader who maintains the code, not the author.
 - Fix the underlying pattern, not only the symptom.
+- Optimize for the reader who maintains the code, not the author.
+- Design for what the caller sees, not for what the duplicates share. Assign each concern to one layer, and test the boundary by removing it.
+- Define a shared interface in its own package, and import it from every consumer.
+- Test a design against a realistic next case before accepting it. The current diff is the weakest evidence.
 - An architectural choice is a negotiation that ends only with the user's decision. State the decision in one sentence before writing code.
 - Present at least two real alternatives, the principle each implies, and the consequences for storage growth, failure behavior, scaling, contract stability, and maintenance.
 - Ground the consequences in evidence: what is persisted, which callers exist, what already grows, what is bounded. Once chosen, name the accepted cost explicitly.
