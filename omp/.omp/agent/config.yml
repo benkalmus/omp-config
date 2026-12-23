@@ -117,9 +117,9 @@ modelPresets:
     defaultThinkingLevel: high
   local-qwen4-strata:
     modelRoles:
-      default: llama-cpp/qwen4-unbound-strata
-      slow: llama-cpp/qwen4-unbound-strata
-      smol: llama-cpp/qwen4-unbound-strata
+      default: llama-cpp/qwen4-35b-a3b-balanced
+      slow: llama-cpp/qwen4-35b-a3b-balanced
+      smol: llama-cpp/qwen4-35b-a3b-balanced
       advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
@@ -177,9 +177,9 @@ modelPresets:
     defaultThinkingLevel: auto
   local-qwen4:
     modelRoles:
-      default: llama-cpp/qwen4-unbound-strata
-      slow: llama-cpp/qwen4-unbound-strata
-      smol: llama-cpp/qwen4-unbound-strata
+      default: llama-cpp/qwen4-35b-a3b-balanced
+      slow: llama-cpp/qwen4-35b-a3b-balanced
+      smol: llama-cpp/qwen4-35b-a3b-balanced
       advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
