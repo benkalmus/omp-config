@@ -1,0 +1,34 @@
+modelRoles:
+  default: github-copilot/gemini-4-neon-1m
+  slow: github-copilot/gemini-4-neon-1m
+  smol: github-copilot/gemini-4-neon-1m
+  advisor: github-copilot/gemini-4-neon-1m
+  task: "@default"
+  plan: "@default"
+  vision: "@default"
+defaultThinkingLevel: medium
+prewalk:
+  enabled: false
+  auto: suggest
+ask:
+  enabled: false
+  notify: "off"
+advisor:
+  enabled: false
+task:
+  structured: true
+  enableLsp: true
+  isolation:
+    enabled: true
+astGrep:
+  enabled: true
+compaction:
+  experimentalContextManagement: true
+  thresholdPercent: 75
+bash:
+  gitGuard: true
+memory:
+  backend: mnemopi
+mnemopi:
+  llmMode: smol
+  scoping: per-project-tagged

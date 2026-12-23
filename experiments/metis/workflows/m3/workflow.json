@@ -1,0 +1,5 @@
+{
+  "id": "m3",
+  "name": "m3: m2 + Deterministic Long-Signature Guard + Refactor Hygiene + Scoped Race Tests",
+  "hypothesis": "Adding a zero-token >130-char collapsed-signature guard to astcheck-guard.ts, explicit anti-line-count-gaming and keep-shared-helpers rules to RULES.md/WATCHDOG.md, and scoped -race guidance eliminates t1-refactor's remaining 2 elegance defects to achieve 3/3 10/10 judge scores while cutting total runtime."
+}

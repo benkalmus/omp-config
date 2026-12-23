@@ -1,0 +1,82 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 284.28,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 18,
+    "advisor_turns": 3,
+    "tool_calls": 42,
+    "total_tokens": 1029734,
+    "input_tokens": 62,
+    "output_tokens": 14806,
+    "cache_read_tokens": 890006,
+    "cache_write_tokens": 124860,
+    "total_cost_usd": 0.3622,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 18
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 88,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 3,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 1,
+    "total": 8,
+    "defect_flags": [
+      "Unrequested extraction of applyAndValidateRule and prepareExternalSources from ProcessResults (~100 lines of moved code); the spec only sanctioned a feedsOrder helper",
+      "applyAndValidateRule is a single-use helper with 5 parameters (ctx, appConfig, parameterCtx, app, v) that only relocates existing code",
+      "Moved code swaps the function-local `log` entry for repeated logger.GetLogEntry(ctx) calls (once per external source in the loop); equivalence of log fields cannot be confirmed from the diff",
+      "Gratuitous comment churn: reworded connectionStoreError comment and rewritten ValidateFeedsOrder doc comment",
+      "TestApplyFeedsOrderErrors and TestApplyFeedsOrder duplicate the retriever/mocks setup instead of sharing one table or helper"
+    ],
+    "harness_feedback": "The AST gate only reports aggregate maxima, so it cannot tell a required feedsOrder helper from opportunistic extraction of unrelated blocks; a per-function diff-scope check (changed hunks versus spec-named symbols) would catch this. The 'keep ProcessResults clean' wording also invites over-refactoring and should say that only feedsOrder handling may be extracted.",
+    "summary": "applyFeedsOrder in composition.go now rejects feedsOrder on non-multifeed behaviors with the exact BadRequestError message, and ValidateFeedsOrder rejects blank IDs via strings.TrimSpace before the duplicate and existence checks, with falsifiable dash-case table tests covering nil and non-nil feeds, Injection rejection and multifeed success. The single commit also extracts the rule-validation and external-provider blocks of ProcessResults into two unrequested helpers, inflating the diff to 149 changed lines in composition.go and adding unrelated churn and logger-handle risk."
+  },
+  "composite": 76.59
+}

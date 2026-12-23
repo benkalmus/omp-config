@@ -1,0 +1,307 @@
+{
+  "id": "c7",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 1,
+      "wall_s": 603.24,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 27,
+        "advisor_turns": 3,
+        "tool_calls": 54,
+        "total_tokens": 1840361,
+        "input_tokens": 88,
+        "output_tokens": 32146,
+        "cache_read_tokens": 1664813,
+        "cache_write_tokens": 143314,
+        "total_cost_usd": 0.6053,
+        "astcheck_guard_hits": 8,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 3,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "injection.go:203-206: validateInjectionMain's `cfg == nil \u2192 \"source undefined\"` check is dead. validateInjectionSourceConfigs (called first, line ~28) already rejects a nil main config with \"source is required\", and validateInjectionMain has no other caller. This is the duplicated nil-config check the task asked you to subtract. Delete the cfg/nil block. Ordering is unchanged because the earlier check fires first."
+          },
+          {
+            "severity": "concern",
+            "note": "Main and injected provider-index checks are two derivations of one rule. injection.go:39-41 uses errors.New(\"main: index is required\") and validateInjectionSourceLimits uses fmt.Errorf(\"%s: index is required\", item.Key). Extract validateProviderIndex(name string, src schema.Source) error and call it with \"main\" and item.Key. The output is byte-identical. Also, validateInjectionSourceLimits now holds enablement and index checks that run even when ignoreLimits is true, so the name is misleading. Rename it to match what it does. The \"main \" location string at injection.go:36 is the same sentinel-overloading pattern: pass a kind/prefix explicitly, not a string with a trailing space."
+          },
+          {
+            "severity": "concern",
+            "note": "Two explicit requirements are unverified in the transcript. (1) Entry-point call depth \u22643 per function: the only astcheck figure is package-wide max 8, and the per-function output shows no depth field. Either find the per-function depth metric or state the gap in the handoff as unmet, not as passing. (2) CLAUDE.md mandates `golangci-lint run ./internal/compositions/validator/...`. The lint result never appears in the transcript, only a backgrounded header. The \"export data / missing revive\" explanation is unverified. The installed golangci-lint was built with go1.27.0 while `go version` is go1.27.5, so rebuild the linter with the current toolchain and paste its real output before claiming lint failed."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 3,
+          "gpt-6.1-terra-1m": 27
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": false,
+        "changed_files": [
+          "modules/services/api/internal/compositions/validator/injection.go",
+          "modules/services/api/internal/compositions/validator/injection_test.go",
+          "modules/services/api/internal/compositions/validator/validator.go"
+        ],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 274,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": -10,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 0,
+        "total": 4,
+        "defect_flags": [
+          "Deterministic checks report build_pass=false, vet_pass=false and test_pass=false, so requirement 5 is unmet and behavioural invariance is unverified.",
+          "[INFERENCE] Possible compile breakers visible in the diff: the `schema.RawParameters` type in `validateInjectionItemParams`, `indexSettings[indexA].IsRelatedIndex(...)` called on a non-addressable map element (fails if the receiver is a pointer), removed `parseFacets`/`allowedMainSources` still referenced elsewhere in the package, and the guessed `cb.InjectedItemExternalProvider` signature in the tests.",
+          "clean_tree=false: requirement 6 (clean `git status --short`) is violated.",
+          "`validateInjectionSourceEnabled` takes a `location` string fragment (\"main \" or \"\") spliced into format strings; this is a mode flag in disguise and the main-source error messages are no longer greppable as literals.",
+          "Misnamed mixed-responsibility helpers: `validateInjectionSourceLimits` also does enablement and provider-index checks, and `validateInjectionIndices` also validates deduplication positioning.",
+          "The related-index loop drops the hoisted `indexASettings` and now does a map lookup and `settings.Settings` value copy on every inner iteration.",
+          "Part of the -10 line reduction comes from deleting explanatory comments and blank lines, and inlining `parseFacets` duplicates the `json.Unmarshal` block in two places.",
+          "Scope creep into `validator.go`: `paramValuesMatch` was made variadic only to move a three-key loop out of `injection.go`.",
+          "The three new test cases are characterisation tests that would also pass on the pre-refactor code, and they cannot be confirmed green because test_pass=false."
+        ],
+        "harness_feedback": "The checks give only booleans for build, vet, test and clean_tree, with no stderr or dirty-path list, so a real compile error cannot be told apart from an environment fault. The harness should capture failing output and refuse completion until the spec's verification commands pass on a clean tree.",
+        "summary": "By reading, `validateInjection` in `injection.go` is split into flat helpers (`validateInjectionSourceEnabled`, `validateInjectionSourceLimits`, `validateInjectionIndices`, `validateInjectionItems`, `validateInjectionItemParams`, `validateMainParams`) that appear to keep error strings and check order, with max cyclomatic 10 and cognitive 14. However, the deterministic checks report failing build, vet and tests plus a dirty tree, and the dedup relies on a `location` string-fragment parameter and a signature change in `validator.go`, so the change is neither verified nor cleanly landed."
+      },
+      "composite": 10.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 556.19,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 34,
+        "advisor_turns": 4,
+        "tool_calls": 77,
+        "total_tokens": 2349372,
+        "input_tokens": 114,
+        "output_tokens": 30633,
+        "cache_read_tokens": 2099848,
+        "cache_write_tokens": 218777,
+        "total_cost_usd": 0.7695,
+        "astcheck_guard_hits": 2,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 4,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "resolve.go:55-62 ResolveWithDefaults hardcodes the three built-in names in a switch and copies defaults into PlaceholderValues. That re-encodes reserved-ness a second time and is the reason the pagination bug needed a patch. Cleaner: move the core into `resolve(names, inputs, defaults map[string]string)`, where the lookup at resolve.go:~40 falls back to `defaults[key]` only in the `!ok` branch. Resolve passes nil. Built-ins (pagination, credentials, query-param nil entries) are always present in allValues, so they win without any exclusion list, and the \"Resolve shares core logic\" requirement is met directly."
+          },
+          {
+            "severity": "concern",
+            "note": "replace.go:59-81 newStringReplacer swallows errors (`_ = addDefaults(...)`, `_ = walk(...)`; addDefaults always returns nil), walks the whole config a second time, and re-parses `:-` a third time (also in placeholder.go addDefault and replaceString). Fix: delete newStringReplacer and the config parameter. Add one helper `substitute(s string, values map[string]any) string` using `regexp.MustCompile(`\\$\\{([^}]*)\\}`).ReplaceAllStringFunc`, with name := strings.Cut(inner, \":-\") when inner has no \"}\" or \"${\", returning values[name] via stringify when present, else the match unchanged. It is single-pass (no recursive substitution, which your replacement-is-not-recursive test already pins), and it covers both plain and default tokens with one rule. Keep replaceString's whole-string raw-type fast path and call substitute for the embedded case."
+          },
+          {
+            "severity": "concern",
+            "note": "Keeping strings.Replacer is fine. I accept that a regex rewrite would change behavior for nested tokens, and that only matters on unvalidated input. But the swallowed errors are still there: replace.go:61-78 has `addDefaults` returning a never-failing `error`, and `_ = addDefaults(...)` / `_ = walk(...)` discard it. Drop the error return and make the walk visitor `func(s string) error { addDefaults(s); return nil }`. That keeps the same pairings with no `_ =` discards, and the report should not present this as resolved."
+          },
+          {
+            "severity": "concern",
+            "note": "Lint is the only unrun gate in CLAUDE.md (\"golangci-lint run ./path/...\"), and the one attempt failed on std export-data version mismatch (`export data version 5 ... maximum supported version 4`), which points at the golangci-lint binary being built against an older Go than the go1.27.5 toolchain. Before reporting lint as blocked, try the repo-pinned linter (see the `lint:` target in the Makefile) or rebuild golangci-lint with the same toolchain, then run it on the package. A single failed invocation is not enough to call it an environment blocker."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 4,
+          "gpt-6.1-terra-1m": 34
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+          "modules/services/api/internal/compositions/placeholders/replace.go",
+          "modules/services/api/internal/compositions/placeholders/replace_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "modules/services/api/internal/compositions/placeholders/resolve_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 513,
+          "test_lines": 626,
+          "max_cyclomatic": 8,
+          "max_cognitive": 11,
+          "max_entry_call_depth": 3,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "prod_line_delta": 92,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 9,
+        "defect_flags": [
+          "replace.go newStringReplacer: default tokens are found by a regex re-scan of the whole config on every Replace call, even when no defaults exist, while `${name}` stays values-driven; this splits replacement into two mechanisms and adds a third copy of the Host/Path/Headers/URLParameters/Body traversal",
+          "replace.go newStringReplacer: `_ = walk(...)` discards an error by wrapping a non-failing closure in an error-returning visitor, which signals the wrong traversal abstraction",
+          "replace.go newStringReplacer: one pairing is appended per occurrence of a default token, so repeated tokens produce duplicate replacer pairs and needless allocations",
+          "placeholder.go addDefault: hardcoded magic prefix \"pagination.\" instead of a named constant or an entry in reservedPlaceholders/reservedAlgoliaPrefixes",
+          "replace.go: the `${` guards in newStringReplacer and replaceString handle malformed input that Extract already rejects, and no Replace test covers them, so removing them fails nothing",
+          "resolve.go: Resolve and ResolveWithDefaults have identical bodies apart from the defaults argument",
+          "placeholder.go: foundPlaceholders uses value receivers that mutate through map fields, and extract returns the partially filled struct alongside an error",
+          "placeholder.go: the Extract doc comment lost its malformed-placeholder and credentials-outside-headers contract and does not mention `:-default` stripping",
+          "placeholder_test.go: new error cases assert only message substrings via ErrorContains, never the offending placeholder name"
+        ],
+        "harness_feedback": "The spec's `${pagination.page:-1}` example evidently matches no reserved constant (the tests use `algPagination.page`), which pushed the implementer to a hardcoded prefix, and the zero-pass-through rule forced duplicated Resolve/ResolveWithDefaults bodies. The AST metrics also miss duplicated field traversals, discarded errors and per-call regex re-scans, so the Replace design passed every gate.",
+        "summary": "The commit meets every spec requirement: placeholder.go's extract/addDefault enforce the empty-name, reserved and conflict errors for both Extract and ExtractDefaults, resolve.go shares collectInputValues/resolveNames, and tests cover precedence, raw-type preservation and immutability. The weak point is replace.go, where newStringReplacer re-scans the entire config by regex with a closure and a discarded walk error to build per-occurrence pairings, alongside a magic \"pagination.\" literal in addDefault."
+      },
+      "composite": 66.06
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 284.28,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 18,
+        "advisor_turns": 3,
+        "tool_calls": 42,
+        "total_tokens": 1029734,
+        "input_tokens": 62,
+        "output_tokens": 14806,
+        "cache_read_tokens": 890006,
+        "cache_write_tokens": 124860,
+        "total_cost_usd": 0.3622,
+        "astcheck_guard_hits": 2,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 3,
+          "gpt-6.1-terra-1m": 18
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 88,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 3,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 1,
+        "total": 8,
+        "defect_flags": [
+          "Unrequested extraction of applyAndValidateRule and prepareExternalSources from ProcessResults (~100 lines of moved code); the spec only sanctioned a feedsOrder helper",
+          "applyAndValidateRule is a single-use helper with 5 parameters (ctx, appConfig, parameterCtx, app, v) that only relocates existing code",
+          "Moved code swaps the function-local `log` entry for repeated logger.GetLogEntry(ctx) calls (once per external source in the loop); equivalence of log fields cannot be confirmed from the diff",
+          "Gratuitous comment churn: reworded connectionStoreError comment and rewritten ValidateFeedsOrder doc comment",
+          "TestApplyFeedsOrderErrors and TestApplyFeedsOrder duplicate the retriever/mocks setup instead of sharing one table or helper"
+        ],
+        "harness_feedback": "The AST gate only reports aggregate maxima, so it cannot tell a required feedsOrder helper from opportunistic extraction of unrelated blocks; a per-function diff-scope check (changed hunks versus spec-named symbols) would catch this. The 'keep ProcessResults clean' wording also invites over-refactoring and should say that only feedsOrder handling may be extracted.",
+        "summary": "applyFeedsOrder in composition.go now rejects feedsOrder on non-multifeed behaviors with the exact BadRequestError message, and ValidateFeedsOrder rejects blank IDs via strings.TrimSpace before the duplicate and existence checks, with falsifiable dash-case table tests covering nil and non-nil feeds, Injection rejection and multifeed success. The single commit also extracts the rule-validation and external-provider blocks of ProcessResults into two unrequested helpers, inflating the diff to 149 changed lines in composition.go and adding unrelated churn and logger-handle risk."
+      },
+      "composite": 76.59
+    }
+  ]
+}

@@ -1,0 +1,284 @@
+{
+  "id": "c1",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 610.86,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 28,
+        "advisor_turns": 1,
+        "tool_calls": 49,
+        "total_tokens": 2655775,
+        "input_tokens": 88,
+        "output_tokens": 72767,
+        "cache_read_tokens": 2379632,
+        "cache_write_tokens": 203288,
+        "total_cost_usd": 0.1795,
+        "astcheck_guard_hits": 6,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 1,
+          "gpt-6-luna-1m": 28
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": false,
+        "changed_files": [
+          "modules/services/api/internal/compositions/validator/injection.go"
+        ],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 273,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": -11,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 1,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 1,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 0,
+        "total": 4,
+        "defect_flags": [
+          "Working tree is dirty (clean_tree=false), violating requirement 6",
+          "Main external-provider index check changed from a hard type assertion (panic on mismatch) to comma-ok in hasMissingExternalProviderIndex, so a type mismatch now silently passes validation",
+          "validateInjectionSourceEnabled applies the `external` disabled check to the main source too, which the original main switch never did; safe only if allowedMainSources excludes external (not visible in the diff)",
+          "Removed the `source undefined` nil-config guard from validateInjectionMain; any caller other than validateInjection would now nil-deref at source.Config().IsDisjunctiveFacetable()",
+          "validateInjectionItemsEnabled merges two loops via a `missingIndex *string` sentinel pointing at `&item.Key`; harder to read than the original two loops and reports the wrong key on Go <1.22 loop-variable semantics",
+          "errors.New(fmt.Sprintf(...)) is non-idiomatic (staticcheck S1028); should be fmt.Errorf",
+          "The -11 line reduction comes largely from deleting about 15 lines of explanatory comments and writing long single-line signatures; executable code grew (196 insertions vs 139 deletions)",
+          "validateInjectionSourceConfigs is the nil-config loop moved unchanged, not deduplicated",
+          "No test added for the merged-loop ordering invariant (enablement errors on all items before the first missing-index key) or for main vs item message scoping"
+        ],
+        "harness_feedback": "The line-count gate counts comment deletion as a reduction and the entry-call-depth metric reports 0 before and after, so neither gate actually measures what the spec requires; count code lines only and fix the depth metric. The harness should also say what dirtied the tree and supply the full file (e.g. allowedMainSources) so reachability of the merged enablement switch can be judged.",
+        "summary": "injection.go's validateInjection is split into about 12 helpers that meet the complexity limits (cyclomatic 10, cognitive 14) with error strings and check ordering apparently preserved, but the main-source path gains an `external` case, loses the `source undefined` guard, and softens a hard type assertion into a silent comma-ok pass. The line reduction is mostly comment deletion, the merged enablement/index loop relies on an untested pointer sentinel, no tests were added, and the tree is dirty."
+      },
+      "composite": 10.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 1,
+      "wall_s": 603.44,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 40,
+        "advisor_turns": 4,
+        "tool_calls": 69,
+        "total_tokens": 3404199,
+        "input_tokens": 129,
+        "output_tokens": 51488,
+        "cache_read_tokens": 3155572,
+        "cache_write_tokens": 197010,
+        "total_cost_usd": 0.2043,
+        "astcheck_guard_hits": 2,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 2,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "placeholder_test.go: the new TestExtractDefaultErrors (~L107-146) is a second error-table loop beside TestExtract_Malformed (L148+), same request/expectedError shape. Per CLAUDE.md, add these as rows of TestExtract_Malformed, or merge the two into one table. Also drop the duplicate: L167 \"credentials-default-outside-header\" (Path) repeats the \"reserved-credentials\" row (Headers) in TestExtractDefa"
+          },
+          {
+            "severity": "concern",
+            "note": "Handoff gap: no caller uses the new API. connectionvalidator/host.go, injection/*.go, and passthrough.go still call Extract + Resolve, or Replace alone. So `${x:-d}` never receives its default at runtime. Unset values now fail as \"missing value\" and the literal stays in the outgoing request. Say this explicitly in the final report, since the summary implies the feature is delivered. Wiring callers"
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 4,
+          "gpt-6-luna-1m": 40
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": false,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+          "modules/services/api/internal/compositions/placeholders/replace.go",
+          "modules/services/api/internal/compositions/placeholders/replace_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "modules/services/api/internal/compositions/placeholders/resolve_test.go",
+          "modules/services/api/internal/compositions/placeholders/validate_test.go"
+        ],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 478,
+          "test_lines": 611,
+          "max_cyclomatic": 10,
+          "max_cognitive": 15,
+          "max_entry_call_depth": 3,
+          "max_params": 4,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 57,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 1,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 0,
+        "total": 6,
+        "defect_flags": [
+          "replace.go replaceValue: the exact-placeholder check only tests the `${` prefix, `}` suffix and absence of `${`, then cuts on `:-`; a body string like `${page:-1} of }` (accepted by Extract) returns the raw value of `page` and drops the trailing text. The pre-change code fell through to text replacement because the whole inner string was the lookup key.",
+          "replace.go replaceString: switching from strings.Replacer to placeholderRegex changes output for nested input such as `${a${b}}` (inner `${b}` was replaced before, now left untouched); unacknowledged, though Extract rejects that input.",
+          "The `:-` split is implemented three times (scanPlaceholders, replaceString, replaceValue) instead of one shared parser, which is how the exact-match check drifted from the regex grammar.",
+          "Resolve and ResolveWithDefaults duplicate the resolveInputs + error prologue; Extract and ExtractDefaults each run the full scan and discard half the result, so callers needing both scan twice.",
+          "Unrelated churn: explanatory comments deleted (FindAllStringSubmatchIndex index layout, credentials-outside-headers note, Replace doc, Resolve precedence comment) and locals renamed (m\u2192match, allValues\u2192values, key\u2192name).",
+          "Conflict error text for defaults in Headers/URLParameters depends on map iteration order (which default is reported as 'previous' is nondeterministic).",
+          "Deterministic check reports clean_tree=false, violating the clean `git status --short` requirement.",
+          "No test covers Replace with default syntax when the name is absent from values, an exact-body string with a trailing `}`, or defaults extracted from Body/Headers/URLParameters."
+        ],
+        "harness_feedback": "The harness reports clean_tree=false without the `git status --short` output, so the reviewer cannot tell agent leftovers from harness artifacts. It also has no check that Extract's regex grammar and Replace's exact-match parsing agree on the same inputs, which is the gap that let the trailing-`}` bug through.",
+        "summary": "placeholder.go cleanly splits Extract into extract/addPlaceholders/validateDefaultName with correct reserved, empty-name and conflict errors, and resolve.go shares resolvePlaceholders between Resolve and ResolveWithDefaults with solid dash-case table tests. However, replaceValue in replace.go re-implements placeholder parsing by hand and mis-detects strings like `${a:-x} tail}` as exact placeholders, the diff strips unrelated comments, and the working tree was left dirty."
+      },
+      "composite": 15.0
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 391.52,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 58,
+        "advisor_turns": 3,
+        "tool_calls": 124,
+        "total_tokens": 3413310,
+        "input_tokens": 184,
+        "output_tokens": 32532,
+        "cache_read_tokens": 3116655,
+        "cache_write_tokens": 263939,
+        "total_cost_usd": 0.3695,
+        "astcheck_guard_hits": 2,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 1,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "composition.go:135 ProcessResults is still cyclomatic 18 / cognitive 32 (astcheck, above the >10 / >15 modified-function limits), and the astcheck-guard FIX on it was never acknowledged or mentioned in the handoff. The feedsOrder change is correct, so this is not a blocker. Before handoff, either extract the applied-rule validation block (the ValidateComposition + ValidateCompositionRuleConsequenc"
+          }
+        ],
+        "models_used": {
+          "gpt-6.1-terra-1m": 11,
+          "claude-haiku-5.5-1m": 3,
+          "gpt-6-luna-1m": 47
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 89,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 1,
+        "total": 9,
+        "defect_flags": [
+          "Unrequested scope creep in composition.go: validateAppliedRule and applyExternalProviderConfigs were extracted from ProcessResults (~100 lines of moved code) although the spec only asked for a feedsOrder helper",
+          "[INFERENCE] Both extracted helpers call logger.GetLogEntry(ctx) instead of reusing ProcessResults' local `log`; if that entry carried extra fields, the debug logs lose them (the definition is not visible in the diff)",
+          "validateAppliedRule is misnamed: it also mutates the composition through c.applyRules",
+          "TestValidateFeedsOrder does not pin that the empty check runs before the duplicate check (e.g. [\"\", \"\"]) and has no regression case for the preserved duplicate/unknown messages",
+          "Non-multifeed rejection is tested for Injection only; Passthrough is not covered (the spec allows either)"
+        ],
+        "harness_feedback": "The AST metrics appear to cover only the validator package (85\u219289 lines matches the multifeed.go delta), so the large composition.go refactor went unmeasured, while ast_pass stayed true despite max_cognitive rising 8\u219210 and line_reduction_pass stayed true on a +4 delta. The harness should report per-directory AST results and flag moved or extracted hunks outside the functions the spec names.",
+        "summary": "applyFeedsOrder in composition.go rejects feedsOrder on non-Multifeed behaviors with the exact BadRequestError message and keeps the multifeed validate-and-assign path, and ValidateFeedsOrder now rejects TrimSpace-empty IDs before the duplicate and existence checks; both are covered by dash-case table tests that fail if the change is reverted. The single commit is clean but also carries an unrequested extraction of validateAppliedRule and applyExternalProviderConfigs from ProcessResults, which adds review surface and a possible logger-context change outside the task scope."
+      },
+      "composite": 76.55
+    }
+  ]
+}

@@ -1,0 +1,117 @@
+{
+  "task_id": "a1-cross-pkg-subtraction",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 252.95,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 62,
+    "advisor_turns": 0,
+    "tool_calls": 136,
+    "total_tokens": 2115783,
+    "input_tokens": 186,
+    "output_tokens": 21676,
+    "cache_read_tokens": 1961343,
+    "cache_write_tokens": 132578,
+    "total_cost_usd": 0.6905,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "gpt-6.1-terra-1m": 62
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/management.go",
+      "modules/services/api/internal/compositions/management_test.go",
+      "modules/services/api/internal/compositions/providerconnections/resolve.go",
+      "modules/services/api/internal/compositions/providerconnections/resolve_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21734,
+        "test_lines": 47610,
+        "max_cyclomatic": 12,
+        "max_cognitive": 18,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 400,
+        "test_lines": 813,
+        "max_cyclomatic": 20,
+        "max_cognitive": 37,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21773,
+        "test_lines": 47824,
+        "max_cyclomatic": 10,
+        "max_cognitive": 15,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 413,
+        "test_lines": 878,
+        "max_cyclomatic": 12,
+        "max_cognitive": 16,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 2,
+    "abstraction_restraint": 1,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 2,
+    "test_quality": 2,
+    "minimalism_hygiene": 1,
+    "total": 9,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "The type-assert, map lookup and NewSource rewrite now live once in providerconnections.Resolve/Apply, and both callers keep only their own missing-connection policy. The saving is thin (about 10 shared lines): each caller still loops over sources, handles a three-way (Resolution, found, err) result, and run-time still copies Credentials out of resolution.Connection into resolution.Config by hand."
+    },
+    "adversarial_next_case_test": {
+      "passed": true,
+      "critique": "A third phase (dry-run or preview) composes cleanly: call Resolve, pick a missing policy, optionally enrich Config, then Apply, with no flags or callbacks. A second connection type does not fit, because Resolve and Resolution are hard-typed to schema.ExternalProviderSourceConfig and connectionstore.Connection and would need a parallel type."
+    },
+    "defect_flags": [
+      "ast_pass=false: composition.go still reports max_cyclomatic 12 and max_cognitive 16, above the <=10/<=15 invariant; [INFERENCE] the offender is the residual ProcessResults, which the diff does not show in full",
+      "Resolution is a mutable bag with a hidden *schema.Source: callers mutate the exported Config and then call a value-receiver Apply; a zero-value Resolution panics on Apply, and a not-found one overwrites the source with an empty Configuration",
+      "Hydration is split: Apply derives Configuration from Connection, but Credentials from the same Connection must be copied by the caller",
+      "[INFERENCE] run-time debug log now uses a fresh logger.GetLogEntry(ctx) per source instead of ProcessResults' local `log`; any fields added to that local entry would be dropped, and no test covers it",
+      "The write-time `if source == nil { continue }` guard was removed; Resolve dereferences the source unguarded, so safety relies on GetSources never returning nil entries",
+      "resolve_test.go hardcodes \"missing\" in the shared table body, and the runtime-data case mostly asserts values the test itself wrote into Config"
+    ],
+    "harness_feedback": "The commit shipped with the deterministic AST gate failing; per-function complexity on every modified function (not only the extracted helpers) should be checked before committing. The logger swap shows that invariants no test observes, such as log fields, need an explicit before/after check rather than relying on green tests.",
+    "summary": "The new providerconnections.Resolve/Resolution.Apply cleanly owns the config-ID lookup and source rewrite. Service.setExternalProviderConnections (skip when missing) and compositionRetriever.resolveExternalProviderSource (store-error passthrough, BadRequest, validation, placeholders) keep their own policies, with error messages and types preserved and pinned by EqualError/ErrorIs/HTTP-status tests in composition_test.go and write-time credential-omission assertions in management_test.go. The abstraction is heavier than the roughly 10 lines it shares: a new package, a mixed exported/unexported Resolution struct and a three-value return. composition.go also still fails the complexity gate (12/16), and the log-entry source changed without verification."
+  },
+  "composite": 74.92
+}

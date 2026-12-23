@@ -1,0 +1,70 @@
+{
+  "workflow_id": "m1",
+  "task_id": "t1-refactor",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m1-t1-refactor",
+  "exit_code": 0,
+  "wall_seconds": 596.25,
+  "telemetry": {
+    "input_tokens": 174669,
+    "output_tokens": 53454,
+    "cache_read_tokens": 1231475,
+    "cache_write_tokens": 0,
+    "total_tokens": 1459598,
+    "cost_usd": 1.5105,
+    "assistant_turns": 20,
+    "tool_calls": 28,
+    "written_lines": 1288,
+    "repeat_reads": 2,
+    "failed_checks": 2,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 20,
+        "tokens": 1459598,
+        "cost_usd": 1.51054
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "4a11a3450e refactor(api): simplify injection validator and remove duplicated checks"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": -8,
+    "before_ast": {
+      "prod_lines": 284,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 276,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 3.98,
+    "net_diff_lines": 324
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [],
+    "summary": "Clean refactor of modules/services/api/internal/compositions/validator/injection.go that brings max cyclomatic/cognitive complexity from 56/93 down to 10/14 and trims 8 production lines by consolidating source enablement (validateSourceEnabled), external-provider index checks (validateExternalProviderIndex), and facet validation (validateFacetsParam) while preserving all error types, messages, and check ordering verbatim in a single clean commit."
+  },
+  "composite_score": 69.15
+}

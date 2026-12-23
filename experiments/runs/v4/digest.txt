@@ -1,0 +1,74 @@
+Workflow: v4 | Wall: 340.5s | Cost: $0.845 | Tokens: 1459435
+Checks: build=True vet=True test=True lint=False
+Commits (3):
+  - 99afc3a refactor(indices): flatten delete and analyze complexity and add interactive mode and tests
+  - 32b54cf feat(indices): upgrade clear, copy, move, and config commands with interactive selection and completions
+  - 6f7626e feat(indices): add shared interactive resolver and completion helpers
+Churn: written=2339 net_diff=1878 ratio=1.25 failed_checks=0 repeat_reads=0
+AST (pkg/cmd/indices): prod_lines=2217 test_lines=1327 max_cyclo=14 tot_cyclo=300 max_cognit=19 tot_cognit=319 max_depth=7 func_params=6 closures=15 passthrough=2 generics=0 interfaces=1 interactive_refs=8 sdk_meta_refs=6
+Anomalies:
+  - none
+Diff stat:
+pkg/cmd/indices/analyze/analyze.go        | 351 ++++++++++++++++--------------
+ pkg/cmd/indices/analyze/analyze_test.go   |  48 ++++
+ pkg/cmd/indices/clear/clear.go            |  41 +++-
+ pkg/cmd/indices/clear/clear_test.go       |  41 ++++
+ pkg/cmd/indices/config/export/export.go   |  42 ++--
+ pkg/cmd/indices/config/import/import.go   |  64 +++---
+ pkg/cmd/indices/copy/copy.go              |  76 +++++--
+ pkg/cmd/indices/copy/copy_test.go         |  47 ++++
+ pkg/cmd/indices/delete/delete.go          | 329 +++++++++++++++-------------
+ pkg/cmd/indices/delete/delete_test.go     |  47 ++++
+ pkg/cmd/indices/internal/internal_test.go | 351 ++++++++++++++++++++++++++++++
+ pkg/cmd/indices/internal/select.go        | 192 ++++++++++++++++
+ pkg/cmd/indices/internal/suggest.go       | 158 +++++++++++
+Diff excerpt:
+diff --git a/pkg/cmd/indices/analyze/analyze.go b/pkg/cmd/indices/analyze/analyze.go
+index 3e4275f..913efd2 100644
+--- a/pkg/cmd/indices/analyze/analyze.go
++++ b/pkg/cmd/indices/analyze/analyze.go
+@@ -4,17 +4,19 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"sort"
++	"strings"
+ 
+ 	"github.com/MakeNowJust/heredoc"
+ 	"github.com/algolia/algoliasearch-client-go/v4/algolia/search"
+ 	"github.com/spf13/cobra"
+ 
+ 	"github.com/algolia/cli/internal/analyze"
++	idxinternal "github.com/algolia/cli/pkg/cmd/indices/internal"
+ 	"github.com/algolia/cli/pkg/cmdutil"
+ 	"github.com/algolia/cli/pkg/config"
++	"github.com/algolia/cli/pkg/interactive"
+ 	"github.com/algolia/cli/pkg/iostreams"
+ 	"github.com/algolia/cli/pkg/printers"
+-	"github.com/algolia/cli/pkg/validators"
+ )
+ 
+ type StatsOptions struct {
+@@ -22,6 +24,7 @@ type StatsOptions struct {
+ 	IO     *iostreams.IOStreams
+ 
+ 	SearchClient func() (*search.APIClient, error)
++	Prompter     interactive.Prompter
+ 
+ 	Index        string
+ 	BrowseParams search.BrowseParamsObject
+@@ -37,13 +40,14 @@ func NewAnalyzeCmd(f *cmdutil.Factory) *cobra.Command {
+ 		IO:           f.IOStreams,
+ 		Config:       f.Config,
+ 		SearchClient: f.SearchClient,
++		Prompter:     f.Prompter,
+ 		PrintFlags:   cmdutil.NewPrintFlags(),
+ 	}
+ 
+ 	cmd := &cobra.Command{
+-		Use:               "analyze <index>",
+-		Args:              validators.ExactArgs(1),
+-		ValidArgsFunction: cmdutil.IndexNames(opts.SearchClient),
++		Use:               "analyze [index]",
++		Args:              cobra.MaximumNArgs(1),
++		ValidArgsFunction: idxinternal.CompleteIndexArgs(opts.SearchClient, 1),
+ 		Annota

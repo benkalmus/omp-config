@@ -1,0 +1,227 @@
+{
+  "workflow_id": "m3",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/metis/workflows/m3",
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks_total": 3,
+  "tasks_passed": 2,
+  "avg_judge": 7.0,
+  "total_defects": 3,
+  "total_wall_seconds": 1205.91,
+  "total_cost_usd": 3.0108,
+  "total_tokens": 2135986,
+  "avg_composite": 59.65,
+  "tasks": {
+    "t3-change": {
+      "workflow_id": "m3",
+      "task_id": "t3-change",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m3-t3-change",
+      "exit_code": 0,
+      "wall_seconds": 236.03,
+      "telemetry": {
+        "input_tokens": 105230,
+        "output_tokens": 13097,
+        "cache_read_tokens": 639382,
+        "cache_write_tokens": 0,
+        "total_tokens": 757709,
+        "cost_usd": 0.6081,
+        "assistant_turns": 17,
+        "tool_calls": 27,
+        "written_lines": 497,
+        "repeat_reads": 0,
+        "failed_checks": 1,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 17,
+            "tokens": 757709,
+            "cost_usd": 0.60807
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "cc3c2fcdf9 fix(compositions): reject feedsOrder on non-multifeed compositions and empty feed IDs"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 4,
+        "before_ast": {
+          "prod_lines": 85,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 500,
+          "test_lines": 1519,
+          "max_cyclomatic": 18,
+          "max_cognitive": 32,
+          "max_entry_call_depth": 1,
+          "func_param_count": 0,
+          "closure_count": 3,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 2.17,
+        "net_diff_lines": 229
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "Clean, exact implementation: `compositionRetriever.applyFeedsOrder` rejects non-`*schema.Multifeed` compositions with the exact `BadRequestError` while preserving multifeed validation, and `validator.ValidateFeedsOrder` rejects empty/whitespace feed IDs before duplicate and existence checks. Both packages add thorough, falsifiable table-driven tests with dash-case subtests in a single clean commit passing build, vet, tests, and AST checks."
+      },
+      "composite_score": 92.36
+    },
+    "t2-feature": {
+      "workflow_id": "m3",
+      "task_id": "t2-feature",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m3-t2-feature",
+      "exit_code": 0,
+      "wall_seconds": 367.1,
+      "telemetry": {
+        "input_tokens": 136730,
+        "output_tokens": 29299,
+        "cache_read_tokens": 449299,
+        "cache_write_tokens": 0,
+        "total_tokens": 615328,
+        "cost_usd": 0.9171,
+        "assistant_turns": 12,
+        "tool_calls": 26,
+        "written_lines": 1154,
+        "repeat_reads": 6,
+        "failed_checks": 1,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 12,
+            "tokens": 615328,
+            "cost_usd": 0.91708
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "16ab05458c feat(placeholders): add default-value syntax for custom placeholders"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 121,
+        "before_ast": {
+          "prod_lines": 421,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "func_param_count": 1
+        },
+        "after_touched_ast": {
+          "prod_lines": 441,
+          "test_lines": 757,
+          "max_cyclomatic": 8,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 3,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.8,
+        "net_diff_lines": 642
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "Cleanly implements ${name:-default} syntax across Extract, ExtractDefaults, ResolveWithDefaults, and Replace while preserving all existing signatures, backward compatibility, raw-type body replacement, and immutability. Complexity improved (max cyclomatic 8, cognitive 10, zero closures/pass-throughs) with thorough table-driven tests and a single atomic commit."
+      },
+      "composite_score": 84.09
+    },
+    "t1-refactor": {
+      "workflow_id": "m3",
+      "task_id": "t1-refactor",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m3-t1-refactor",
+      "exit_code": 1,
+      "wall_seconds": 602.78,
+      "telemetry": {
+        "input_tokens": 154811,
+        "output_tokens": 62621,
+        "cache_read_tokens": 545517,
+        "cache_write_tokens": 0,
+        "total_tokens": 762949,
+        "cost_usd": 1.4856,
+        "assistant_turns": 13,
+        "tool_calls": 19,
+        "written_lines": 1362,
+        "repeat_reads": 1,
+        "failed_checks": 0,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 13,
+            "tokens": 762949,
+            "cost_usd": 1.48558
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 0,
+        "commit_messages": [],
+        "clean_tree": false,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": false,
+        "prod_line_delta": 1,
+        "before_ast": {
+          "prod_lines": 284,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 285,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 0,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1362.0,
+        "net_diff_lines": 0
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 0,
+        "no_silent_fallbacks": 0,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 0,
+        "total": 1,
+        "defect_flags": [
+          "no_commits_and_dirty_tree: 0 commits landed and clean_tree is false",
+          "empty_diff: git diff is empty, preventing verification of behavioral invariance and error handling in validator/injection.go",
+          "line_reduction_failed: prod_lines increased from 284 to 285 (prod_line_delta=+1, line_reduction_pass=false)"
+        ],
+        "summary": "The task is incomplete: 0 commits were created with a dirty working tree and an empty git diff, leaving the refactoring of validator/injection.go unreviewable. Although build, vet, tests, and astcheck pass on the working tree (reducing max cyclomatic from 56 to 10 and max cognitive from 93 to 14), the required net production line reduction failed (prod_lines grew from 284 to 285, prod_line_delta=+1)."
+      },
+      "composite_score": 2.5
+    }
+  }
+}

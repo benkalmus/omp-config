@@ -1,0 +1,119 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 465.88,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 60,
+    "advisor_turns": 2,
+    "tool_calls": 82,
+    "total_tokens": 3230844,
+    "input_tokens": 188,
+    "output_tokens": 28013,
+    "cache_read_tokens": 2992433,
+    "cache_write_tokens": 210210,
+    "total_cost_usd": 0.1802,
+    "astcheck_guard_hits": 23,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 5,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Task is not landed. Your own eval shows 6fad88cf04 contains only 4 files; placeholder_test.go and replace_test.go edits are uncommitted, and git status is not clean. Amend or recommit so one commit holds all changes (including the test files), then confirm `git status --short` is empty."
+      },
+      {
+        "severity": "blocker",
+        "note": "Entry-call depth is 4, above the required <=3. Chain: Extract (placeholder.go:33) \u2192 extract (:50) \u2192 collect (:75) \u2192 validatePlaceholder (:89) \u2192 reserved (:109). Fix: inline reserved's two checks into validatePlaceholder (single caller, so it's not a real helper). Re-run astcheck and confirm max_entry_call_depth <= 3."
+      },
+      {
+        "severity": "concern",
+        "note": "Tests violate CLAUDE.md's table-test rule. The new cases in placeholder_test.go:75 (TestExtractDefaultsAndNames) and :98 (TestExtractDefaults_Errors) should be rows in the existing TestExtract and TestExtract_Malformed tables, which already exercise the shared validation. The error rows use bare require.Error, so they assert nothing about the message. Assert the exact messages instead (conflicting defaults / reserved / empty name). Also restore the stripped comment in resolve.go (\"Filter only the requested placeholders...\") since it's still valid."
+      },
+      {
+        "severity": "concern",
+        "note": "placeholder.go:99-101 is dead code. Every entry in reservedPlaceholders (credentials.authKey, algPagination.*, algQueryParams.*) already has a prefix in reservedAlgoliaPrefixes, so the prefix loop at :102-106 subsumes it. Delete the slices.Contains branch. Keep one error site. Right now the same fmt.Errorf is duplicated across two branches, so that's also the place to consolidate."
+      },
+      {
+        "severity": "concern",
+        "note": "Before handing off, run `git status --short` from the repo root and include its output. The commit draft's \"Selected: nothing\" only covers the Main-scope edits, so it doesn't prove the worktree is clean. The task requires a clean status, and the transcript never shows that check."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 2,
+      "gpt-6-luna-1m": 60
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/placeholder.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+      "modules/services/api/internal/compositions/placeholders/replace.go",
+      "modules/services/api/internal/compositions/placeholders/replace_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go",
+      "modules/services/api/internal/compositions/placeholders/resolve_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 483,
+      "test_lines": 503,
+      "max_cyclomatic": 9,
+      "max_cognitive": 11,
+      "max_entry_call_depth": 3,
+      "max_params": 4,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "prod_line_delta": 62,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 1,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 1,
+    "total": 6,
+    "defect_flags": [
+      "replace.go replaceValue: the whole-string check only tests HasPrefix \"${\" and HasSuffix \"}\" and then cuts on the first \":-\", so a body string like \"${page:-1}-${size}\" returns the raw value of page and drops the rest; before this diff such strings fell through to text replacement",
+      "placeholder.go validatePlaceholder: only reservedAlgoliaPrefixes is checked for defaults, never reservedPlaceholders; the spec's `${pagination.page:-1}` case is untested (test uses `algPagination.page` instead), so its rejection is unverified",
+      "resolve.go: Resolve and ResolveWithDefaults both forward to a private resolve; Resolve could call ResolveWithDefaults(names, inputs, nil) directly",
+      "placeholder.go: Extract and ExtractDefaults each run the full parse and discard half the result; collect takes 4 params with two out-param maps (max_params rose 3 to 4, ast_pass=false)",
+      "Tests: TestResolveWithDefaults is a single non-table case with no missing-value error path; no test for multi-placeholder body strings with defaults, defaults in headers/URL params, cross-field conflicts, or ExtractDefaults error paths",
+      "Tests: TestReplaceDoesNotMutateConfig would pass against the pre-change code, so it does not falsify the new behaviour",
+      "Commit subject 'refactor: simplify reserved placeholder validation' misdescribes a feature commit; explanatory comments in scanNames were removed as unrelated churn"
+    ],
+    "harness_feedback": "The deterministic checks have no adversarial case for body strings holding several placeholders where one has a default, and no check that the commit subject matches the task type. ast_pass=false is reported without saying which threshold failed (likely max_params=4 or the pre-existing spaced subtest), which makes it hard to attribute.",
+    "summary": "The commit adds ExtractDefaults, ResolveWithDefaults and regex-based replaceString with validation in validatePlaceholder, but replaceValue's exact-placeholder shortcut now misfires on multi-placeholder body strings and reservedPlaceholders is never consulted directly. Tests cover the happy paths and the listed error cases but miss that regression, and the single commit carries a misleading 'refactor' subject plus a redundant resolve wrapper."
+  },
+  "composite": 60.59
+}

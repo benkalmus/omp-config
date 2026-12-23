@@ -1,0 +1,11 @@
+{
+  "id": "c5",
+  "description": "Mid-tier Terra:high primary + Haiku:high cross-family advisor + scoped astcheck-guard with prod_lines + single-parser/clean-tree rules (no Luna handoff loop)",
+  "advisor": true,
+  "cli_args": [
+    "--model",
+    "github-copilot/gpt-6.1-terra-1m",
+    "--thinking",
+    "high"
+  ]
+}

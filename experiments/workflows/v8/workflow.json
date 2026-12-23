@@ -1,0 +1,7 @@
+{
+  "id": "v8",
+  "wave": 2,
+  "name": "Neon Architect -> Prewalk Helium + Depth-3 AST Gate + Zero-Search Verifier",
+  "hypothesis": "Upgrades Wave 1's fastest winner (v4) with an explicit depth <= 3 AST gate and a read-only zero-bash Gemini Helium falsifier-check agent that reads only a single pre-assembled bundle (eliminating v2's slow repo-scanning verifier).",
+  "cli_args": ["--prewalk", "--prewalk-into", "github-copilot/gemini-helium"]
+}

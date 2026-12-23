@@ -1,0 +1,7 @@
+{
+  "id": "r2-architect",
+  "description": "Explicit on-demand architect agent (@slow = gpt-6.1-sol-1m:high) producing 5-part subtraction blueprint before Haiku edits",
+  "advisor": true,
+  "cli_args": [],
+  "prompt_prefix": "Before editing any file, spawn the read-only `architect` subagent (`agent: \"architect\"`) on this task to produce the 5-part subtraction blueprint (ownership & deletions, exact signatures, rule-conflict resolution, invariants, and ordered slices/tests). Wait for its blueprint, then implement strictly against it."
+}

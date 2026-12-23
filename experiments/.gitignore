@@ -1,0 +1,5 @@
+# Ignore raw session transcripts, large stdout/stderr logs, and compiled binaries
+sessions/
+*.jsonl
+*.log
+bench/astcheck/astcheck

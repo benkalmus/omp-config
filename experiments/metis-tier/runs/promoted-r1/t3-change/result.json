@@ -1,0 +1,149 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 590.36,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 39,
+    "advisor_turns": 6,
+    "tool_calls": 55,
+    "total_tokens": 3250953,
+    "input_tokens": 108,
+    "output_tokens": 42756,
+    "cache_read_tokens": 3060849,
+    "cache_write_tokens": 147240,
+    "total_cost_usd": 0.4672,
+    "astcheck_guard_hits": 4,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "`composition/composition_test.go:621` only covers a valid multifeed override. Removing `validator.ValidateFeedsOrder` from `composition.go:253` would still pass the new tests, despite the requirement to preserve runtime validation. Add a table-driven ProcessResults failure test for duplicate and unknown feed IDs, asserting BadRequest and the existing wrapped messages."
+      },
+      {
+        "severity": "concern",
+        "note": "`composition/composition_test.go:661` duplicates the rejection harness at line 555: both run ProcessResults and assert the same BadRequest status and message. Add `feedsOrder` and expected-message fields to the existing table and put the duplicate/unknown multifeed cases there; keep the success test separate."
+      }
+    ],
+    "models_used": {
+      "gpt-6.1-terra-1m": 6,
+      "claude-haiku-5.5-1m": 39
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [],
+      "single_use_structs": [],
+      "functions": [
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "CompositionValidator.ValidateMultifeed",
+          "cyclomatic": 7,
+          "cognitive": 7,
+          "param_count": 5,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "ValidateFeedsOrder",
+          "cyclomatic": 5,
+          "cognitive": 8,
+          "param_count": 2,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "CompositionValidator.ValidateMultifeedSearchParams",
+          "cyclomatic": 4,
+          "cognitive": 5,
+          "param_count": 3,
+          "exported": true,
+          "pass_through": false
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [],
+      "single_use_structs": [],
+      "functions": [
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "CompositionValidator.ValidateMultifeed",
+          "cyclomatic": 7,
+          "cognitive": 7,
+          "param_count": 5,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "ValidateFeedsOrder",
+          "cyclomatic": 6,
+          "cognitive": 10,
+          "param_count": 2,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "CompositionValidator.ValidateMultifeedSearchParams",
+          "cyclomatic": 4,
+          "cognitive": 5,
+          "param_count": 3,
+          "exported": true,
+          "pass_through": false
+        }
+      ]
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [
+      "minor: ValidateFeedsOrder cognitive complexity rose 8->10 (cyclomatic 5->6) from the inline empty-ID guard",
+      "minor: the two new composition tests duplicate the const block and multifeed builder setup instead of sharing them",
+      "minor: TestValidateFeedsOrder has only rejection cases, no valid-order control row"
+    ],
+    "harness_feedback": "The AST snapshots cover only validator/multifeed.go (test_lines 0, no composition.go functions), so the spec's ProcessResults complexity, call-depth and pass-through constraints on applyFeedsOrder are not checked deterministically. The check results also do not show whether `go test -race` or the two `astcheck -dir` runs were executed.",
+    "summary": "composition.go moves the feedsOrder handling into a small `applyFeedsOrder` helper that returns the exact required BadRequestError for non-Multifeed behaviors and keeps the multifeed validation wrap and assignment unchanged; `ValidateFeedsOrder` rejects `strings.TrimSpace(feedID) == \"\"` before the duplicate and existence checks, with the existing messages verbatim. The tests are dash-case tables asserting the exact error text and HTTP 400 for injection and passthrough, plus a multifeed success test asserting the applied FeedsOrder and empty/whitespace rows for nil and non-nil feeds; the new-behavior rows would fail if the production change were reverted, all in one in-scope commit."
+  },
+  "composite": 71.88
+}

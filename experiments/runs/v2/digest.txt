@@ -1,0 +1,10 @@
+Workflow: v2 | Wall: 600.7s | Cost: $1.6379 | Tokens: 2186632
+Checks: build=True vet=True test=True lint=False
+Commits (0):
+Churn: written=3802 net_diff=0 ratio=3802.0 failed_checks=0 repeat_reads=0
+AST (pkg/cmd/indices): prod_lines=2285 test_lines=1221 max_cyclo=13 tot_cyclo=326 max_cognit=24 tot_cognit=334 max_depth=5 func_params=0 closures=17 passthrough=0 generics=0 interfaces=0 interactive_refs=6 sdk_meta_refs=6
+Anomalies:
+  - tool_err:read: Path 'pkg/cmdutil/completion.go' not found
+Diff stat:
+
+Diff excerpt:

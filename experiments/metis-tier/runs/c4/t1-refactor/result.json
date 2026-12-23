@@ -1,0 +1,80 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 728.98,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 28,
+    "advisor_turns": 1,
+    "tool_calls": 52,
+    "total_tokens": 2447030,
+    "input_tokens": 88,
+    "output_tokens": 82996,
+    "cache_read_tokens": 2114332,
+    "cache_write_tokens": 249614,
+    "total_cost_usd": 0.3748,
+    "astcheck_guard_hits": 6,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 1,
+      "gpt-6.1-terra-1m": 7,
+      "gpt-6-luna-1m": 21
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 306,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 22,
+    "line_reduction_pass": false,
+    "ast_pass": false
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 0,
+    "defect_flags": [
+      "No commits landed; spec requires exactly 1 atomic commit",
+      "Working tree is dirty (clean_tree=false) yet the diff and changed_files are empty, so no change is reviewable",
+      "go build, go vet and go test all reported failing",
+      "Production lines grew from 284 to 306 (+22); spec requires a net reduction",
+      "ast_pass=false despite max_cyclomatic 10 and max_cognitive 14 being within limits",
+      "Behavioral invariance (error strings, cmperrors.IndexNotFoundError, check ordering) cannot be verified with no diff",
+      "No test changes or evidence that existing tests pass"
+    ],
+    "harness_feedback": "The harness measured an after-AST state (306 lines) from an uncommitted tree but captured an empty diff and empty changed_files, so the reviewer sees metrics with no code. It should diff the working tree against the baseline when commits=0, and report why build/vet/test failed (compile error versus wrong directory or environment).",
+    "summary": "Nothing was committed and the supplied diff is empty, so no change to `validator/injection.go` can be reviewed, while build, vet and tests are all reported failing. The uncommitted state brings complexity within limits (cyclomatic 56 to 10, cognitive 93 to 14) but adds 22 production lines, violating the net-reduction requirement."
+  },
+  "composite": 0.0
+}

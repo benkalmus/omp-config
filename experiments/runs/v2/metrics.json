@@ -1,0 +1,143 @@
+{
+  "workflow_id": "v2",
+  "wave": 1,
+  "hypothesis": "Routing implementation to Gemini 4 Neon-1m (higher coding score than Carbon at lower cost) and replacing 4 @slow cold critics with a CPU AST gate + 1 pre-bundled Gemini Helium verifier cuts cost and wall-clock time by >60% while keeping an independent falsifier check.",
+  "wall_seconds": 600.7,
+  "exit_code": 1,
+  "edit_churn_ratio": 3802.0,
+  "ast_penalty": 215.3,
+  "telemetry": {
+    "session_files": 1,
+    "subagent_files": 0,
+    "assistant_turns": 24,
+    "input_tokens": 155904,
+    "output_tokens": 58285,
+    "cache_read_tokens": 1972443,
+    "cache_write_tokens": 0,
+    "total_tokens": 2186632,
+    "cost_usd": 1.6379,
+    "tool_calls": 97,
+    "edit_write_calls": 33,
+    "written_lines": 3802,
+    "failed_test_or_lint_calls": 0,
+    "tool_error_count": 1,
+    "repeated_file_reads": 0,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 24,
+        "tokens": 2186632,
+        "cost_usd": 1.6379
+      }
+    },
+    "anomalies": [
+      "tool_err:read: Path 'pkg/cmdutil/completion.go' not found"
+    ]
+  },
+  "git": {
+    "commit_count": 0,
+    "commits": [],
+    "added_lines": 0,
+    "deleted_lines": 0,
+    "net_diff_lines": 0,
+    "files_changed": [],
+    "dirty_tree": true,
+    "diff_stat": "",
+    "indices_diff_preview": ""
+  },
+  "checks": {
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "lint_pass": false,
+    "build_tail": "",
+    "vet_tail": "",
+    "test_tail": "hub.com/algolia/cli/pkg/cmd/indices/analyze\t2.371s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/clear\t2.636s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/config\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/export\t4.148s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/import\t3.712s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/copy\t3.215s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/delete\t4.331s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/internal\t3.393s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/list\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/move\t2.932s\n",
+    "lint_tail": "pkg/cmd/indices/config/export/export.go:166:13: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\tfmt.Fprintf(\n\t           ^\npkg/cmd/indices/config/import/import.go:232:13: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\tfmt.Fprintf(opts.IO.Out, \"%s Config successfully saved to '%s'\\n\", cs.SuccessIcon(), opts.Index)\n\t           ^\npkg/cmd/indices/list/list.go:86:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(io.ErrOut, \"error starting pager: %v\\n\", err)\n\t\t           ^\n3 issues:\n* errcheck: 3\n"
+  },
+  "ast": {
+    "root_dir": "/private/tmp/omp-cli-bench/worktrees/v2/pkg/cmd/indices",
+    "production_files": 14,
+    "test_files": 10,
+    "production_lines": 2285,
+    "test_lines": 1221,
+    "func_count": 70,
+    "max_cyclomatic": 13,
+    "total_cyclomatic": 326,
+    "max_cognitive": 24,
+    "total_cognitive": 334,
+    "max_rune_call_depth": 5,
+    "func_param_count": 0,
+    "func_field_count": 6,
+    "closure_count": 17,
+    "pass_through_count": 0,
+    "generic_type_count": 0,
+    "interface_count": 0,
+    "sdk_meta_refs": 6,
+    "interactive_refs": 6,
+    "hotspots": [
+      {
+        "file": "config/import/import.go",
+        "name": "NewImportCmd",
+        "line": 21,
+        "lines": 103,
+        "cyclomatic": 11,
+        "cognitive": 24,
+        "func_params": 0,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "delete/delete.go",
+        "name": "deleteOneIndex",
+        "line": 168,
+        "lines": 53,
+        "cyclomatic": 13,
+        "cognitive": 16,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "config/export/export.go",
+        "name": "NewExportCmd",
+        "line": 22,
+        "lines": 75,
+        "cyclomatic": 8,
+        "cognitive": 14,
+        "func_params": 0,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "delete/delete.go",
+        "name": "NewDeleteCmd",
+        "line": 34,
+        "lines": 79,
+        "cyclomatic": 7,
+        "cognitive": 13,
+        "func_params": 0,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "analyze/analyze.go",
+        "name": "populateBrowseParams",
+        "line": 116,
+        "lines": 38,
+        "cyclomatic": 8,
+        "cognitive": 12,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      }
+    ]
+  },
+  "judge": {
+    "readability": 6,
+    "abstraction_hygiene": 7,
+    "trajectory_efficiency": 2,
+    "commit_clarity": 1,
+    "overall": 3,
+    "summary": "Zero commits and zero net diff after writing 3802 lines over 601s with lint failing; AST shows clean abstractions but high cognitive complexity (24) and 17 closures."
+  }
+}

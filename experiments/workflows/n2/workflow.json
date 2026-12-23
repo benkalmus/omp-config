@@ -1,0 +1,7 @@
+{
+  "id": "n2",
+  "wave": 3,
+  "name": "N2: Spec-First + Commit-Per-Slice (locked neon-1m)",
+  "hypothesis": "Adding a compact upfront contract spec (local://spec.md) and committing one verified vertical slice at a time on top of N1 reduces edit churn and wasted rewrites on locked gemini-4-neon-1m.",
+  "cli_args": ["--model", "github-copilot/gemini-4-neon-1m", "--thinking", "medium"]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "c8",
+  "description": "Mid-tier MAI-Code-2:medium primary + Haiku:high cross-family advisor + c7 single-pass refactor/scoped astcheck-guard workflow",
+  "advisor": true,
+  "cli_args": [
+    "--model",
+    "github-copilot/mai-code-2",
+    "--thinking",
+    "medium"
+  ]
+}

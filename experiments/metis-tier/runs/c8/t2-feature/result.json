@@ -1,0 +1,86 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 1,
+  "wall_s": 608.42,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 32,
+    "advisor_turns": 1,
+    "tool_calls": 73,
+    "total_tokens": 2007048,
+    "input_tokens": 178219,
+    "output_tokens": 35087,
+    "cache_read_tokens": 1715841,
+    "cache_write_tokens": 77901,
+    "total_cost_usd": 0.2685,
+    "astcheck_guard_hits": 8,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 1,
+      "mai-code-2": 32
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 480,
+      "test_lines": 671,
+      "max_cyclomatic": 12,
+      "max_cognitive": 18,
+      "max_entry_call_depth": 4,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 59,
+    "line_reduction_pass": true,
+    "ast_pass": false
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 0,
+    "defect_flags": [
+      "no commits landed; spec requires 1 atomic commit",
+      "dirty working tree (clean_tree=false)",
+      "empty git diff: no reviewable change, so no requirement (Extract default stripping, ExtractDefaults, ResolveWithDefaults, Replace) can be verified",
+      "go build fails",
+      "go vet fails",
+      "go test fails",
+      "ast_pass=false: max_cyclomatic 12 (>10), max_cognitive 18 (>15, up from 17), max_entry_call_depth 4 (>3, up from 2)",
+      "evidence inconsistency: changed_files is empty yet after_ast shows +59 production lines and +215 test lines, so uncommitted work exists but was not captured"
+    ],
+    "harness_feedback": "The harness captured an empty diff and empty changed_files while the AST metrics show uncommitted work (+59 production, +215 test lines), so it should diff the working tree (including untracked files) against the base when there are no commits. It also reports build/vet/test as bare booleans; including the failure output would distinguish a broken implementation from an environment or path error.",
+    "summary": "Nothing was committed and the diff is empty, so none of the required placeholders changes (Extract, ExtractDefaults, ResolveWithDefaults, Replace) can be reviewed, and build, vet and tests all fail. The AST metrics for the uncommitted tree also breach the spec's limits (cyclomatic 12, cognitive 18, entry call depth 4), so every rubric dimension scores 0."
+  },
+  "composite": 0.0
+}

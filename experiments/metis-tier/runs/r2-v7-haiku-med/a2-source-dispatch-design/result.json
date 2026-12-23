@@ -1,0 +1,716 @@
+{
+  "task_id": "a2-source-dispatch-design",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 901.83,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 59,
+    "advisor_turns": 8,
+    "tool_calls": 82,
+    "total_tokens": 10675077,
+    "input_tokens": 156,
+    "output_tokens": 182374,
+    "cache_read_tokens": 10181901,
+    "cache_write_tokens": 310646,
+    "total_cost_usd": 1.3146,
+    "astcheck_guard_hits": 5,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Do not hand off yet: `injecteditemsearch.go:477` CreateTasks is still 17/21 and `:668` algoliaRetrievalTask is 13/24, above the explicit <=10/<=15 targets. Complete the task-boundary decomposition, verify entry depth <=3 for the touched entry points, rerun the suites/astcheck, and amend the local commit."
+      },
+      {
+        "severity": "blocker",
+        "note": "`injecteditemsearch.go:522-558` introduces a shadow task-builder carrying the call arguments, yet measured entry depth is now 7 (`mainsearch.go:428` is 4), contrary to the explicit <=3 target. The user pre-granted design choices and requested end-to-end execution, not an exception handoff. Flatten the task orchestration while sharing the actual retrieval mechanics, remeasure both entry points, and amend the commit."
+      }
+    ],
+    "models_used": {
+      "gpt-6.1-terra-1m": 8,
+      "claude-haiku-5.5-1m": 59
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": false,
+    "changed_files": [
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go",
+      "modules/services/api/internal/compositions/injection/mainsearch.go",
+      "modules/services/api/internal/compositions/injection/source_setup.go",
+      "modules/services/api/internal/compositions/injection/source_setup_test.go"
+    ],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "within_time_budget": false,
+    "before_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 25,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.RawJSON",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.UpdateNbHit",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "NewInjectionMainSearch",
+            "cyclomatic": 25,
+            "cognitive": 28,
+            "param_count": 17,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "getHitsPerPage",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 6,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.CreateTasks",
+            "cyclomatic": 17,
+            "cognitive": 30,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "createExternalItem",
+            "cyclomatic": 4,
+            "cognitive": 5,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          }
+        ]
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 20,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 1,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [
+          {
+            "file": "injecteditemsearch.go",
+            "name": "mainParams"
+          }
+        ],
+        "functions": [
+          {
+            "file": "injecteditemsearch.go",
+            "name": "newInjectedItemSearchSource",
+            "cyclomatic": 20,
+            "cognitive": 27,
+            "param_count": 19,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.UpdateNbHit",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "SetComposedRankingInfo",
+            "cyclomatic": 5,
+            "cognitive": 5,
+            "param_count": 4,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.RawJSON",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.String",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "AttributesToRetrieveForInjectedItems",
+            "cyclomatic": 10,
+            "cognitive": 14,
+            "param_count": 4,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.IncrementEvictedVariantFacetCount",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.CreateTasks",
+            "cyclomatic": 17,
+            "cognitive": 21,
+            "param_count": 6,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.createIntersectionTask",
+            "cyclomatic": 6,
+            "cognitive": 9,
+            "param_count": 7,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.algoliaRetrievalTask",
+            "cyclomatic": 15,
+            "cognitive": 30,
+            "param_count": 10,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "onResult",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 4,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "findResultSetsIntersection",
+            "cyclomatic": 4,
+            "cognitive": 3,
+            "param_count": 6,
+            "exported": false,
+            "pass_through": false
+          }
+        ]
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 4106,
+        "test_lines": 13081,
+        "max_cyclomatic": 7,
+        "max_cognitive": 13,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.RawJSON",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.UpdateNbHit",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "NewInjectionMainSearch",
+            "cyclomatic": 5,
+            "cognitive": 4,
+            "param_count": 17,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "parseAPIKeyQueryParams",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "mainHitsWindow",
+            "cyclomatic": 5,
+            "cognitive": 4,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "checkHitsPerPageLimit",
+            "cyclomatic": 4,
+            "cognitive": 1,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "mainOffset",
+            "cyclomatic": 5,
+            "cognitive": 4,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.newSource",
+            "cyclomatic": 6,
+            "cognitive": 5,
+            "param_count": 5,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.newRecommendSource",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.externalProviderSource",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 4,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.newSearchSource",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.mergeSearchParams",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "getHitsPerPage",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 6,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.CreateTasks",
+            "cyclomatic": 7,
+            "cognitive": 6,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.resultsTask",
+            "cyclomatic": 2,
+            "cognitive": 2,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.algoliaRetrievalTask",
+            "cyclomatic": 7,
+            "cognitive": 13,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.algoliaRetrievalSource",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "createExternalItem",
+            "cyclomatic": 4,
+            "cognitive": 5,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          }
+        ]
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 4106,
+        "test_lines": 13081,
+        "max_cyclomatic": 17,
+        "max_cognitive": 24,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "injecteditemsearch.go",
+            "name": "newInjectedItemSearchSource",
+            "cyclomatic": 6,
+            "cognitive": 2,
+            "param_count": 19,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "injectedExtraParams",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 6,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.recommendSource",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 7,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.externalObjectsSource",
+            "cyclomatic": 5,
+            "cognitive": 4,
+            "param_count": 7,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.externalProviderSource",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 7,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.searchSource",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 5,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.UpdateNbHit",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "SetComposedRankingInfo",
+            "cyclomatic": 5,
+            "cognitive": 5,
+            "param_count": 4,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.RawJSON",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.String",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "AttributesToRetrieveForInjectedItems",
+            "cyclomatic": 10,
+            "cognitive": 14,
+            "param_count": 4,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.IncrementEvictedVariantFacetCount",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.CreateTasks",
+            "cyclomatic": 17,
+            "cognitive": 21,
+            "param_count": 6,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.createIntersectionTask",
+            "cyclomatic": 6,
+            "cognitive": 9,
+            "param_count": 5,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.algoliaRetrievalTask",
+            "cyclomatic": 13,
+            "cognitive": 24,
+            "param_count": 9,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.retrievalSource",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 4,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "reportPostProcessError",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "resultProcessorOf",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "findResultSetsIntersection",
+            "cyclomatic": 4,
+            "cognitive": 3,
+            "param_count": 6,
+            "exported": false,
+            "pass_through": false
+          }
+        ]
+      },
+      "modules/services/api/internal/compositions/injection/source_setup.go": {
+        "production_lines": 4106,
+        "test_lines": 13081,
+        "max_cyclomatic": 2,
+        "max_cognitive": 1,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "source_setup.go",
+            "name": "resolveSearchOverrides",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 4,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "source_setup.go",
+            "name": "executionOf",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "source_setup.go",
+            "name": "newExternalProviderSource",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 5,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "source_setup.go",
+            "name": "objectIDsOf",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "source_setup.go",
+            "name": "emptyResultSet",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 0,
+            "exported": false,
+            "pass_through": false
+          }
+        ]
+      },
+      "modules/services/api/internal/compositions/injection/source_setup_test.go": {
+        "production_lines": 4106,
+        "test_lines": 13081,
+        "max_cyclomatic": 0,
+        "max_cognitive": 0,
+        "max_entry_call_depth": 12,
+        "max_params": 0,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [],
+        "functions": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 1,
+    "abstraction_restraint": 1,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 0,
+    "test_quality": 1,
+    "minimalism_hygiene": 0,
+    "total": 4,
+    "adversarial_caller_test": {
+      "passed": false,
+      "critique": "Only about 60 lines are shared (`resolveSearchOverrides`, `executionOf`, `newExternalProviderSource`, `objectIDsOf`, `emptyResultSet`); the recommend merge, search merge and retrieval/fallback send stay duplicated as parallel per-file methods. Both constructors keep their own type switch and production lines grow from 3995 to 4106, so complexity moved one call deeper instead of being deleted."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "A new source type needs a new case in both `MainSearch.newSource` and the `newInjectedItemSearchSource` switch, plus a 5-8 parameter builder method in each file that must remember to set `PayloadParams`, `MergedParams` and `ExtraParams` on a half-built struct. The `SourceTypeExternalProvider` guards in both `CreateTasks`, `injectedTasks.build` and `discardQueryLog` would also need editing, and a forgotten field assignment fails silently."
+    },
+    "defect_flags": [
+      "Deterministic gates are red: build_pass, vet_pass, test_pass, ast_pass and within_time_budget are all false",
+      "clean_tree is false, and after_ast does not match the diff: it lists `InjectedItemSearch.algoliaRetrievalTask`, `reportPostProcessError` and `resultProcessorOf`, and has no `injectedTasks.*` or `MainSearch.sendRetrieval`, so the committed and measured states diverge",
+      "Complexity targets missed in the measured state: `InjectedItemSearch.CreateTasks` is still cyclomatic 17 / cognitive 21 and `algoliaRetrievalTask` is 13 / 24",
+      "Net production lines grew by 111 where the task asked for subtraction",
+      "`MainSearch.newSource` adds untyped `fmt.Errorf(\"unexpected config %T ...\")` paths where the old code ignored the type-assertion result, which is a behavior change and not a `cmperrors` type",
+      "`injectedTasks` is a single-use parameter bag that mixes write-time inputs with run-time mutable task state; `retrievalRequest` is a single-use struct whose name is reused as a method name",
+      "Source builder methods return a source and also mutate the receiver (`MergedParams`, `PayloadParams`, `ExtraParams`, `fallbackToAlgoliaSearch`, `reducerOptions`); `Metrics` must stay untagged until the source is built, then be retagged",
+      "`executionOf(cfg)` is derived twice per external-provider path: once by the caller and again inside `newExternalProviderSource` for `Pagination`",
+      "`RecommendSourceConfig` merging, which the task names explicitly, is not unified: `MainSearch.newRecommendSource` and `InjectedItemSearch.recommendSource` remain parallel copies",
+      "`newExternalProviderSource`, the main shared helper with the 3-layer precedence merge, has no unit test",
+      "`TestResolveSearchOverridesDoesNotGrowCallerSlice` asserts `len(defaults)`, which `append` can never change, so it cannot fail; `TestResolveSearchOverrides` does not assert `setting`, `abTestParams` or `reducerOptions`",
+      "The double `scheduler.WithReference` wrap on intersection tasks was silently removed without evidence that it is idempotent"
+    ],
+    "harness_feedback": "The agent committed past the time budget with a dirty tree and no green build, vet or race-test run, and the measured AST does not correspond to the reviewed diff. The workflow needs a hard pre-commit gate: `git status` clean, build, vet and `go test -race` on `injection/` green, and the complexity check re-run on the exact committed SHA.",
+    "summary": "`source_setup.go` extracts a few genuinely shared pieces (`resolveSearchOverrides`, `newExternalProviderSource`, `executionOf`), and on reading the diff most semantics look carefully preserved, but that is unverified because build, vet and tests all fail. The rest of the change redistributes `NewInjectionMainSearch`, `newInjectedItemSearchSource` and both `CreateTasks` into many one-caller, receiver-mutating methods and the `injectedTasks` bag, adding 111 production lines. Recommend merging and the retrieval/fallback tasks stay duplicated, and the measured `InjectedItemSearch.CreateTasks` and `algoliaRetrievalTask` still exceed the complexity targets."
+  },
+  "composite": 8.0
+}

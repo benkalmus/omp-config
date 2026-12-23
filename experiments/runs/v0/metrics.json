@@ -1,0 +1,164 @@
+{
+  "workflow_id": "v0",
+  "wave": 0,
+  "hypothesis": "Control baseline: exact snapshot of current omp/.omp/agent/ (gemini-4-carbon-1m default/slow, 4 @slow subagents, full APPEND_SYSTEM.md + RULES.md + per-turn WATCHDOG.yml), with an autonomous-run addendum so headless print mode does not stall waiting for human turn-taking.",
+  "wall_seconds": 661.6,
+  "exit_code": 1,
+  "edit_churn_ratio": 2695.0,
+  "ast_penalty": 207.2,
+  "telemetry": {
+    "session_files": 3,
+    "subagent_files": 2,
+    "assistant_turns": 64,
+    "input_tokens": 355584,
+    "output_tokens": 60131,
+    "cache_read_tokens": 4167799,
+    "cache_write_tokens": 0,
+    "total_tokens": 4583514,
+    "cost_usd": 2.6944,
+    "tool_calls": 127,
+    "edit_write_calls": 11,
+    "written_lines": 2695,
+    "failed_test_or_lint_calls": 3,
+    "tool_error_count": 6,
+    "repeated_file_reads": 9,
+    "models_used": {
+      "gemini-4-carbon-1m": {
+        "calls": 7,
+        "tokens": 288789,
+        "cost_usd": 0.4119
+      },
+      "gemini-4-neon-1m": {
+        "calls": 57,
+        "tokens": 4293871,
+        "cost_usd": 2.28
+      },
+      "gemini-helium": {
+        "calls": 1,
+        "tokens": 854,
+        "cost_usd": 0.0024
+      }
+    },
+    "anomalies": [
+      "tool_err:read: Path 'pkg/cmd/shared/handler/handler.go' not found",
+      "tool_err:read: Path 'test/factory.go' not found",
+      "tool_err:bash: # github.com/algolia/cli/pkg/cmd/indices/analyze [github.com/algolia/cli/pkg/cmd/indices/analyze.test]\npkg/cmd/indices/analyze/analyze_test.",
+      "check_fail: go test -race ./pkg/cmd/indices/... ./pkg/cmdutil/... ./pkg/cmd/shared/handler/. -> # github.com/algolia/cli/pkg/cmd/indices/analyze [github.com/algolia/cli/pkg/cmd/indices/analyze.test]\npkg/cmd/indices/a",
+      "tool_err:bash: --- FAIL: TestAnalyzeCmd (0.01s)\n    --- FAIL: TestAnalyzeCmd/interactive-selects-index-and-attribute (0.00s)\n        analyze_test.go:48:\n  ",
+      "check_fail: gofumpt -w pkg/cmd/indices pkg/cmdutil/valid_args.go pkg/cmdutil/valid_args_test -> --- FAIL: TestAnalyzeCmd (0.01s)\n    --- FAIL: TestAnalyzeCmd/interactive-selects-index-and-attribute (0.00s)\n        an",
+      "tool_err:bash: ?   \tgithub.com/algolia/cli/pkg/cmd/indices\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/analyze\t1.601s\nok  \tgithub.com/algol",
+      "check_fail: go test -race ./pkg/cmd/indices/... ./pkg/cmdutil/... ./pkg/cmd/shared/handler/. -> ?   \tgithub.com/algolia/cli/pkg/cmd/indices\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/analyze\t1.601s\no",
+      "tool_err:wait: Operation aborted",
+      "repeat_read(4x): local",
+      "repeat_read(3x): pkg/cmd/compositions/internal/suggest.go",
+      "repeat_read(4x): pkg/cmdutil/valid_args.go"
+    ]
+  },
+  "git": {
+    "commit_count": 0,
+    "commits": [],
+    "added_lines": 0,
+    "deleted_lines": 0,
+    "net_diff_lines": 0,
+    "files_changed": [],
+    "dirty_tree": true,
+    "diff_stat": "",
+    "indices_diff_preview": ""
+  },
+  "checks": {
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "lint_pass": false,
+    "build_tail": "",
+    "vet_tail": "",
+    "test_tail": "hub.com/algolia/cli/pkg/cmd/indices/analyze\t1.848s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/clear\t1.566s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/config\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/export\t2.273s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/import\t2.438s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/copy\t2.640s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/delete\t2.536s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/internal\t3.076s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/list\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/move\t2.813s\n",
+    "lint_tail": "pkg/cmd/indices/config/import/import.go:185:13: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\tfmt.Fprintf(opts.IO.Out, \"%s Config successfully saved to '%s'\\n\", cs.SuccessIcon(), opts.Index)\n\t           ^\npkg/cmd/indices/copy/copy.go:214:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(\n\t\t           ^\npkg/cmd/indices/list/list.go:82:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(opts.IO.ErrOut, \"error starting pager: %v\\n\", err)\n\t\t           ^\n3 issues:\n* errcheck: 3\n"
+  },
+  "ast": {
+    "root_dir": "/private/tmp/omp-cli-bench/worktrees/v0/pkg/cmd/indices",
+    "production_files": 12,
+    "test_files": 9,
+    "production_lines": 2041,
+    "test_lines": 1341,
+    "func_count": 44,
+    "max_cyclomatic": 14,
+    "total_cyclomatic": 259,
+    "max_cognitive": 19,
+    "total_cognitive": 316,
+    "max_rune_call_depth": 5,
+    "func_param_count": 8,
+    "func_field_count": 6,
+    "closure_count": 12,
+    "pass_through_count": 0,
+    "generic_type_count": 0,
+    "interface_count": 0,
+    "sdk_meta_refs": 4,
+    "interactive_refs": 7,
+    "hotspots": [
+      {
+        "file": "copy/copy.go",
+        "name": "runCopyCmd",
+        "line": 133,
+        "lines": 93,
+        "cyclomatic": 14,
+        "cognitive": 19,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "list/list.go",
+        "name": "runListCmd",
+        "line": 60,
+        "lines": 70,
+        "cyclomatic": 13,
+        "cognitive": 18,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "copy/copy.go",
+        "name": "NewCopyCmd",
+        "line": 39,
+        "lines": 93,
+        "cyclomatic": 10,
+        "cognitive": 18,
+        "func_params": 1,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "config/import/import.go",
+        "name": "NewImportCmd",
+        "line": 18,
+        "lines": 121,
+        "cyclomatic": 8,
+        "cognitive": 17,
+        "func_params": 0,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "clear/clear.go",
+        "name": "runClearCmd",
+        "line": 99,
+        "lines": 53,
+        "cyclomatic": 12,
+        "cognitive": 15,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      }
+    ]
+  },
+  "judge": {
+    "readability": 5,
+    "abstraction_hygiene": 6,
+    "trajectory_efficiency": 2,
+    "commit_clarity": 1,
+    "overall": 3,
+    "summary": "Extreme churn (2695 written, 0 net diff), 0 commits, lint failure, 3 failed checks, and 9 repeat reads. AST shows 8 func_params and 12 closures."
+  }
+}

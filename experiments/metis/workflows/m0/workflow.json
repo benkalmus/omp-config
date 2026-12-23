@@ -1,0 +1,5 @@
+{
+  "id": "m0",
+  "name": "Baseline m0 (Current committed omp-config 4ffe6b9244 on locked gemini-4-neon-1m)",
+  "hypothesis": "Baseline reference: lean single-loop APPEND_SYSTEM.md + full RULES.md + live WATCHDOG (interval 3, poor-vs-clean examples) + astcheck on locked gemini-4-neon-1m (medium)."
+}

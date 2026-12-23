@@ -1,0 +1,6 @@
+{
+  "id": "c3",
+  "description": "Fast low-thinking mid-tier execution (gpt-6-luna-1m:low) + high-thinking cross-family advisor (claude-haiku-5.5-1m:high) + scoped astcheck-guard with prod_lines + single-parser/clean-tree rules",
+  "advisor": true,
+  "cli_args": ["--thinking", "low"]
+}

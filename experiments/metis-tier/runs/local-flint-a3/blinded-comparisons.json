@@ -1,0 +1,44 @@
+{
+  "results": [
+    {
+      "opponent": "frontier-a3",
+      "judge": "claude-opus-5.5",
+      "flint_was": "A",
+      "winner": "frontier-a3",
+      "margin": "slight",
+      "flint_score": 7,
+      "opp_score": 8,
+      "rationale": "Candidate B better satisfies the single-derivation requirement. Its `resolveAll` in resolve.go owns both value collection and the resolved/missing split. `Resolve` becomes a thin check over `missing[0]`, preserving first-missing error semantics. Candidate A extracts only `resolveInputs`, so the resolved/missing loop exists twice: once in `Resolve` and once in `PreviewRequest`. A's `unusedKeys` also re-encodes precedence by excluding `QueryParamsPlaceholders`, and its hand-rolled `isQueryParamPlaceholder` loop replaces a plain `slices.Contains`. B's output is less ambiguous. `PreviewResult.Rendered *httprequest.RequestConfiguration` is nil when incomplete, whereas A pairs a zero-value `Config` with a separate `Complete bool`, which overlaps with `Missing`. A does report shadowed user overrides of `algQueryParams.*` as unused (`query-params-take-precedence`, `unset-query-param-still-shadows-user-value`). That is arguably the better diagnostic; B's `precedence-matches-resolve` pins `algQueryParams.filters: \"user-attempt\"` as not unused. B's tests are stronger: nested-body missing names, every reserved-prefix error, and an immutability test that mutates the returned `Rendered`/`Resolved` to catch aliasing."
+    },
+    {
+      "opponent": "frontier-a3",
+      "judge": "gemini-4-carbon",
+      "flint_was": "B",
+      "winner": "frontier-a3",
+      "margin": "clear",
+      "flint_score": 7,
+      "opp_score": 9,
+      "rationale": "Candidate A designs a cleaner, more idiomatic API (`Preview` and `PreviewResult` in `preview.go:11-40`, matching existing package verbs `Extract`/`Validate`/`Resolve`/`Replace`) and makes incomplete previews unambiguous via `Rendered *httprequest.RequestConfiguration` (`nil` when incomplete) rather than Candidate B's zero-valued `Preview.Config` struct paired with a denormalized `Complete bool` field (`preview.go:12-28`). In `resolve.go:26-64`, Candidate A achieves true single derivation with `resolveAll` while preserving `Resolve`'s exact first-missing error semantics, whereas Candidate B only extracts `resolveInputs` (`resolve.go:46-61`) and duplicates the per-placeholder resolution loop in `PreviewRequest` (`preview.go:50-59`). Although Candidate B astutely flags shadowed `algQueryParams.*` overrides as unused, its `unusedKeys` and `isQueryParamPlaceholder` helpers (`preview.go:75-100`) allocate two unnecessary maps and reimplement `slices.Contains`, while Candidate A's `preview_test.go` provides stronger falsifiability including explicit `nil` placeholder values (`preview_test.go:108-132`) and post-call deep-mutation isolation checks (`preview_test.go:361-408`)."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "claude-opus-5.5",
+      "flint_was": "A",
+      "winner": "mid-recipe-r2",
+      "margin": "clear",
+      "flint_score": 6,
+      "opp_score": 8,
+      "rationale": "Candidate B better satisfies the single-derivation invariant. It extracts both `layerValues` and `pick` in resolve.go and reuses them in `Resolve` and `Diagnose`. Candidate A extracts only `resolveInputs` and copies the resolved/missing filtering loop into `PreviewRequest`, so that loop now exists alongside the one in `Resolve`. B also makes the incomplete state unambiguous with `Rendered *httprequest.RequestConfiguration`, which is nil while `Missing` is non-empty. A returns a zero-value `Config` plus a redundant `Complete` bool that duplicates `len(Missing)==0`, so a caller cannot tell an incomplete result from a rendered one by looking at `Config` alone. For unused overrides, B's `unusedOverrides` checks the actual `query` map that won precedence, while A's `isQueryParamPlaceholder` re-encodes precedence by scanning the `QueryParamsPlaceholders` list and builds a throwaway set before sorting. On tests, B covers more contracts (nested-placeholder, reserved-prefix, credentials override precedence, a regression guard on `Resolve`'s first-missing error, and a deep nested-body immutability check), while A's suite is solid but leans on redundant `complete` assertions."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "gemini-4-carbon",
+      "flint_was": "A",
+      "winner": "mid-recipe-r2",
+      "margin": "clear",
+      "flint_score": 7,
+      "opp_score": 9,
+      "rationale": "Candidate B designs a cleaner, more idiomatic API (`Diagnose` returning `Diagnosis` in `diagnose.go:11-26`, matching the package's single-verb `Extract`/`Validate`/`Resolve`/`Replace` naming) where `Rendered *httprequest.RequestConfiguration` is `nil` when incomplete, avoiding Candidate A's redundant `Complete bool` and ambiguous zero-valued `Preview.Config` (`preview.go:12-28`). Candidate B achieves true single-derivation in `resolve.go:26-63` by sharing `layerValues` and `pick` across `Resolve` and `Diagnose`, and computes `unusedOverrides` (`diagnose.go:52-61`) directly against the `query` map produced by `queryParamsToMap` rather than scanning `QueryParamsPlaceholders` and allocating two intermediate sets as Candidate A does in `unusedKeys`/`isQueryParamPlaceholder` (`preview.go:75-100`). Candidate B's tests (`diagnose_test.go`, `resolve_test.go:83-87`) are also stronger, verifying deep nested-slice body immutability (`diagnose_test.go:186-208`) and locking down `Resolve`'s first-missing input-order contract after refactoring."
+    }
+  ]
+}

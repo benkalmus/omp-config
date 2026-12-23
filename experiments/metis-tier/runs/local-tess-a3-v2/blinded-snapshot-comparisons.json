@@ -1,0 +1,45 @@
+{
+  "note": "Read-only working-tree snapshot of local-tess-a3-v2 (includes 7-line unstaged preview_test.go hunk; original worktree untouched, clean_tree=False)",
+  "results": [
+    {
+      "opponent": "frontier-a3",
+      "judge": "claude-opus-5.5",
+      "tess_was": "A",
+      "winner": "frontier-a3",
+      "margin": "slight",
+      "tess_score": 7,
+      "opp_score": 8,
+      "rationale": "Candidate B has the stronger single derivation. `resolveAll` in resolve.go holds both lookup precedence and the per-name filter loop, and `Resolve` reports `missing[0]`, which keeps its first-missing error. Candidate A's `resolveAllValues` shares only precedence, so `Preview` in preview.go still repeats the `allValues[name]` lookup and missing-collection loop that `Resolve` also runs. B's tests are also more falsifiable: every `TestPreview` row asserts the exact `Rendered`, including nil. B adds edge cases such as explicit nil overrides, nested-brace and body-credential errors, and reserved pagination/query names. `TestPreview_Immutability` also mutates the output to catch aliasing. A's table loop branches on `len(tc.missing)` and `tc.want != nil`, checks only `NotNil` for `Rendered`, and `TestPreview_MissingIsSorted` duplicates the `all-missing-placeholders` row. B loses some ground for the redundant `Complete()` method, which duplicates `Rendered != nil`, the `slices.Contains` scan in `unusedPlaceholderValues`, and the boilerplate Setup/Action/Assert comments."
+    },
+    {
+      "opponent": "frontier-a3",
+      "judge": "gemini-4-carbon",
+      "tess_was": "A",
+      "winner": "frontier-a3",
+      "margin": "clear",
+      "tess_score": 7,
+      "opp_score": 9,
+      "rationale": "Candidate B achieves cleaner single-derivation in `resolve.go` by extracting `resolveAll` (lines 39-64) so `Resolve` and `Preview` share both precedence construction and missing-key partitioning, whereas Candidate A (`resolve.go` lines 47-61, `preview.go` lines 50-60) duplicates the lookup loop and unconditionally allocates a `used` map even when `inputs.PlaceholderValues` is empty. Candidate B's `preview_test.go` is substantially more falsifiable: `TestPreview` (lines 13-264) uses branch-free exact assertions on `got.Rendered` and covers critical cases Candidate A omits, including partial resolution (`multiple-missing-placeholders-sorted-and-no-rendered-output`), explicit `nil` user overrides (`explicit-nil-user-value-is-resolved`), and zero-placeholder configs. By contrast, Candidate A's `TestPreview` (`preview_test.go` lines 127-137) branches inside `t.Run`, checks only `require.NotNil(t, got.Rendered)` before copy-pasting the fixture into `TestPreview_RendersCompleteConfiguration` (lines 151-201), and never exercises mixed resolved-and-missing state. Candidate B takes only a minor design-by-subtraction deduction for the unrequested `PreviewResult.Complete()` convenience method (`preview.go` lines 27-29), while `TestPreview_Immutability` (lines 361-408) goes further than A's JSON snapshot by proving post-return mutation isolation across nested maps and slices."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "claude-opus-5.5",
+      "tess_was": "B",
+      "winner": "mid-recipe-r2",
+      "margin": "clear",
+      "tess_score": 6,
+      "opp_score": 8,
+      "rationale": "Candidate A splits `Resolve` into `layerValues` (precedence) and `pick` (filtering), and both `Resolve` and `Diagnose` use them. That gives one derivation of both lookup and missing detection, and the new `reports-first-missing-in-input-order` case pins the backward-compatible `Resolve` error. Candidate B only extracts `resolveAllValues` and copies the name-filtering loop inline in `Preview`, which duplicates `Resolve`'s logic and pushes `Preview` toward the complexity limits. A's `unusedOverrides` also reports overrides shadowed by query parameters as unused, which matches the real `maps.Copy(values, query)` precedence. B's `Unused` does not, and its `query-params-override-user-values` case locks in that behavior, so an override with no effect looks used to the operator. A's tests are also stronger: every table row asserts the exact `Rendered` value and immutability is checked with deep equality, whereas B's main table only checks `require.NotNil(got.Rendered)`, branches on `tc.want != nil` inside the loop, and repeats the all-missing case in `TestPreview_MissingIsSorted`."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "gemini-4-carbon",
+      "tess_was": "A",
+      "winner": "tess",
+      "margin": "slight",
+      "tess_score": 9,
+      "opp_score": 8,
+      "rationale": "Candidate A names the API `Preview` / `PreviewResult` in `preview.go` to match the domain and specification directly, extracts `resolveAllValues` in `resolve.go` with minimal diff churn (zero behavioral changes to `Resolve`'s fast-fail loop), and computes `Unused` in O(N+M) using a `used` set rather than Candidate B's O(M*N) `slices.Contains` scan inside `unusedOverrides` (`diagnose.go:56`). Moreover, Candidate B's `unusedOverrides` (`diagnose.go:55-57`) invents an unrequested rule that marks keys shadowed by `query` (including unset `nil` query param fields from `queryParamsToMap`) as `Unused` even when referenced in the configuration, whereas `Validate` already forbids reserved `algQueryParams.*` names in valid configs or operators may intentionally supply fallback values. While Candidate B's unified `TestDiagnose` table (`diagnose_test.go:15-134`) asserts `wantRendered` inline across cases more cleanly than Candidate A's split between `TestPreview` and `TestPreview_RendersCompleteConfiguration`, Candidate A's `Preview` contract is cleaner, avoids unnecessary allocations in `Resolve` (`pick`'s `missing` slice), and stays strictly faithful to the specification."
+    }
+  ]
+}

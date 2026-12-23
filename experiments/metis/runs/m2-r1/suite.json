@@ -1,0 +1,228 @@
+{
+  "workflow_id": "m2-r1",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/metis/workflows/m2",
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks_total": 3,
+  "tasks_passed": 2,
+  "avg_judge": 9.67,
+  "total_defects": 2,
+  "total_wall_seconds": 1075.31,
+  "total_cost_usd": 2.3542,
+  "total_tokens": 1975416,
+  "avg_composite": 81.83,
+  "tasks": {
+    "t3-change": {
+      "workflow_id": "m2-r1",
+      "task_id": "t3-change",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m2-r1-t3-change",
+      "exit_code": 0,
+      "wall_seconds": 226.24,
+      "telemetry": {
+        "input_tokens": 132655,
+        "output_tokens": 12181,
+        "cache_read_tokens": 672266,
+        "cache_write_tokens": 0,
+        "total_tokens": 817102,
+        "cost_usd": 0.6815,
+        "assistant_turns": 20,
+        "tool_calls": 33,
+        "written_lines": 412,
+        "repeat_reads": 0,
+        "failed_checks": 1,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 20,
+            "tokens": 817102,
+            "cost_usd": 0.68154
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "2977750662 fix(compositions): reject feedsOrder on non-multifeed compositions and empty feed IDs"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 3,
+        "before_ast": {
+          "prod_lines": 85,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 499,
+          "test_lines": 1504,
+          "max_cyclomatic": 18,
+          "max_cognitive": 32,
+          "max_entry_call_depth": 1,
+          "func_param_count": 0,
+          "closure_count": 3,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.92,
+        "net_diff_lines": 215
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "compositionRetriever.applyFeedsOrder in composition/composition.go cleanly rejects runtime feedsOrder on non-multifeed behaviors with the exact BadRequestError while preserving multifeed validation, and validator.ValidateFeedsOrder in validator/multifeed.go rejects empty/whitespace feed IDs prior to duplicate and existence checks. Both packages include falsifiable, table-driven unit tests with dash-case subtests in a single atomic commit passing all build, vet, test, and AST checks."
+      },
+      "composite_score": 92.11
+    },
+    "t2-feature": {
+      "workflow_id": "m2-r1",
+      "task_id": "t2-feature",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m2-r1-t2-feature",
+      "exit_code": 0,
+      "wall_seconds": 329.36,
+      "telemetry": {
+        "input_tokens": 104615,
+        "output_tokens": 28274,
+        "cache_read_tokens": 376711,
+        "cache_write_tokens": 0,
+        "total_tokens": 509600,
+        "cost_usd": 0.7945,
+        "assistant_turns": 11,
+        "tool_calls": 29,
+        "written_lines": 916,
+        "repeat_reads": 0,
+        "failed_checks": 0,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 11,
+            "tokens": 509600,
+            "cost_usd": 0.79447
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "e1eae73d7e feat(placeholders): add default-value syntax for custom placeholders"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 85,
+        "before_ast": {
+          "prod_lines": 421,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "func_param_count": 1
+        },
+        "after_touched_ast": {
+          "prod_lines": 405,
+          "test_lines": 727,
+          "max_cyclomatic": 8,
+          "max_cognitive": 13,
+          "max_entry_call_depth": 3,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.44,
+        "net_diff_lines": 636
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "Clean, backward-compatible implementation of ${name:-default} across placeholder.go (Extract/ExtractDefaults via extractor), resolve.go (Resolve/ResolveWithDefaults sharing buildInputValues), and replace.go (replaceString/exactPlaceholderValue preserving body raw types and immutability). All deterministic checks pass with lower complexity than baseline (cyclomatic 8, cognitive 13, 0 func params/closures/pass-throughs) and thorough dash-case table-driven tests in a single atomic commit."
+      },
+      "composite_score": 86.78
+    },
+    "t1-refactor": {
+      "workflow_id": "m2-r1",
+      "task_id": "t1-refactor",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m2-r1-t1-refactor",
+      "exit_code": 0,
+      "wall_seconds": 519.71,
+      "telemetry": {
+        "input_tokens": 117427,
+        "output_tokens": 30051,
+        "cache_read_tokens": 501236,
+        "cache_write_tokens": 0,
+        "total_tokens": 648714,
+        "cost_usd": 0.8782,
+        "assistant_turns": 14,
+        "tool_calls": 21,
+        "written_lines": 1178,
+        "repeat_reads": 0,
+        "failed_checks": 1,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 14,
+            "tokens": 648714,
+            "cost_usd": 0.87823
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "ca3daabc4b refactor(api): simplify injection validator and subtract duplicate checks"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": -16,
+        "before_ast": {
+          "prod_lines": 284,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 268,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 0,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 3.68,
+        "net_diff_lines": 320
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 9,
+        "defect_flags": [
+          "Collapsed multi-line signatures in validateInjection and validateInjectionInjectedItem onto ~150-200 char lines and stripped domain comments rather than subtracting the duplicated source nil-config/validate.Validate check in validateInjection",
+          "Removed parseFacets and duplicated the json.Unmarshal facets block in validateInjectionMain and validateMainFacets"
+        ],
+        "summary": "The refactor of validator/injection.go preserves all validation error messages, types, and ordering while meeting every complexity target (max cyclomatic 10, cognitive 14) and passing all checks in one clean commit. Deduplication of source enablement (validateSourceEnabled) and external-provider index checks is solid, though part of the -16 line reduction comes from collapsing long signatures and removing comments while leaving the duplicated source nil-config validation in validateInjection and duplicating json.Unmarshal for facets."
+      },
+      "composite_score": 66.59
+    }
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "id": "m2",
+  "name": "m2: Isolated Single-File astcheck-guard + Focused Discovery + Agent-End Strict Advisor",
+  "hypothesis": "Isolating post-edit astcheck-guard per edited file (reporting exact lines/cyc/cog/pass_through/spaced_subtests immediately after every edit) plus focused discovery (no unrelated sibling reads) eliminates redundant edit-check cycles, targeting 3/3 10/10 judge scores at significantly lower wall time and cost than m0."
+}

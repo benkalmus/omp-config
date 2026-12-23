@@ -1,0 +1,19 @@
+Workflow: n0 | Wall: 900.7s | Cost: $2.6228 | Tokens: 3385482
+Checks: build=True vet=True test=True lint=False
+Commits (0):
+Churn: written=2734 net_diff=0 ratio=2734.0 failed_checks=1 repeat_reads=25
+AST (pkg/cmd/indices): prod_lines=2192 test_lines=1498 max_cyclo=13 tot_cyclo=284 max_cognit=18 tot_cognit=317 max_depth=6 func_params=14 closures=19 passthrough=0 generics=0 interfaces=0 interactive_refs=7 sdk_meta_refs=6
+Anomalies:
+  - tool_err:bash: go test: 8 packages ok, 3 no tests
+Error: can't load config: unsupported version of the configuration: "" See https://golangci-lint.run/docs
+  - check_fail: gofumpt -w pkg/cmd/indices && go vet ./pkg/cmd/indices/... && go test -race -v . -> go test: 8 packages ok, 3 no tests
+Error: can't load config: unsupported version of the configuration: "" See https://go
+  - repeat_read(3x): pkg/cmd/indices/internal/select.go
+  - repeat_read(3x): pkg/cmd/indices/clear/clear.go
+  - repeat_read(3x): pkg/cmd/indices/copy/copy.go
+  - repeat_read(3x): pkg/cmd/indices/move/move.go
+  - repeat_read(4x): pkg/cmd/indices/config/import/import.go
+  - repeat_read(5x): pkg/cmd/indices/delete/delete.go
+Diff stat:
+
+Diff excerpt:

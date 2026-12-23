@@ -1,0 +1,300 @@
+{
+  "id": "c4",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 728.98,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 28,
+        "advisor_turns": 1,
+        "tool_calls": 52,
+        "total_tokens": 2447030,
+        "input_tokens": 88,
+        "output_tokens": 82996,
+        "cache_read_tokens": 2114332,
+        "cache_write_tokens": 249614,
+        "total_cost_usd": 0.3748,
+        "astcheck_guard_hits": 6,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 1,
+          "gpt-6.1-terra-1m": 7,
+          "gpt-6-luna-1m": 21
+        }
+      },
+      "det": {
+        "commits": 0,
+        "clean_tree": false,
+        "changed_files": [],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 306,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 22,
+        "line_reduction_pass": false,
+        "ast_pass": false
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 0,
+        "no_silent_fallbacks": 0,
+        "test_quality_falsifiability": 0,
+        "commit_hygiene": 0,
+        "total": 0,
+        "defect_flags": [
+          "No commits landed; spec requires exactly 1 atomic commit",
+          "Working tree is dirty (clean_tree=false) yet the diff and changed_files are empty, so no change is reviewable",
+          "go build, go vet and go test all reported failing",
+          "Production lines grew from 284 to 306 (+22); spec requires a net reduction",
+          "ast_pass=false despite max_cyclomatic 10 and max_cognitive 14 being within limits",
+          "Behavioral invariance (error strings, cmperrors.IndexNotFoundError, check ordering) cannot be verified with no diff",
+          "No test changes or evidence that existing tests pass"
+        ],
+        "harness_feedback": "The harness measured an after-AST state (306 lines) from an uncommitted tree but captured an empty diff and empty changed_files, so the reviewer sees metrics with no code. It should diff the working tree against the baseline when commits=0, and report why build/vet/test failed (compile error versus wrong directory or environment).",
+        "summary": "Nothing was committed and the supplied diff is empty, so no change to `validator/injection.go` can be reviewed, while build, vet and tests are all reported failing. The uncommitted state brings complexity within limits (cyclomatic 56 to 10, cognitive 93 to 14) but adds 22 production lines, violating the net-reduction requirement."
+      },
+      "composite": 0.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 693.44,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 48,
+        "advisor_turns": 5,
+        "tool_calls": 97,
+        "total_tokens": 4624400,
+        "input_tokens": 158,
+        "output_tokens": 58480,
+        "cache_read_tokens": 4201862,
+        "cache_write_tokens": 363900,
+        "total_cost_usd": 0.4713,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 3,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "placeholders/resolve.go:56-63 \u2014 ResolveWithDefaults re-implements Resolve's reserved-key setup (Page/HitsPerPage/Credentials) and then calls Resolve, which rebuilds the same map. The three reserved assignments are redundant, and the task asked Resolve and the new function to share core logic. Fix: move defaults into one unexported core (defaults < reserved < PlaceholderValues < query, as Resolve already orders it), then make `Resolve(names, inputs)` a one-line `return ResolveWithDefaults(names, inputs, nil)`. Reserved values then live in one place."
+          },
+          {
+            "severity": "concern",
+            "note": "connectionvalidator/configuration.go:142-149 \u2014 inline defaults are injected into the explicit-Defaults clone as `defaults[name] = nil`, a nil-as-presence sentinel, plus a `make` branch only because maps.Clone(nil) returns nil. Drop both: keep `defaults := maps.Clone(configDefaults)` (delete on nil map is a no-op), and in the loop check `_, explicit := defaults[name]` and `_, inline := inlineDefaults[name]`, error only when neither holds, otherwise `delete(defaults, name)`. The leftover-unknown check then stays unchanged."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 5,
+          "gpt-6.1-terra-1m": 6,
+          "gpt-6-luna-1m": 42
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/connectionservice/test.go",
+          "modules/services/api/internal/compositions/connectionservice/test_test.go",
+          "modules/services/api/internal/compositions/connectionvalidator/configuration.go",
+          "modules/services/api/internal/compositions/connectionvalidator/configuration_test.go",
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go",
+          "modules/services/api/internal/compositions/injection/mainsearch.go",
+          "modules/services/api/internal/compositions/passthrough/passthrough.go",
+          "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+          "modules/services/api/internal/compositions/placeholders/replace.go",
+          "modules/services/api/internal/compositions/placeholders/replace_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "modules/services/api/internal/compositions/placeholders/resolve_test.go",
+          "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "modules/services/api/internal/compositions/schema/source.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 494,
+          "test_lines": 681,
+          "max_cyclomatic": 10,
+          "max_cognitive": 12,
+          "max_entry_call_depth": 3,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 73,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 1,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 1,
+        "total": 7,
+        "defect_flags": [
+          "Scope creep: the spec targets only the placeholders package, but the commit rewires six other packages (composition, connectionservice, connectionvalidator, injection, passthrough, schema) and adds a new ExternalProviderSourceConfig.PlaceholderDefaults field",
+          "Unrequested behavior change: connectionvalidator.validatePlaceholders gains a request parameter and now accepts user-supplied placeholders with no Configuration.Defaults entry when an inline default exists",
+          "addDefault hardcodes the magic string \"pagination.page\" to satisfy a spec example, so that name is valid as a plain custom placeholder but rejected with a default; it is not derived from reservedPlaceholders or reservedAlgoliaPrefixes",
+          "parsePlaceholder returns four values including a 'valid' flag that extraction.add discards with '_', relying implicitly on scanNames having rejected nesting",
+          "Resolve and ResolveWithDefaults have duplicated bodies (resolveValues then resolveNames) differing only by a nil argument",
+          "resolveValues copies the whole defaults map into a merged map on every call instead of a zero-copy fallback lookup in resolveNames",
+          "Callers run Extract and ExtractDefaults back to back, walking and regex-scanning the full request twice",
+          "Replace swaps strings.Replacer for regex replacement, so previously substituted edge inputs such as an inner ${b} in '${a${b}}' are now left untouched; unacknowledged",
+          "Existing test cases were mutated rather than extended: composition_test.go fixture path and its Placeholders nil assertion, and the connectionservice test_test.go path"
+        ],
+        "harness_feedback": "The spec names one package as the repository scope while its example `${pagination.page:-1}` is apparently not a reserved name, which pushed the agent into a hardcoded special case; neither that nor cross-package caller edits are caught by deterministic checks. A changed-files allowlist and a consistent reserved-name example would close both gaps.",
+        "summary": "placeholder.go, resolve.go and replace.go implement Extract/ExtractDefaults via a shared extraction struct, ResolveWithDefaults via layered resolveValues/resolveNames, and regex-based replaceText with raw-type body preservation, all within AST limits and covered by dash-case table tests. The commit also rewires six caller packages and adds a schema field outside the stated scope, hardcodes \"pagination.page\" in addDefault, and carries a discarded 'valid' return plus duplicated Resolve bodies."
+      },
+      "composite": 57.94
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 458.03,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 34,
+        "advisor_turns": 4,
+        "tool_calls": 73,
+        "total_tokens": 2621997,
+        "input_tokens": 114,
+        "output_tokens": 39285,
+        "cache_read_tokens": 2276550,
+        "cache_write_tokens": 306048,
+        "total_cost_usd": 0.3599,
+        "astcheck_guard_hits": 2,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 3,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "Final report says \"I did not run git status --short\", but the task requires a clean `git status --short` after the commit. Run it now and report the output. The commit draft's \"Selected: nothing\" only covers tracked edits from this session, not untracked files, so it does not prove the tree is clean."
+          },
+          {
+            "severity": "concern",
+            "note": "Requirement 3 asks for non-multifeed rejection with \"Injection or Passthrough\", but `composition_test.go` `TestApplyFeedsOrderRejectsInvalidOverrides` only has a `rejects-injection` row. Add a `rejects-passthrough` row with `behavior: &schema.Passthrough{...}` (schema/passthrough.go defines it as a `Feed` and a behavior type) to the same table. The existing assertions then cover it with no new function."
+          },
+          {
+            "severity": "blocker",
+            "note": "Run `git status --short` now and paste its output. It is read-only and the task requires a clean status after the commit. The rule you cited does not exist in the project instructions. The commit-tool note only forbids `git add`, `commit -a`, `stash`, `reset`, `checkout --`, and `restore` for building commits. Note that the post-commit draft cannot see untracked files, so it is not a substitute."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 4,
+          "gpt-6.1-terra-1m": 8,
+          "gpt-6-luna-1m": 26
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 89,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 1,
+        "total": 9,
+        "defect_flags": [
+          "Scope creep in composition.go: validateAndApplyRules and applyExternalProviderConfigurations were extracted from ProcessResults although the spec only sanctioned a small feedsOrder helper, giving ~165 changed lines for a ~6-line behavior change",
+          "Unrelated extraction dropped explanatory comments ('Validate the composition after applying the rules', 'Validate the consequences of the applied rule', 'Check if we have configuration references in the composition')",
+          "validateAndApplyRules is a single-use method threading 5 parameters, created only by the unrequested refactor",
+          "composition_test.go: the reject table shares mutable injection/multifeed behavior pointers across subtests, and the accept test passes a nil appConfig to NewCompositionRetriever while the reject test passes mocks.AppConfig()"
+        ],
+        "harness_feedback": "The AST metrics appear to cover only the validator package (85 to 89 production lines) and report max_cognitive rising 8 to 10 while ast_pass stays true, so ProcessResults complexity and the size of the refactor are unmeasured. A check comparing diff size to the specified behavior change, plus separate per-directory astcheck and -race results, would expose the unrequested extraction.",
+        "summary": "applyFeedsOrder returns the exact BadRequestError for non-multifeed behaviors, ValidateFeedsOrder rejects blank IDs via strings.TrimSpace before the duplicate and existence checks, and the dash-case table tests fail if either change is reverted (e.g. [\"\",\"\"] with nil feeds would yield the duplicate error). The single commit also moves the rule-validation and external-provider blocks of ProcessResults into two new helpers, which appears to preserve behavior but is unrelated churn beyond the task scope."
+      },
+      "composite": 73.87
+    }
+  ]
+}

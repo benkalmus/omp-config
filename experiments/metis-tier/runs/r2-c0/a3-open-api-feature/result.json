@@ -1,0 +1,104 @@
+{
+  "task_id": "a3-open-api-feature",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 134.02,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 14,
+    "advisor_turns": 0,
+    "tool_calls": 47,
+    "total_tokens": 533046,
+    "input_tokens": 42,
+    "output_tokens": 5813,
+    "cache_read_tokens": 476871,
+    "cache_write_tokens": 50320,
+    "total_cost_usd": 0.2172,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "gpt-6.1-terra-1m": 14
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/preview.go",
+      "modules/services/api/internal/compositions/placeholders/preview_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/placeholders": {
+        "production_lines": 421,
+        "test_lines": 456,
+        "max_cyclomatic": 12,
+        "max_cognitive": 17,
+        "max_entry_call_depth": 2,
+        "max_params": 3,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [
+          {
+            "file": "validate_test.go",
+            "line": 12,
+            "name": "valid placeholders"
+          }
+        ]
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/placeholders": {
+        "production_lines": 490,
+        "test_lines": 551,
+        "max_cyclomatic": 12,
+        "max_cognitive": 17,
+        "max_entry_call_depth": 3,
+        "max_params": 3,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [
+          {
+            "file": "validate_test.go",
+            "line": 12,
+            "name": "valid placeholders"
+          }
+        ]
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 1,
+    "abstraction_restraint": 2,
+    "api_ergonomics": 2,
+    "behavioral_fidelity": 2,
+    "test_quality": 2,
+    "minimalism_hygiene": 2,
+    "total": 11,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "A single `Preview(config, inputs)` call replaces the caller's Extract\u2192Validate\u2192Resolve\u2192Replace chain and adds all-missing and unused reporting that `Resolve` cannot give. Complexity is removed for callers, with precedence still derived once in `resolutionValues`."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "`resolutionValues` flattens all sources into one map and `PreviewResult.Resolved` is `map[string]any`, so per-placeholder provenance needs a breaking type change or a parallel map plus a rework of the helper; the query-only second return will not generalise. Redaction would need display values separated from the values passed to `Replace`, since `Resolved` and `Rendered` both carry the raw credential."
+    },
+    "defect_flags": [
+      "Preview's `shadowed` check re-encodes the query-over-PlaceholderValues precedence outside `resolutionValues`, so a precedence change would silently stale the Unused logic",
+      "Preview relies on `Extract` returning sorted, deduplicated names for both `slices.BinarySearch` correctness and `Missing` ordering; only a test guards this, while `Unused` is sorted explicitly",
+      "`resolutionValues` returns two unnamed `map[string]any` results, which are easy to swap at call sites, and `Resolve` discards one",
+      "Diagnostic output exposes `credentials.authKey` in plaintext in both `Resolved` and `Rendered`, with no redaction seam",
+      "`Preview` sits at about cyclomatic 10 by manual count, with no headroom under the stated limit",
+      "Test table cases are packed into very long single lines, which hurts reviewability"
+    ],
+    "harness_feedback": "`ast_pass` is false, but the package maxima (cyclomatic 12, cognitive 17, one spaced subtest in `validate_test.go`) are identical before and after, so the harness should gate on per-function deltas rather than package maxima. The diff also shows a habit of approximating provenance with an extra return value instead of modelling the source per key.",
+    "summary": "`preview.go` adds a small `Preview`/`PreviewResult` API that reuses `Extract`, `Validate`, `Replace` and a new shared `resolutionValues` helper extracted from `Resolve` in `resolve.go`, preserving existing behaviour and error messages in one atomic commit. `preview_test.go` is a dash-case table test with full-struct assertions covering multiple missing names, unused and shadowed overrides, precedence, error paths and JSON-snapshot immutability. The weaknesses are that `Preview` reconstructs shadowing from a query-only side return, depends implicitly on `Extract`'s sort order, and offers a flat `Resolved map[string]any` that will not absorb provenance or credential redaction without a breaking change."
+  },
+  "composite": 82.54
+}

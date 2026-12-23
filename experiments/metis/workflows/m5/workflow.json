@@ -1,0 +1,5 @@
+{
+  "id": "m5",
+  "name": "m5: Clean Single-File astcheck-guard + Direct Edit/Write + Scoped Race + Read-Only Agent-End Advisor",
+  "hypothesis": "Combining m2's clean single-file astcheck-guard and RULES/WATCHDOG (which scored 10/10 on t1-refactor and t2-feature) with m4's read-only agent-end advisor, scoped -race tests, and anti-overthinking direct write/edit guidance achieves 3/3 10/10 passes at lower wall time and cost than m0."
+}

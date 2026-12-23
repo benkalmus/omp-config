@@ -1,0 +1,6 @@
+{
+  "id": "r2-v2",
+  "description": "Round 2 v2: anti-decomposition/net-line subtraction inventory, cohesive shared returns (no _ side-channels), local postconditions, caller-level failure tests, single atomic commit",
+  "advisor": true,
+  "cli_args": []
+}

@@ -1,0 +1,16 @@
+{
+  "workflow_id": "n2",
+  "wave": 3,
+  "hypothesis": "Adding a compact upfront contract spec (local://spec.md) and committing one verified vertical slice at a time on top of N1 reduces edit churn and wasted rewrites on locked gemini-4-neon-1m.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/n2",
+  "worktree": "/tmp/omp-cli-bench/worktrees/n2",
+  "branch": "exp/indices-wf-n2",
+  "wall_seconds": 746.49,
+  "exit_code": 0,
+  "cli_args": [
+    "--model",
+    "github-copilot/gemini-4-neon-1m",
+    "--thinking",
+    "medium"
+  ]
+}

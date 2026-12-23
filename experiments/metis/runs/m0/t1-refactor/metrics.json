@@ -1,0 +1,73 @@
+{
+  "workflow_id": "m0",
+  "task_id": "t1-refactor",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m0-t1-refactor",
+  "exit_code": 0,
+  "wall_seconds": 474.88,
+  "telemetry": {
+    "input_tokens": 100614,
+    "output_tokens": 20831,
+    "cache_read_tokens": 688690,
+    "cache_write_tokens": 0,
+    "total_tokens": 810135,
+    "cost_usd": 0.7176,
+    "assistant_turns": 20,
+    "tool_calls": 26,
+    "written_lines": 583,
+    "repeat_reads": 0,
+    "failed_checks": 1,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 20,
+        "tokens": 810135,
+        "cost_usd": 0.71761
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "529e53ee17 refactor(compositions): simplify injection validation"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": -4,
+    "before_ast": {
+      "prod_lines": 284,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 280,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 1.66,
+    "net_diff_lines": 352
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 9,
+    "defect_flags": [
+      "validateInjectionSource overloads itemKey == \"\" as a main-source sentinel instead of an explicit bool",
+      "validateFacetsParam uses an isFallback boolean flag that branches three times, including skipping facets.Validate()"
+    ],
+    "summary": "Clean atomic refactor of validator/injection.go reducing max cyclomatic/cognitive complexity from 56/93 to 10/14 with a 4-line net reduction while preserving error messages, types, and check ordering. Minor elegance nits remain in the itemKey == \"\" sentinel in validateInjectionSource and the three-branch isFallback flag in validateFacetsParam."
+  },
+  "composite_score": 69.92
+}

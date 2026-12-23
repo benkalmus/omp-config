@@ -1,0 +1,106 @@
+{
+  "task_id": "a3-open-api-feature",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 191.49,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 15,
+    "advisor_turns": 4,
+    "tool_calls": 45,
+    "total_tokens": 724610,
+    "input_tokens": 55,
+    "output_tokens": 14007,
+    "cache_read_tokens": 619757,
+    "cache_write_tokens": 90791,
+    "total_cost_usd": 0.2741,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 1,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 4,
+      "gpt-6.1-terra-1m": 15
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/preview.go",
+      "modules/services/api/internal/compositions/placeholders/preview_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/placeholders": {
+        "production_lines": 421,
+        "test_lines": 456,
+        "max_cyclomatic": 12,
+        "max_cognitive": 17,
+        "max_entry_call_depth": 2,
+        "max_params": 3,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [
+          {
+            "file": "validate_test.go",
+            "line": 12,
+            "name": "valid placeholders"
+          }
+        ]
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/placeholders": {
+        "production_lines": 485,
+        "test_lines": 642,
+        "max_cyclomatic": 12,
+        "max_cognitive": 17,
+        "max_entry_call_depth": 3,
+        "max_params": 3,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [
+          {
+            "file": "validate_test.go",
+            "line": 12,
+            "name": "valid placeholders"
+          }
+        ]
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 2,
+    "abstraction_restraint": 2,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 2,
+    "test_quality": 2,
+    "minimalism_hygiene": 2,
+    "total": 11,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "A single `Preview(config, inputs)` call replaces the caller's Extract\u2192Validate\u2192Resolve\u2192Replace chain and returns all missing names, unused keys and a nil-or-complete `Rendered`. The complexity is removed for callers, and `collectValues` gives `Resolve` and `Preview` one shared precedence derivation."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "`collectValues` flattens all sources into one map and leaks a second positional `query` map as one-off provenance for the shadowing rule, so per-placeholder source reporting means rewriting that helper and the `Unused` loop. `Resolved map[string]any` and `Rendered` carry raw credentials by default with no seam for redaction; the doc comment only warns about it."
+    },
+    "defect_flags": [
+      "PreviewResult.Unused conflates unreferenced keys with referenced-but-query-shadowed keys, so a name can appear in both Resolved and Unused and an operator cannot tell a typo from a shadowed override",
+      "Missing is never sorted in Preview; its order and dedup depend on Extract's output ordering, while Unused is sorted explicitly (Extract is not in the diff, so this is inferred from the passing `multiple-missing-and-resolved-nil` case)",
+      "Raw credential value is exposed in Resolved and in Rendered headers of a diagnostic API; mitigated only by a doc comment",
+      "Resolved and Rendered alias mutable values (slices, maps) from Inputs.PlaceholderValues; documented but not prevented",
+      "collectValues returns two same-typed positional maps (map[string]any, map[string]any, error); Resolve discards one with `_`",
+      "Preview sits at the cyclomatic limit (about 10 by my count) by inlining classification, unused detection and rendering in one body",
+      "Error tests assert substrings via ErrorContains rather than error identity"
+    ],
+    "harness_feedback": "`ast_pass` is false only because of the pre-existing baseline (cyclomatic 12, cognitive 17, the spaced subtest in `validate_test.go`), all unchanged by this diff; the gate should score deltas or new functions rather than package maxima. The checks also cannot see ordering contracts that are satisfied implicitly, such as the Missing sort delegated to `Extract`.",
+    "summary": "`preview.go` adds one function `Preview` and one result struct `PreviewResult`, reusing `Extract`, `Validate`, `Replace` and a new `collectValues` helper extracted from `Resolve` in `resolve.go`, so precedence is derived once and `Resolve` behaviour is unchanged. The nil `Rendered` pointer makes the incomplete state unambiguous, and `preview_test.go` is table-driven with dash-case names, full-field assertions, JSON-snapshot immutability checks and an aliasing falsifier. Weak points are the overloaded `Unused` semantics, the implicit Missing sort, unredacted credentials, and the ad hoc second `query` map return, which will not stretch to provenance."
+  },
+  "composite": 81.34
+}

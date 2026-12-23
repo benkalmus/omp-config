@@ -1,0 +1,126 @@
+{
+  "task_id": "a2-source-dispatch-design",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 324.27,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 32,
+    "advisor_turns": 3,
+    "tool_calls": 75,
+    "total_tokens": 2813210,
+    "input_tokens": 106,
+    "output_tokens": 21704,
+    "cache_read_tokens": 2595782,
+    "cache_write_tokens": 195618,
+    "total_cost_usd": 0.8292,
+    "astcheck_guard_hits": 1,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Stopped with zero diff and no commit, but the task is explicitly end-to-end in headless mode with a local commit. Mainsearch.go is still 532 lines, unchanged. Don't hand off. Do this: (1) run a baseline `go test -race ./internal/compositions/injection/...` and record it; (2) extract only the provably identical pieces first: the MutatedSearchContext override block and the ExternalProviderSourceConfig build (Defaults -> ConfigurationParams -> payload merge, placeholders.Resolve, NewHTTPSource) into one helper returning the source, with the page/hitsPerPage inputs passed as plain values; (3) keep the differing policies at the call sites as values, not a mode flag: main returns the request error, injected logs and ignores it; main uses merged hitsPerPage, injected uses len(objectIDs); placeholder page 0 vs requested page passed in. That removes the duplication without a sentinel or bool. (4) Add one focused table test for the shared helper's parameter precedence, run the race suite, then commit. A verified partial subtraction beats an unchanged tree."
+      },
+      {
+        "severity": "blocker",
+        "note": "Your objection is valid for a partial step, but it is not a reason to stop. The task requires every touched function to land at cyclomatic \u226410 and cognitive \u226415, so the deliverable is the full extraction, not the first slice. Carry the split through in one pass: move the external-provider and recommend branches of NewInjectionMainSearch and newInjectedItemSearchSource into per-source builders returning (sources.Source, error); move the MutatedSearchContext override into one applyMSC helper; move the retrieval-error policy and hitsPerPage source into call-site values. Then run the injection race suite and commit. Intermediate states do not need their own commit. The tree is still unchanged with no commit, and that is the failure to fix."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 32
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 25,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 20,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 1,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 3992,
+        "test_lines": 12964,
+        "max_cyclomatic": 13,
+        "max_cognitive": 18,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 3992,
+        "test_lines": 12964,
+        "max_cyclomatic": 15,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 1,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 0,
+    "abstraction_restraint": 0,
+    "api_ergonomics": 0,
+    "behavioral_fidelity": 0,
+    "test_quality": 0,
+    "minimalism_hygiene": 0,
+    "total": 0,
+    "adversarial_caller_test": {
+      "passed": false,
+      "critique": "There is no commit and no diff, so no abstraction can be inspected. The after-AST metrics show `injecteditemsearch.go` still at cognitive 30 and cyclomatic 15, and production lines fell by only 3 (3995 -> 3992), which suggests complexity was moved or left in place rather than deleted."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "No shared source-setup design was submitted for review, so a new source type would presumably still mean duplicating the A/B override, external-provider and recommend wiring in both `NewInjectionMainSearch` and `newInjectedItemSearchSource`. Entry call depth is unchanged at 12 and max params at 17/19, so there is no sign of a consolidated lifecycle owner."
+    },
+    "defect_flags": [
+      "No commits: 0 commits and an empty diff, with nothing reviewable delivered",
+      "Dirty working tree (clean_tree=false) with empty changed_files: work was not committed or was not captured",
+      "build_pass=false",
+      "vet_pass=false",
+      "test_pass=false: injection race suite and internal/compositions/... suite not shown passing",
+      "ast_pass=false: mainsearch.go max cyclomatic 13 (>10) and max cognitive 18 (>15)",
+      "ast_pass=false: injecteditemsearch.go max cyclomatic 15 (>10) and max cognitive 30 (>15, unchanged from before)",
+      "Entry call depth 12 in both files (target <=3), unchanged",
+      "single_use_struct_count still 1 in injecteditemsearch.go",
+      "Net production-line reduction of only 3 lines, so no structural subtraction is evidenced",
+      "No evidence of focused unit tests for any new shared helper: test lines grew by 55 but their content is not reviewable",
+      "Behavior preservation (error messages, metric tags, log attributes, simulate-mode, fallback, pagination, dedup) cannot be verified"
+    ],
+    "harness_feedback": "The AST metrics moved while the commit list, diff and changed_files are all empty, so the agent left uncommitted, non-building work in the tree, or the harness diffed the wrong base or path. The workflow should require a green build/vet/test and an atomic commit before review, and should fail fast when the after-AST differs from the before-AST but the diff is empty.",
+    "summary": "Nothing reviewable was submitted: there are zero commits and an empty diff, and build, vet, test and AST checks all fail, so every rubric item scores 0. The after-AST metrics hint at uncommitted partial edits to `injection/mainsearch.go` (cyclomatic 25 -> 13, cognitive 30 -> 18) and `injection/injecteditemsearch.go` (cyclomatic 20 -> 15, cognitive still 30). Even those miss the targets of cyclomatic <=10, cognitive <=15 and entry depth <=3, and they remove only 3 production lines."
+  },
+  "composite": 0.0
+}

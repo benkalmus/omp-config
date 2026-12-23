@@ -1,0 +1,82 @@
+{
+  "suite": "round1",
+  "mid_id": "c9",
+  "frontier_id": "m5",
+  "tally": {
+    "mid": 1,
+    "frontier": 5,
+    "tie": 0,
+    "error": 0
+  },
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "A",
+          "winner": "frontier",
+          "margin": "clear",
+          "mid_score": 6,
+          "frontier_score": 8,
+          "rationale": "B removes more of the duplication the task targets. `validateSourceEnabled` and `validateExternalProviderIndex` now serve both main and injected items, and `validateInjectedItems` keeps the key and position checks in the loop and still applies the single `\"injected item %s is not valid: %w\"` wrap. A's `validateInjectionInjectedItem` takes six parameters, including the `keys`/`positions` maps, and repeats the wrap three times, including the awkward nested `fmt.Errorf(\"...: %w\", item.Key, fmt.Errorf(\"position must be...\"))`. A also keeps the unchecked `Config().(schema.ExternalProviderSourceConfig).Index` assertion inline for main instead of unifying the index check. A does add useful dash-case ordering tests (`main-enablement-precedes-provider-index`, `injected-enablement-precedes-provider-index`), but B has its own risks: it collapses the `validateInjection` signature onto one line, drops the receivers on `validateInjectionMain` and `validateInjectionInjectedItem`, and checks all param keys before facets in `validateMainFacets`, which slightly changes the original nondeterministic ordering."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "B",
+          "winner": "frontier",
+          "margin": "clear",
+          "mid_score": 6,
+          "frontier_score": 9,
+          "rationale": "Candidate A fulfills Requirement 2 cleanly with an 11-line net reduction in `injection.go`, eliminating the redundant nil-config check in `validateInjectionMain` and unifying both enablement and external-provider index checks via `validateSourceEnabled` and `validateExternalProviderIndex`. Candidate B misses two explicit subtraction targets\u2014retaining the dead `cfg == nil` check in `validateInjectionMain` and keeping duplicated `ExternalProviderSourceConfig.Index == \"\"` checks across `validateInjection` and `validateInjectionItemSources`\u2014for only a 3-line reduction. Furthermore, Candidate B degrades modularity in `validateInjectionInjectedItem` by coupling cross-item `keys` and `positions` lookup state without ownership (mutated later in `validateInjectionItems`) and duplicating nested `fmt.Errorf(\"injected item %s is not valid: %w\", ...)` wrappers on three branches, though its three ordering regression tests in `injection_test.go` are solid."
+        }
+      ]
+    },
+    {
+      "task_id": "t2-feature",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "B",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 8,
+          "frontier_score": 6,
+          "rationale": "B keeps the change small: `Resolve` delegates to `ResolveWithDefaults(placeholders, inputs, nil)`, the existing `scanNames`/`walk` scan path stays, and only the defaults branch is added. It also honors the spec's `${pagination.page:-1}` error example via `defaultRestrictedNames`, though that hard-coded list and its misleading comment are a wart. A adds `buildInputsMap` but still copies the resolve loop into both `Resolve` and `ResolveWithDefaults`, which goes against the 'share core logic cleanly' requirement. A also adds unrelated churn: it replaces `walk` with an allocating `collectBodyStrings` slice, reorders field scanning so headers come last, adds a redundant `len(matches)==0` guard in the hand-rolled `replaceInString`, and renames a subtest in `validate_test.go`. A's tests are more granular and its conflict error includes both values, but B's tests are falsifiable and still cover nil, zero, and reserved-input precedence, empty-default conflicts, and immutability."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "A",
+          "winner": "frontier",
+          "margin": "slight",
+          "mid_score": 7,
+          "frontier_score": 8,
+          "rationale": "Candidate B wins because it faithfully enforces reserved rules via `reservedPlaceholders` and `reservedAlgoliaPrefixes` in `recordDefault`, satisfies the `<= 3` entry-point call-depth and callback constraints in `extractAll`, and keeps `Replace` efficient with once-per-key `stringifyValues` and a `!strings.Contains(s, \"${\")` fast path in `replaceInString`. Candidate A hardcodes an ad-hoc `defaultRestrictedNames = []string{\"pagination.page\"}` (`placeholder.go:31`) outside the domain's reserved definitions, violates the `<= 3` call-depth constraint (`Extract` -> `extract` -> `walk` -> closure -> `found.add` -> `addDefault`), and regresses `replaceString` by running `placeholderRegex.ReplaceAllStringFunc` and `stringify` on every string and match. Candidate B loses a point for omitting the `strings.Contains(..., \"${\")` guard in `replaceInString` (`replace.go:81`) that `singlePlaceholderName` enforces, duplicating the lookup loop across `Resolve` and `ResolveWithDefaults` where A delegates cleanly, and touching `validate_test.go` with an unrelated rename."
+        }
+      ]
+    },
+    {
+      "task_id": "t3-change",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "A",
+          "winner": "frontier",
+          "margin": "slight",
+          "mid_score": 6,
+          "frontier_score": 7,
+          "rationale": "Both add the same correct `applyFeedsOrder` helper and the same `strings.TrimSpace(feedID) == \"\"` guard ahead of the duplicate and existence checks, so the required behavior matches. A also extracts `applyAndValidateRules` and `applyExternalSources` from `ProcessResults`, which is large unrelated churn, and it replaces the shared `log` entry with fresh `logger.GetLogEntry(ctx)` calls, risking logging regressions. B keeps the production diff minimal, with only a stray deleted `// Check that feeds exist.` comment. A's tests are tighter, using one compact table, a falsifiable `{\"\": nil}` feeds map, and a preserve-order case. B's tests are bloated: they split success and error into separate functions, duplicate retriever and mock setup, use a single-case success table, and use names like `multifeed-with-valid-feedsOrder` that are not strict dash-case. B's minimal, scoped production change outweighs A's better tests."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "A",
+          "winner": "frontier",
+          "margin": "slight",
+          "mid_score": 7,
+          "frontier_score": 8,
+          "rationale": "Both candidates implement identical runtime and validator logic in `compositionRetriever.applyFeedsOrder` and `ValidateFeedsOrder`, but Candidate B keeps the production diff surgical (+24/-8 lines) whereas Candidate A introduces heavy unrelated churn in `ProcessResults` by extracting `applyAndValidateRules` and `applyExternalSources` and replacing the local `log` entry with `logger.GetLogEntry(ctx)`. In `multifeed_test.go`, Candidate B's `TestValidateFeedsOrderInvalid` pairs empty/whitespace IDs with populated `definedFeeds` (`feed1`, `feed2`) to genuinely falsify that the empty-ID check runs before the unknown-feed check, whereas Candidate A's `map[string]schema.Feed{\"\": nil}` would still pass even if the checks were inverted, and Candidate B additionally covers empty `feedID` rejection end-to-end in `TestProcessResultsFeedsOrderErrors`. Candidate B loses a point for a single-case table in `TestProcessResultsFeedsOrder` and mixed camelCase tokens (`feedsOrder`, `feedID`) in its `t.Run` names compared to Candidate A's tighter `TestProcessResultsAppliesFeedsOrder`."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+instructions: |
+  Everyone: the advisor runs once at the end of a work pass to catch semantic, structural, or test-quality defects before the user reviews the change. Stay silent when the code is clean.
+
+advisors:
+  - name: Final senior code advisor
+    scope: main
+    reviewMode: agent-end
+    syncBacklog: strict
+    maxNotesPerUpdate: 2
+    tools: [read]
+    instructions: |
+      Review the completed changes once at agent-end using WATCHDOG.md priorities.
+      Focus on high-signal senior engineering defects that static checks miss:
+      1. Behavioral fidelity & no silent fallbacks: unrequested behavior changes, swallowed errors, or defensive fallbacks masking bugs.
+      2. Code elegance & subtraction: sentinel-string overloading (e.g. key == "" as a mode flag), boolean mode flags branching across one helper instead of two small functions, line-count gaming (collapsing multi-line signatures or stripping domain comments), or deleting a shared helper only to duplicate its body.
+      3. Test quality & style: breaking table-driven tests into duplicated t.Run blocks, spaces in t.Run names, weak assertions without real falsifiers, or deviations from RULES.md.
+      Cite exact file:line and the smallest concrete fix. Stay silent when clean.
+      Raise `concern` for concrete elegance, behavioral, or test defects so the implementer fixes them in one continuation; raise `blocker` for broken contracts or missing requirements.

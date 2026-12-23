@@ -1,0 +1,85 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 346.74,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 45,
+    "advisor_turns": 3,
+    "tool_calls": 81,
+    "total_tokens": 2752376,
+    "input_tokens": 145,
+    "output_tokens": 13623,
+    "cache_read_tokens": 2559139,
+    "cache_write_tokens": 179469,
+    "total_cost_usd": 0.6569,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 1,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "Test hygiene in the committed diff, one continuation to fix: (1) validator/multifeed_test.go:407-453 adds a new standalone TestValidateFeedsOrder. TestMultifeedValidator (same file, table test) already covers the duplicate and unknown-feed cases, so the \"duplicate-id\" and \"unknown-id\" rows repeat existing inputs and assertions. Delete those two rows. Move the four empty/whitespace rows into TestMultifeedValidator as rows, or keep them standalone only if the nil-feeds case cannot be reached through ValidateMultifeed. (2) composition/composition_test.go:555-615 covers only Injection for the non-multifeed rejection. The task asks for \"Injection or Passthrough\", so add one Passthrough row to TestApplyFeedsOrderErrors (behavior: cb.CompBehavior with a *schema.Passthrough) to pin the rejection for that behavior too."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 45
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 88,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 3,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [
+      "minor: TestApplyFeedsOrderErrors and TestApplyFeedsOrder in composition_test.go duplicate the retriever/mocks setup instead of sharing one helper or table",
+      "minor: TestValidateFeedsOrder has no case pinning the empty-ID check ahead of the unknown-feed check (empty ID with non-nil feeds lacking that key), so the required ordering is not locked in",
+      "minor: the `invalid query parameter \"feedsOrder\":` prefix is repeated in two literals inside applyFeedsOrder"
+    ],
+    "harness_feedback": "The AST metrics (85\u219288 production lines, test_lines 0) appear to cover only the validator package, so the requirement that ProcessResults complexity not regress in composition.go is not actually measured. max_cognitive rose 8\u219210 while ast_pass stayed true, with no stated threshold.",
+    "summary": "composition.go extracts a flat, non-pass-through `applyFeedsOrder` helper that returns an explicit error for non-Multifeed behaviors and keeps multifeed validation and assignment intact, with `ProcessResults` wrapping the result once in `BadRequestError`; `ValidateFeedsOrder` in multifeed.go rejects `strings.TrimSpace(feedID) == \"\"` before the duplicate and existence checks, with the existing messages verbatim. Dash-case table tests assert the exact error strings and HTTP 400 for Injection and Passthrough, the valid multifeed override, and empty/whitespace IDs with nil and non-nil feeds (the IDs are present as map keys, so a revert fails), all in one clean commit touching only the four in-scope files."
+  },
+  "composite": 80.31
+}

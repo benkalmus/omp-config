@@ -1,0 +1,5 @@
+{
+  "id": "m4",
+  "name": "m4: Clean Single-File astcheck-guard + Anti-Overthinking Direct Edit + Read-Only Agent-End Advisor",
+  "hypothesis": "Dropping m3's noisy >130-char hook nag, instructing the agent to write clean code immediately instead of burning 15k-23k thinking tokens mentally counting lines, keeping m3's refactor-hygiene rules in RULES.md/WATCHDOG.md, and bounding the agent-end advisor to tools:[read] achieves 3/3 10/10 scores while cutting t1-refactor wall time and cost."
+}

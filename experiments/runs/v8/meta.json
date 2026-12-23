@@ -1,0 +1,15 @@
+{
+  "workflow_id": "v8",
+  "wave": 2,
+  "hypothesis": "Upgrades Wave 1's fastest winner (v4) with an explicit depth <= 3 AST gate and a read-only zero-bash Gemini Helium falsifier-check agent that reads only a single pre-assembled bundle (eliminating v2's slow repo-scanning verifier).",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/v8",
+  "worktree": "/tmp/omp-cli-bench/worktrees/v8",
+  "branch": "exp/indices-wf-v8",
+  "wall_seconds": 568.92,
+  "exit_code": 0,
+  "cli_args": [
+    "--prewalk",
+    "--prewalk-into",
+    "github-copilot/gemini-helium"
+  ]
+}

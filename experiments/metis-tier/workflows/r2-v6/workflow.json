@@ -1,0 +1,6 @@
+{
+  "id": "r2-v6",
+  "description": "Round 2 v6: + preserve exact existing error/assertion semantics, single policy derivation per flow, batched single-call file edits (testing Terra:low + Haiku:high advisor)",
+  "advisor": true,
+  "cli_args": []
+}

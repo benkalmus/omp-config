@@ -1,0 +1,16 @@
+{
+  "workflow_id": "n3",
+  "wave": 3,
+  "hypothesis": "Adding a structured in-context subtraction pass after tests turn green captures the structural benefits of a subtractor subagent without cold-start token or wall-time overhead on locked gemini-4-neon-1m.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/n3",
+  "worktree": "/tmp/omp-cli-bench/worktrees/n3",
+  "branch": "exp/indices-wf-n3",
+  "wall_seconds": 773.28,
+  "exit_code": 0,
+  "cli_args": [
+    "--model",
+    "github-copilot/gemini-4-neon-1m",
+    "--thinking",
+    "medium"
+  ]
+}

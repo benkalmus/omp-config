@@ -1,0 +1,79 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 215.17,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 30,
+    "advisor_turns": 0,
+    "tool_calls": 54,
+    "total_tokens": 1372418,
+    "input_tokens": 90,
+    "output_tokens": 12159,
+    "cache_read_tokens": 1295646,
+    "cache_write_tokens": 64523,
+    "total_cost_usd": 0.0512,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "gpt-6-luna-1m": 30
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [
+      "nit: TestValidateFeedsOrderRejectsEmptyFeedIDs carries an expectedErr column that is identical in all four rows",
+      "nit: require.Error immediately before require.ErrorContains in TestProcessResultsFeedsOrder is redundant",
+      "nit: only the Injection variant of a non-multifeed composition is exercised (spec allows either); no multi-element case such as a valid ID followed by an empty one"
+    ],
+    "harness_feedback": "The AST check reports only aggregate maxima, so the max_cognitive rise from 8 to 10 cannot be attributed from the report alone. From the diff it looks like the required extra branch in ValidateFeedsOrder rather than a ProcessResults regression, so per-function metrics for the touched functions would make the 'do not regress ProcessResults' requirement mechanically checkable.",
+    "summary": "ProcessResults in composition.go now uses a flat guard that returns the exact BadRequestError for feedsOrder on non-multifeed behaviors, with the multifeed validate-and-assign path unchanged and nesting reduced. ValidateFeedsOrder rejects empty and whitespace-only IDs before the duplicate and existence checks, with messages preserved, and the dash-case table tests cover both changes (nil and non-nil feeds, HTTP 400 via CompositionError) in one atomic four-file commit."
+  },
+  "composite": 89.03
+}

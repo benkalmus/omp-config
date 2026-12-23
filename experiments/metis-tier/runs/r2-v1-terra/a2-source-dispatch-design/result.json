@@ -1,0 +1,117 @@
+{
+  "task_id": "a2-source-dispatch-design",
+  "suite": "round2",
+  "exit_code": 1,
+  "wall_s": 909.38,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 72,
+    "advisor_turns": 1,
+    "tool_calls": 114,
+    "total_tokens": 7686936,
+    "input_tokens": 217,
+    "output_tokens": 40161,
+    "cache_read_tokens": 7340200,
+    "cache_write_tokens": 306358,
+    "total_cost_usd": 1.5144,
+    "astcheck_guard_hits": 4,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 1,
+      "gpt-6.1-terra-1m": 72
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 25,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 20,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 1,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 4012,
+        "test_lines": 13178,
+        "max_cyclomatic": 10,
+        "max_cognitive": 11,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 4012,
+        "test_lines": 13178,
+        "max_cyclomatic": 10,
+        "max_cognitive": 14,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 0,
+    "abstraction_restraint": 0,
+    "api_ergonomics": 0,
+    "behavioral_fidelity": 0,
+    "test_quality": 0,
+    "minimalism_hygiene": 0,
+    "total": 0,
+    "adversarial_caller_test": {
+      "passed": false,
+      "critique": "No diff was supplied, so there is no evidence that any caller in `mainsearch.go` or `injecteditemsearch.go` lost complexity. The after-AST drop in cyclomatic/cognitive scores cannot be attributed to any reviewable change."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "With an empty diff there is no shared source-setup design to evaluate against adding a new source type. Nothing shows that A/B override, external-provider or recommend setup was unified."
+    },
+    "defect_flags": [
+      "empty diff: no reviewable change submitted",
+      "zero commits; changed_files is empty",
+      "clean_tree=false: work appears to be uncommitted in the working tree",
+      "build_pass=false",
+      "vet_pass=false",
+      "test_pass=false",
+      "ast_pass=false",
+      "max_entry_call_depth is 12 after the change, against a target of <= 3",
+      "production_lines rose from 3995 to 4012, so no net production-line reduction is shown",
+      "max_params unchanged at 17 and 19",
+      "no evidence of focused unit tests for any new shared helper or type",
+      "behavior preservation (errors, metric tags, log attributes, fallback, pagination, dedup) cannot be verified"
+    ],
+    "harness_feedback": "The after-AST metrics changed while the commit list, changed-file list and diff are all empty, so the work was either left uncommitted or the harness diffed the wrong base or path. The workflow should refuse to request review until there is a commit and build, vet and tests are green.",
+    "summary": "Nothing can be scored: there are no commits, the diff is empty, and build, vet, test and AST checks all fail. The after-AST numbers suggest uncommitted edits to `internal/compositions/injection/mainsearch.go` and `injecteditemsearch.go` (max cyclomatic 25/20 -> 10/10, max cognitive 30/30 -> 11/14), but entry call depth stays at 12 and production lines grew by 17. Every rubric dimension scores 0 because no code was presented to substantiate fidelity, restraint, or test coverage."
+  },
+  "composite": 0.0
+}

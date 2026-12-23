@@ -1,0 +1,107 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 409.34,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 26,
+    "advisor_turns": 4,
+    "tool_calls": 50,
+    "total_tokens": 1412277,
+    "input_tokens": 90,
+    "output_tokens": 21334,
+    "cache_read_tokens": 1258809,
+    "cache_write_tokens": 132044,
+    "total_cost_usd": 0.4535,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "replace.go:64-81: addDefaults can never fail, yet it returns error and every call is discarded with `_ =` (plus `_ = walk(...)`). That is dead error plumbing that reads like swallowed errors. Make it `func(s string)`, and pass `func(s string) error { addDefaults(s); return nil }` to walk, or have a single `forEachString(config, fn func(string))` helper for the five field loops. Amend c74bc82028 since this flow made it."
+      },
+      {
+        "severity": "concern",
+        "note": "The `:-` syntax is parsed in three places: placeholder.go `extraction.add` (strings.Cut(inner, \":-\")), replace.go:66 addDefaults, and replace.go replaceBodyString (strings.Cut(value[match[2]:match[3]], \":-\")). Two derivations of one concept. Extract one helper, e.g. `splitDefault(inner string) (name, fallback string, hasDefault bool)` next to placeholderRegex, and call it from all three sites. That also removes the risk of the three copies drifting apart."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 4,
+      "gpt-6.1-terra-1m": 26
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/placeholder.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+      "modules/services/api/internal/compositions/placeholders/replace.go",
+      "modules/services/api/internal/compositions/placeholders/replace_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go",
+      "modules/services/api/internal/compositions/placeholders/resolve_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 497,
+      "test_lines": 664,
+      "max_cyclomatic": 8,
+      "max_cognitive": 11,
+      "max_entry_call_depth": 3,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "prod_line_delta": 76,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 9,
+    "defect_flags": [
+      "placeholder.go addDefault hard-codes the magic literal \"pagination.page\" to satisfy the spec example; it is in neither reservedPlaceholders nor reservedAlgoliaPrefixes, and plain ${pagination.page} stays a valid custom name, so the rule is an unexplained special case with no constant or comment",
+      "replace.go newStringReplacer pre-scans the whole config (Host/Path/Headers/URLParameters/Body) through an addDefaults closure, repeating the field traversal already in extract and in Replace, and appends a duplicate pairing per occurrence into a slice sized only for len(values)*2",
+      "replace.go discards the walk error with `_ = walk(...)` around a callback that always returns nil; safe if walk only propagates callback errors (walk is not in the diff), but still a smell",
+      "Replace now runs placeholderRegex over every config string twice per call (pre-scan plus replaceBodyString) even when no placeholder carries a default; cost was not measured",
+      "extract returns the partially populated extraction alongside the error instead of a zero value",
+      "Extract doc comment lost its notes on the malformed-placeholder error and the credentials-outside-headers rule",
+      "addDefault re-implements the reserved-name/prefix check inline; validate.go (not shown in the diff) may already have an equivalent helper"
+    ],
+    "harness_feedback": "The spec lists ${pagination.page:-1} as a reserved-placeholder error although that name is apparently not reserved, which pushed the implementer into a hard-coded literal that AST metrics cannot flag; the harness should either fix the example or check for magic-string special cases. The checks also measure no allocation or regex cost on Replace, so the extra whole-config pre-scan passes unseen.",
+    "summary": "Extract and ExtractDefaults share a flat extract/add/addDefault core, Resolve delegates to ResolveWithDefaults(nil), and replaceBodyString preserves raw types for whole-string ${name:-default}, with dash-case table tests covering conflicts, reserved defaults, empty default, input precedence and immutability. The weak spots are the hard-coded \"pagination.page\" rule in addDefault and newStringReplacer's closure-based whole-config pre-scan with duplicate pairings and a discarded walk error."
+  },
+  "composite": 75.05
+}

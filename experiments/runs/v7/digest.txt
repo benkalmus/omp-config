@@ -1,0 +1,85 @@
+Workflow: v7 | Wall: 357.8s | Cost: $0.9624 | Tokens: 2006061
+Checks: build=True vet=True test=True lint=False
+Commits (4):
+  - 3525594 refactor(indices): flatten delete, analyze, and list commands
+  - 4273604 feat(indices): use interactive resolver and IndexNamesN across subcommands
+  - f3b6ceb feat(cmdutil): add ListIndexNames and IndexNamesN completion helpers
+  - b75fbfc feat(indices): add shared catalog, resolver, and IndexNamesN helpers
+Churn: written=2136 net_diff=1833 ratio=1.17 failed_checks=1 repeat_reads=0
+AST (pkg/cmd/indices): prod_lines=2136 test_lines=1146 max_cyclo=11 tot_cyclo=277 max_cognit=13 tot_cognit=272 max_depth=6 func_params=4 closures=14 passthrough=2 generics=0 interfaces=0 interactive_refs=6 sdk_meta_refs=2
+Anomalies:
+  - tool_err:bash: --- FAIL: TestAnalyzeCmd_Interactive (0.00s)
+    analyze_test.go:41:
+        	Error Trace:	/tmp/omp-cli-bench/worktrees/v7/pkg/cmd/indices/a
+  - check_fail: gofumpt -l pkg/cmd/indices pkg/cmdutil/valid_args*.go; go build ./... && go vet  -> --- FAIL: TestAnalyzeCmd_Interactive (0.00s)
+    analyze_test.go:41:
+        	Error Trace:	/tmp/omp-cli-bench/worktrees/
+Diff stat:
+pkg/cmd/indices/analyze/analyze.go       | 330 ++++++++++++++++++-------------
+ pkg/cmd/indices/analyze/analyze_test.go  |  49 +++++
+ pkg/cmd/indices/clear/clear.go           |  58 ++++--
+ pkg/cmd/indices/clear/clear_test.go      |  42 ++++
+ pkg/cmd/indices/config/export/export.go  |  29 +--
+ pkg/cmd/indices/config/import/import.go  | 127 ++++++------
+ pkg/cmd/indices/copy/copy.go             |  89 +++++----
+ pkg/cmd/indices/copy/copy_test.go        |  27 +++
+ pkg/cmd/indices/delete/delete.go         | 327 ++++++++++++++++--------------
+ pkg/cmd/indices/delete/delete_test.go    |  42 ++++
+ pkg/cmd/indices/internal/catalog.go      | 122 ++++++++++++
+ pkg/cmd/indices/internal/catalog_test.go |  64 ++++++
+ pkg/cmd/indices/internal/select.go       | 136 +++++++++++++
+ pkg/cmd/indices/internal/
+Diff excerpt:
+diff --git a/pkg/cmd/indices/analyze/analyze.go b/pkg/cmd/indices/analyze/analyze.go
+index 3e4275f..60018a7 100644
+--- a/pkg/cmd/indices/analyze/analyze.go
++++ b/pkg/cmd/indices/analyze/analyze.go
+@@ -4,24 +4,39 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"sort"
++	"strings"
+ 
+ 	"github.com/MakeNowJust/heredoc"
+ 	"github.com/algolia/algoliasearch-client-go/v4/algolia/search"
+ 	"github.com/spf13/cobra"
+ 
+ 	"github.com/algolia/cli/internal/analyze"
++	idxinternal "github.com/algolia/cli/pkg/cmd/indices/internal"
+ 	"github.com/algolia/cli/pkg/cmdutil"
+ 	"github.com/algolia/cli/pkg/config"
++	"github.com/algolia/cli/pkg/interactive"
+ 	"github.com/algolia/cli/pkg/iostreams"
+ 	"github.com/algolia/cli/pkg/printers"
+-	"github.com/algolia/cli/pkg/validators"
+ )
+ 
++var attributeFlags = []string{
++	"only",
++	"attributesToRetrieve",
++	"attributesToHighlight",
++	"attributesToSnippet",
++	"disableExactOnAttributes",
++	"disableTypoToleranceOnAttributes",
++	"facets",
++	"restrictSearchableAttributes",
++}
++
++// StatsOptions holds flags and dependencies for the indices analyze command.
+ type StatsOptions struct {
+ 	Config config.IConfig
+ 	IO     *iostreams.IOStreams
+ 
+ 	SearchClient func() (*search.APIClient, error)
++	Prompter     interactive.Prompter
+ 
+ 	Index        string
+ 	BrowseParams search.BrowseParamsObject
+@@ -31,19 +46,28 @@ type StatsOptions struct {
+ 	PrintFlags *cmdutil.PrintFlags
+ }
+ 
+-// NewAnalyzeCmd creates and returns an analyze command for index objects
++func (opts *StatsOptions) resolver() idxinternal.Resolver {
++	return idxinternal.Resolver{
++		Catalog:   idxinternal.Catalog{Sear

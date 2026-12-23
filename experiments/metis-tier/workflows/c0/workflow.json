@@ -1,0 +1,5 @@
+{
+  "id": "c0",
+  "description": "Bare control: gpt-6-luna-1m with minimal config, no RULES.md, no APPEND_SYSTEM.md, no astcheck-guard, no TTSR rules, no advisor",
+  "advisor": false
+}

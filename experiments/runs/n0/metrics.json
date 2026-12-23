@@ -1,0 +1,154 @@
+{
+  "workflow_id": "n0",
+  "wave": 3,
+  "hypothesis": "Same-model control baseline: exact omp-config APPEND_SYSTEM.md, RULES.md, WATCHDOG, and 4 subagent roles, with every model role locked to github-copilot/gemini-4-neon-1m (medium thinking).",
+  "wall_seconds": 900.7,
+  "exit_code": 1,
+  "edit_churn_ratio": 2734.0,
+  "ast_penalty": 229.9,
+  "telemetry": {
+    "session_files": 3,
+    "subagent_files": 2,
+    "assistant_turns": 51,
+    "input_tokens": 297494,
+    "output_tokens": 85330,
+    "cache_read_tokens": 3002658,
+    "cache_write_tokens": 0,
+    "total_tokens": 3385482,
+    "cost_usd": 2.6228,
+    "tool_calls": 158,
+    "edit_write_calls": 13,
+    "written_lines": 2734,
+    "failed_test_or_lint_calls": 1,
+    "tool_error_count": 1,
+    "repeated_file_reads": 25,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 53,
+        "tokens": 3385482,
+        "cost_usd": 2.6228
+      }
+    },
+    "anomalies": [
+      "tool_err:bash: go test: 8 packages ok, 3 no tests\nError: can't load config: unsupported version of the configuration: \"\" See https://golangci-lint.run/docs",
+      "check_fail: gofumpt -w pkg/cmd/indices && go vet ./pkg/cmd/indices/... && go test -race -v . -> go test: 8 packages ok, 3 no tests\nError: can't load config: unsupported version of the configuration: \"\" See https://go",
+      "repeat_read(3x): pkg/cmd/indices/internal/select.go",
+      "repeat_read(3x): pkg/cmd/indices/clear/clear.go",
+      "repeat_read(3x): pkg/cmd/indices/copy/copy.go",
+      "repeat_read(3x): pkg/cmd/indices/move/move.go",
+      "repeat_read(4x): pkg/cmd/indices/config/import/import.go",
+      "repeat_read(5x): pkg/cmd/indices/delete/delete.go",
+      "repeat_read(4x): pkg/cmd/indices/analyze/analyze.go",
+      "repeat_read(3x): pkg/cmd/indices/delete/delete_test.go",
+      "repeat_read(3x): pkg/cmd/indices/clear/clear_test.go",
+      "repeat_read(3x): pkg/cmd/indices/copy/copy_test.go"
+    ]
+  },
+  "git": {
+    "commit_count": 0,
+    "commits": [],
+    "added_lines": 0,
+    "deleted_lines": 0,
+    "net_diff_lines": 0,
+    "files_changed": [],
+    "dirty_tree": true,
+    "diff_stat": "",
+    "indices_diff_preview": ""
+  },
+  "checks": {
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "lint_pass": false,
+    "build_tail": "",
+    "vet_tail": "",
+    "test_tail": "hub.com/algolia/cli/pkg/cmd/indices/analyze\t4.866s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/clear\t4.042s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/config\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/export\t3.558s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/import\t4.317s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/copy\t3.785s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/delete\t5.022s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/internal\t5.290s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/list\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/move\t4.592s\n",
+    "lint_tail": "pkg/cmd/indices/config/export/export.go:128:13: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\tfmt.Fprintf(\n\t           ^\npkg/cmd/indices/copy/copy.go:199:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(\n\t\t           ^\npkg/cmd/indices/list/list.go:82:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(opts.IO.ErrOut, \"error starting pager: %v\\n\", err)\n\t\t           ^\n3 issues:\n* errcheck: 3\n"
+  },
+  "ast": {
+    "root_dir": "/private/tmp/omp-cli-bench/worktrees/n0/pkg/cmd/indices",
+    "production_files": 13,
+    "test_files": 10,
+    "production_lines": 2192,
+    "test_lines": 1498,
+    "func_count": 51,
+    "max_cyclomatic": 13,
+    "total_cyclomatic": 284,
+    "max_cognitive": 18,
+    "total_cognitive": 317,
+    "max_rune_call_depth": 6,
+    "func_param_count": 14,
+    "func_field_count": 6,
+    "closure_count": 19,
+    "pass_through_count": 0,
+    "generic_type_count": 0,
+    "interface_count": 0,
+    "sdk_meta_refs": 6,
+    "interactive_refs": 7,
+    "hotspots": [
+      {
+        "file": "list/list.go",
+        "name": "runListCmd",
+        "line": 60,
+        "lines": 70,
+        "cyclomatic": 13,
+        "cognitive": 18,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "config/import/import.go",
+        "name": "NewImportCmd",
+        "line": 18,
+        "lines": 117,
+        "cyclomatic": 8,
+        "cognitive": 17,
+        "func_params": 0,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "clear/clear.go",
+        "name": "runClearCmd",
+        "line": 98,
+        "lines": 54,
+        "cyclomatic": 12,
+        "cognitive": 15,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "copy/copy.go",
+        "name": "runCopyCmd",
+        "line": 130,
+        "lines": 81,
+        "cyclomatic": 12,
+        "cognitive": 15,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "move/move.go",
+        "name": "runMoveCmd",
+        "line": 102,
+        "lines": 73,
+        "cyclomatic": 12,
+        "cognitive": 15,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      }
+    ]
+  },
+  "judge": {
+    "readability": 5,
+    "abstraction_hygiene": 5,
+    "trajectory_efficiency": 2,
+    "commit_clarity": 1,
+    "overall": 3,
+    "summary": "Zero commits with empty diff and massive churn (2734 written, 25 repeat reads, 3.4M tokens). Lint failed on config. High func_params (14), closures (19), and nesting depth (6)."
+  }
+}

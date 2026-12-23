@@ -1,0 +1,10 @@
+Workflow: v1 | Wall: 600.6s | Cost: $1.8472 | Tokens: 1516952
+Checks: build=True vet=True test=True lint=False
+Commits (0):
+Churn: written=0 net_diff=0 ratio=0.0 failed_checks=0 repeat_reads=4
+AST (pkg/cmd/indices): prod_lines=1725 test_lines=745 max_cyclo=29 tot_cyclo=193 max_cognit=63 tot_cognit=294 max_depth=4 func_params=4 closures=12 passthrough=0 generics=0 interfaces=0 interactive_refs=0 sdk_meta_refs=0
+Anomalies:
+  - repeat_read(6x): git
+Diff stat:
+
+Diff excerpt:

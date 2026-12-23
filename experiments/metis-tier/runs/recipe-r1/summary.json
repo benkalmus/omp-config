@@ -1,0 +1,852 @@
+{
+  "id": "recipe-r1",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "48d8f0011261e5eeb9f96c2b7b5f18f150c6b5ae",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 630.2,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 37,
+        "advisor_turns": 8,
+        "tool_calls": 48,
+        "total_tokens": 4180087,
+        "input_tokens": 106,
+        "output_tokens": 92218,
+        "cache_read_tokens": 3901470,
+        "cache_write_tokens": 186293,
+        "total_cost_usd": 0.6242,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 2,
+        "actionable_advisor_notes": [
+          {
+            "severity": "blocker",
+            "note": "Blocker: `injection.go` is 352 lines versus the required net reduction from 283, and the final handoff marks the task done despite this unmet requirement. Rework the duplicated checks rather than accepting the increase; rerun verification and amend the existing commit so the result remains one atomic commit."
+          },
+          {
+            "severity": "concern",
+            "note": "`injection.go:264-279` replaces the original O(n) key/position maps with two scans of all prior items, making validation O(n\u00b2); `ignoreLimits` permits the item-count check to be bypassed. Restore the two maps and their original update point, preserving key-before-position error ordering."
+          }
+        ],
+        "models_used": {
+          "gpt-6.1-terra-1m": 8,
+          "claude-haiku-5.5-1m": 37
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/validator/injection.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [],
+          "single_use_structs": [],
+          "functions": [
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "CompositionValidator.validateInjection",
+              "cyclomatic": 56,
+              "cognitive": 93,
+              "param_count": 5,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "CompositionValidator.validateInjectionMain",
+              "cyclomatic": 14,
+              "cognitive": 26,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "CompositionValidator.validateInjectionInjectedItem",
+              "cyclomatic": 6,
+              "cognitive": 8,
+              "param_count": 4,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "parseFacets",
+              "cyclomatic": 2,
+              "cognitive": 1,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 345,
+          "test_lines": 0,
+          "max_cyclomatic": 9,
+          "max_cognitive": 12,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [],
+          "single_use_structs": [],
+          "functions": [
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "CompositionValidator.validateInjection",
+              "cyclomatic": 6,
+              "cognitive": 5,
+              "param_count": 5,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "validateRequiredSources",
+              "cyclomatic": 6,
+              "cognitive": 7,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "CompositionValidator.validateInjectionMain",
+              "cyclomatic": 6,
+              "cognitive": 9,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "validateMainFacets",
+              "cyclomatic": 5,
+              "cognitive": 4,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "validateFallbackFacets",
+              "cyclomatic": 5,
+              "cognitive": 4,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "validateInjectionAvailability",
+              "cyclomatic": 9,
+              "cognitive": 10,
+              "param_count": 3,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "validateInjectedSources",
+              "cyclomatic": 4,
+              "cognitive": 4,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "checkSourceEnabled",
+              "cyclomatic": 8,
+              "cognitive": 9,
+              "param_count": 3,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "validateInjectionIndices",
+              "cyclomatic": 6,
+              "cognitive": 7,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "validateRelatedIndices",
+              "cyclomatic": 6,
+              "cognitive": 10,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "CompositionValidator.validateInjectedItems",
+              "cyclomatic": 8,
+              "cognitive": 12,
+              "param_count": 4,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "validateInjectedItemParams",
+              "cyclomatic": 5,
+              "cognitive": 5,
+              "param_count": 3,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "matchDistinct",
+              "cyclomatic": 8,
+              "cognitive": 1,
+              "param_count": 3,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "matchClickAnalytics",
+              "cyclomatic": 4,
+              "cognitive": 3,
+              "param_count": 3,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "CompositionValidator.validateInjectionInjectedItem",
+              "cyclomatic": 6,
+              "cognitive": 8,
+              "param_count": 4,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/injection.go",
+              "name": "parseFacets",
+              "cyclomatic": 2,
+              "cognitive": 1,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            }
+          ],
+          "error": "named-root astcheck failed: astcheck: root function \"validateInjection\" not found\n"
+        },
+        "prod_line_delta": 0,
+        "line_reduction_pass": false,
+        "ast_pass": false
+      },
+      "judge": {
+        "behavioral_fidelity": 1,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 1,
+        "total": 6,
+        "defect_flags": [
+          "Requirement 2 violated: injection.go production lines grew from 284 to 345 (+61) instead of a net reduction; duplication was redistributed into 12 new helpers plus doc comments",
+          "Removed the `source undefined` nil-config guard from validateInjectionMain without acknowledgement; unreachable via validateInjection, but any other direct caller is not shown in the diff",
+          "Main external-provider index check changed from an unchecked type assertion gated on Source.Type() to a comma-ok assertion on the config type; a Type/Config mismatch now skips the check instead of panicking",
+          "checkSourceEnabled builds messages from a `role` string fragment, so the verbatim error strings are no longer greppable, and it adds an unreachable `external` main source branch",
+          "validateInjectionAvailability mixes enablement, the ignoreLimits gate and index-required checks in one function to preserve ordering",
+          "Entry-point call depth is unverified (astcheck named-root failed); manual trace puts validateInjection -> validateInjectedItems -> validateInjectedItemParams -> matchDistinct at the limit of 3",
+          "No tests added to pin the cross-helper check ordering the refactor depends on",
+          "Unrelated diff churn: validateInjectionMain relocated within the file and injectedItem renamed to item"
+        ],
+        "harness_feedback": "The astcheck named-root lookup cannot resolve the method `CompositionValidator.validateInjection` from `validateInjection`, so entry call depth reports 0 and ast_pass fails for a tooling reason; prod_line_delta also reports 0 despite 284 -> 345. The line-reduction gate should run before the commit is accepted, since the agent landed a change that fails an explicit numeric requirement.",
+        "summary": "The single commit splits validateInjection (cyclomatic 56, cognitive 93) into 16 functions with max cyclomatic 9 and cognitive 12, and by reading the diff the error strings and check ordering in validateRequiredSources, validateInjectionAvailability, validateInjectionIndices and validateInjectedItems are preserved. It fails the net line reduction requirement (284 -> 345), drops the `source undefined` guard unacknowledged, uses a `role` string to template messages in checkSourceEnabled, and adds no tests for ordering."
+      },
+      "composite": 15.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 654.72,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 39,
+        "advisor_turns": 4,
+        "tool_calls": 50,
+        "total_tokens": 4170956,
+        "input_tokens": 98,
+        "output_tokens": 77509,
+        "cache_read_tokens": 3934330,
+        "cache_write_tokens": 159019,
+        "total_cost_usd": 0.577,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 2,
+        "actionable_advisor_notes": [
+          {
+            "severity": "blocker",
+            "note": "`placeholder.go:156-163` accepts `${pagination.page:-1}`, but requirement 1 explicitly names it as an error. Reject that default form (without changing plain `${pagination.page}` behavior) and add it to both extraction error tables."
+          },
+          {
+            "severity": "concern",
+            "note": "`replace.go:67-69` silently substitutes inline defaults when `values` lacks the name, although the specified owner is `ResolveWithDefaults` and `Replace` must use `values[name]`. It also turns `${currency}/${currency:-USD}` into `${currency}/USD` for an empty map. Remove this fallback, leave unresolved placeholders intact, and update the missing-value replacement tests."
+          }
+        ],
+        "models_used": {
+          "gpt-6.1-terra-1m": 4,
+          "claude-haiku-5.5-1m": 39
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+          "modules/services/api/internal/compositions/placeholders/replace.go",
+          "modules/services/api/internal/compositions/placeholders/replace_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "modules/services/api/internal/compositions/placeholders/resolve_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ],
+          "single_use_structs": [],
+          "functions": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "Extract",
+              "cyclomatic": 12,
+              "cognitive": 17,
+              "param_count": 1,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "scanNames",
+              "cyclomatic": 4,
+              "cognitive": 5,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "walk",
+              "cyclomatic": 8,
+              "cognitive": 11,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "Replace",
+              "cyclomatic": 6,
+              "cognitive": 7,
+              "param_count": 2,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "newStringReplacer",
+              "cyclomatic": 2,
+              "cognitive": 1,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "replaceValue",
+              "cyclomatic": 9,
+              "cognitive": 11,
+              "param_count": 3,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "stringify",
+              "cyclomatic": 5,
+              "cognitive": 4,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+              "name": "UserSupplied",
+              "cyclomatic": 3,
+              "cognitive": 3,
+              "param_count": 1,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+              "name": "QueryParamPlaceholder",
+              "cyclomatic": 1,
+              "cognitive": 0,
+              "param_count": 1,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+              "name": "queryParamsPlaceholders",
+              "cyclomatic": 2,
+              "cognitive": 1,
+              "param_count": 0,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+              "name": "Resolve",
+              "cyclomatic": 4,
+              "cognitive": 4,
+              "param_count": 2,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+              "name": "queryParamsToMap",
+              "cyclomatic": 8,
+              "cognitive": 9,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate.go",
+              "name": "Validate",
+              "cyclomatic": 6,
+              "cognitive": 10,
+              "param_count": 1,
+              "exported": true,
+              "pass_through": false
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 518,
+          "test_lines": 642,
+          "max_cyclomatic": 9,
+          "max_cognitive": 11,
+          "max_entry_call_depth": 3,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ],
+          "single_use_structs": [],
+          "functions": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "Extract",
+              "cyclomatic": 2,
+              "cognitive": 1,
+              "param_count": 1,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "ExtractDefaults",
+              "cyclomatic": 4,
+              "cognitive": 4,
+              "param_count": 1,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "collect",
+              "cyclomatic": 9,
+              "cognitive": 11,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "collector.add",
+              "cyclomatic": 7,
+              "cognitive": 10,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "collector.merge",
+              "cyclomatic": 7,
+              "cognitive": 4,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "parseMatch",
+              "cyclomatic": 3,
+              "cognitive": 2,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "checkDefault",
+              "cyclomatic": 6,
+              "cognitive": 4,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+              "name": "appendStrings",
+              "cyclomatic": 6,
+              "cognitive": 5,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "Replace",
+              "cyclomatic": 7,
+              "cognitive": 9,
+              "param_count": 2,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "substitutions.replaceMatch",
+              "cyclomatic": 3,
+              "cognitive": 2,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "substitutions.rawValue",
+              "cyclomatic": 3,
+              "cognitive": 2,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "replaceString",
+              "cyclomatic": 1,
+              "cognitive": 0,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "replaceValue",
+              "cyclomatic": 7,
+              "cognitive": 7,
+              "param_count": 2,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+              "name": "stringify",
+              "cyclomatic": 5,
+              "cognitive": 4,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+              "name": "UserSupplied",
+              "cyclomatic": 3,
+              "cognitive": 3,
+              "param_count": 1,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+              "name": "QueryParamPlaceholder",
+              "cyclomatic": 1,
+              "cognitive": 0,
+              "param_count": 1,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+              "name": "queryParamsPlaceholders",
+              "cyclomatic": 2,
+              "cognitive": 1,
+              "param_count": 0,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+              "name": "Resolve",
+              "cyclomatic": 1,
+              "cognitive": 0,
+              "param_count": 2,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+              "name": "ResolveWithDefaults",
+              "cyclomatic": 5,
+              "cognitive": 6,
+              "param_count": 3,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+              "name": "queryParamsToMap",
+              "cyclomatic": 8,
+              "cognitive": 9,
+              "param_count": 1,
+              "exported": false,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate.go",
+              "name": "Validate",
+              "cyclomatic": 6,
+              "cognitive": 10,
+              "param_count": 1,
+              "exported": true,
+              "pass_through": false
+            }
+          ]
+        },
+        "prod_line_delta": 97,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 2,
+        "total": 8,
+        "defect_flags": [
+          "checkDefault accumulates `reserved = reserved || strings.HasPrefix(...)` over every prefix instead of slices.ContainsFunc or an early return; this reads as complexity-metric shaping rather than idiomatic Go",
+          "replaceValue scans each body string twice (rawValue's FindString, then replaceString), and appendStrings materializes a slice of all body strings where the old walk allocated nothing",
+          "replace.go mixes styles: replaceMatch and rawValue are methods on substitutions, while replaceString and replaceValue are free functions taking it",
+          "Minor unacknowledged change on malformed input: Replace no longer substitutes an inner `${b}` in text like `${a${b}`, because the regex now consumes the whole nested match and leaves it as written",
+          "Minor unacknowledged change in error precedence: collector.add checks per match, so `${credentials.authKey}` followed by a dangling `${` in one string now returns the credentials error, not the malformed error",
+          "No test for conflicting defaults across fields (e.g. Path vs Body or Headers); every conflict case sits in a single Path string, so a per-string collector regression would pass",
+          "New error assertions match fragments only (\"needs a name\", \"reserved placeholder\", \"conflicting defaults\"), not full messages",
+          "No test for an embedded `${name:-default}` with a supplied value in Body, Headers or URLParameters; only Path is covered"
+        ],
+        "harness_feedback": "The AST thresholds reward metric-shaped code such as boolean-accumulating loops and slice materialization to avoid a visitor, and the harness has no differential check of old vs new Replace/Extract on malformed inputs. Requiring a cross-field conflict case and full error-message assertions would close the test gaps.",
+        "summary": "placeholder.go replaces the closure-heavy Extract (cyclomatic 12) with collect, collector.add/merge, parseMatch and checkDefault, and resolve.go shares one core through ResolveWithDefaults with Resolve delegating using nil defaults; every spec requirement is met and the old malformed-error text is preserved. replace.go swaps strings.Replacer for regex substitution with small edge shifts on malformed input, checkDefault's reserved loop is non-idiomatic, and the tests miss cross-field conflicts and assert only error fragments."
+      },
+      "composite": 61.48
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 355.06,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 38,
+        "advisor_turns": 9,
+        "tool_calls": 64,
+        "total_tokens": 3400289,
+        "input_tokens": 111,
+        "output_tokens": 43077,
+        "cache_read_tokens": 3209039,
+        "cache_write_tokens": 148062,
+        "total_cost_usd": 0.5102,
+        "astcheck_guard_hits": 2,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 1,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "`composition/composition_test.go:309`: the moved multifeed validation error path has no caller-level test. Add table rows for an unknown runtime feed and a duplicate, asserting the exact `BadRequestError` messages; the validator-only tests cannot catch `applyFeedsOrder` accidentally skipping or miswrapping validation."
+          }
+        ],
+        "models_used": {
+          "gpt-6.1-terra-1m": 9,
+          "claude-haiku-5.5-1m": 38
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [],
+          "single_use_structs": [],
+          "functions": [
+            {
+              "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+              "name": "CompositionValidator.ValidateMultifeed",
+              "cyclomatic": 7,
+              "cognitive": 7,
+              "param_count": 5,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+              "name": "ValidateFeedsOrder",
+              "cyclomatic": 5,
+              "cognitive": 8,
+              "param_count": 2,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+              "name": "CompositionValidator.ValidateMultifeedSearchParams",
+              "cyclomatic": 4,
+              "cognitive": 5,
+              "param_count": 3,
+              "exported": true,
+              "pass_through": false
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 89,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [],
+          "single_use_structs": [],
+          "functions": [
+            {
+              "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+              "name": "CompositionValidator.ValidateMultifeed",
+              "cyclomatic": 7,
+              "cognitive": 7,
+              "param_count": 5,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+              "name": "ValidateFeedsOrder",
+              "cyclomatic": 6,
+              "cognitive": 10,
+              "param_count": 2,
+              "exported": true,
+              "pass_through": false
+            },
+            {
+              "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+              "name": "CompositionValidator.ValidateMultifeedSearchParams",
+              "cyclomatic": 4,
+              "cognitive": 5,
+              "param_count": 3,
+              "exported": true,
+              "pass_through": false
+            }
+          ]
+        },
+        "prod_line_delta": 4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [
+          "minor: TestValidateFeedsOrder has no case such as [\"\", \"\"] pinning the blank check ahead of the duplicate check, so reordering those two branches would go undetected",
+          "minor: TestCompositionGetterFeedsOrder shares one *schema.Multifeed fixture across randomly ordered map subtests while production mutates multifeed.FeedsOrder; safe only if the mock store copies or serializes the composition"
+        ],
+        "harness_feedback": "The before/after AST metrics list only validator/multifeed.go functions, so the spec's constraints on ProcessResults complexity, call depth <= 3 and zero pass-through wrappers in composition.go are not machine-verified. There is also no revert or mutation check, so test falsifiability had to be judged by reading the diff.",
+        "summary": "composition.go moves the feedsOrder handling into a flat guard-clause helper, applyFeedsOrder, which returns the exact BadRequestError for non-Multifeed behaviors and keeps the multifeed validation, wrapping and assignment unchanged; ValidateFeedsOrder gains the strings.TrimSpace blank check ahead of the duplicate and existence checks with both legacy messages verbatim. The dash-case table tests cover Injection and Passthrough rejection with a 400 status and exact message, multifeed success plus unknown and duplicate errors, and blank and whitespace IDs with nil and non-nil feeds, and each new case would fail if the production change were reverted; the work landed as one atomic four-file commit with a clean tree."
+      },
+      "composite": 81.29
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "c11",
+  "description": "Mid-tier Terra:medium + Haiku:high advisor + git-diff-aware single-file astcheck-guard + headless-proceed/single-pass/toolchain-scope rules",
+  "advisor": true,
+  "cli_args": [
+    "--model",
+    "github-copilot/gpt-6.1-terra-1m",
+    "--thinking",
+    "medium"
+  ]
+}

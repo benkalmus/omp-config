@@ -1,0 +1,81 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 612.65,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 28,
+    "advisor_turns": 1,
+    "tool_calls": 46,
+    "total_tokens": 2075270,
+    "input_tokens": 172417,
+    "output_tokens": 36349,
+    "cache_read_tokens": 1814145,
+    "cache_write_tokens": 52359,
+    "total_cost_usd": 0.2552,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 1,
+      "mai-code-2": 28
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 240,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 13,
+      "max_entry_call_depth": 0,
+      "max_params": 6,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": -44,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 0,
+    "defect_flags": [
+      "No commits landed (spec requires exactly 1 atomic commit)",
+      "Working tree is dirty (clean_tree=false)",
+      "Empty git diff and empty changed_files: no reviewable change to validator/injection.go",
+      "go build failed (build_pass=false)",
+      "go vet failed (vet_pass=false)",
+      "go test failed (test_pass=false)",
+      "Behavioral invariance of error messages, cmperrors.IndexNotFoundError and check ordering cannot be verified without a diff",
+      "after_ast max_params rose from 5 to 6, suggesting a wider helper signature in the uncommitted state",
+      "No test changes visible; falsifiability cannot be assessed"
+    ],
+    "harness_feedback": "The AST metrics report a 44-line reduction while the diff and changed_files are empty and build/vet/test all fail, so the harness measured a working-tree state it never captured as a diff. It should diff the working tree (including untracked files) when there are zero commits, and include build/test failure output so a broken run can be told apart from a broken check environment.",
+    "summary": "Nothing was delivered for review: zero commits, a dirty tree, an empty diff for validator/injection.go, and failing build, vet and test checks. The AST improvements (cyclomatic 56 to 10, cognitive 93 to 13, 284 to 240 lines) are unsupported by any visible code, so every rubric dimension scores 0."
+  },
+  "composite": 0.0
+}

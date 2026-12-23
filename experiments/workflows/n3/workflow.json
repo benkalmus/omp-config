@@ -1,0 +1,7 @@
+{
+  "id": "n3",
+  "wave": 3,
+  "name": "N3: Lean Single-Loop + In-Context Self-Subtraction (locked neon-1m)",
+  "hypothesis": "Adding a structured in-context subtraction pass after tests turn green captures the structural benefits of a subtractor subagent without cold-start token or wall-time overhead on locked gemini-4-neon-1m.",
+  "cli_args": ["--model", "github-copilot/gemini-4-neon-1m", "--thinking", "medium"]
+}

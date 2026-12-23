@@ -1,0 +1,112 @@
+{
+  "task_id": "a2-source-dispatch-design",
+  "suite": "round2",
+  "exit_code": 1,
+  "wall_s": 736.18,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 55,
+    "advisor_turns": 1,
+    "tool_calls": 97,
+    "total_tokens": 5328867,
+    "input_tokens": 166,
+    "output_tokens": 42203,
+    "cache_read_tokens": 5016921,
+    "cache_write_tokens": 269577,
+    "total_cost_usd": 1.2337,
+    "astcheck_guard_hits": 4,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 1,
+      "gpt-6.1-terra-1m": 55
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 25,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 20,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 1,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 4009,
+        "test_lines": 13174,
+        "max_cyclomatic": 10,
+        "max_cognitive": 11,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 4009,
+        "test_lines": 13174,
+        "max_cyclomatic": 10,
+        "max_cognitive": 14,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 0,
+    "abstraction_restraint": 0,
+    "api_ergonomics": 0,
+    "behavioral_fidelity": 0,
+    "test_quality": 0,
+    "minimalism_hygiene": 0,
+    "total": 0,
+    "adversarial_caller_test": {
+      "passed": false,
+      "critique": "No diff or commit was supplied, so there is no evidence that any caller complexity in `NewInjectionMainSearch`, `newInjectedItemSearchSource` or either `CreateTasks` was deleted rather than moved. The AST metrics show max cyclomatic falling 25/20 -> 10 while production lines rose 3995 -> 4009 and entry call depth stayed at 12, which fits relocation better than subtraction."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "With no reviewable code, there is nothing to show how a new vector or semantic source type would be added to both main search and injected items. `max_params` is unchanged at 17 and 19, so the wide constructor signatures a new source type must thread through are still there."
+    },
+    "defect_flags": [
+      "No commits and an empty diff: nothing reviewable was delivered",
+      "build_pass=false, vet_pass=false, test_pass=false: the tree does not compile or pass tests, so behavior preservation is unproven",
+      "clean_tree=false with changed_files=[] while AST metrics differ before/after: work appears to be uncommitted or not captured by the diff [INFERENCE]",
+      "ast_pass=false: max_entry_call_depth is 12 against a target of <= 3 in both files",
+      "Production lines increased 3995 -> 4009 (+14), against the required net reduction or clear structural subtraction",
+      "max_params unchanged at 17 (mainsearch.go) and 19 (injecteditemsearch.go)",
+      "Test lines grew by 265 but no test content is visible, so the required focused, falsifiable tests for new shared helpers cannot be confirmed"
+    ],
+    "harness_feedback": "The submission was handed to review without a commit and with build, vet and tests failing; the harness should refuse review until the tree is clean, at least one commit exists, and the build is green. It should also reconcile `changed_files=[]` with differing before/after AST metrics, because the diff capture and the AST snapshot are evidently reading different states.",
+    "summary": "Every rubric dimension scores 0 because the diff is empty, there are no commits, and build, vet and tests all fail, so nothing in `internal/compositions/injection/mainsearch.go` or `injecteditemsearch.go` can be assessed. The only signal is the AST snapshot: cyclomatic and cognitive complexity now meet targets (10/11 and 10/14), but entry call depth remains 12, parameter counts remain 17 and 19, and production lines grew by 14. The task's invariants (preserved errors, metric tags, fallback semantics, tested shared helpers) are all unverified."
+  },
+  "composite": 0.0
+}

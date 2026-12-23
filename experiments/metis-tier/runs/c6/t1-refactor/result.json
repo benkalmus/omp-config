@@ -1,0 +1,85 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 1,
+  "wall_s": 603.2,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 25,
+    "advisor_turns": 3,
+    "tool_calls": 43,
+    "total_tokens": 1643561,
+    "input_tokens": 82,
+    "output_tokens": 31145,
+    "cache_read_tokens": 1467786,
+    "cache_write_tokens": 144548,
+    "total_cost_usd": 0.6129,
+    "astcheck_guard_hits": 6,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Stop before handing off. Two explicit requirements are unmet: injection.go is 294 lines (verified at injection.go:294), above the 283 baseline, and nothing is committed (git status shows both files modified). The task asks for a net line reduction and one atomic commit, so keep going until both hold. Start by reducing lines: the per-item index pre-pass at injection.go:41-45 can fold into validateInjectionItems, and validateInjectionConfigs' nil checks can be merged with validateSource. Before moving the index check, run `git show HEAD:modules/services/api/internal/compositions/validator/injection.go` to confirm its original position in the precedence chain. Your new \"provider-index-after-all-source-enablement\" rows only cover part of that. Also, injection_test.go:637 now sets EnableExternalProviderSource to true to make the row pass. That is a test-to-green edit, not a diagnosis. Explain why the upsert path differs, or restore the original setup and assert the real precedence. Then rerun build, vet, race tests, compositions tests, and astcheck, and commit."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 25
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 295,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "max_params": 6,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 11,
+    "line_reduction_pass": false,
+    "ast_pass": false
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 0,
+    "defect_flags": [
+      "no commits landed; spec requires exactly 1 atomic commit",
+      "working tree dirty (clean_tree=false) with no reviewable diff",
+      "go build, go vet and go test all reported failing",
+      "production lines rose from 284 to 295 (+11) where a net reduction is required",
+      "max_params rose from 5 to 6, which suggests a parameter bag was traded for longer signatures",
+      "astcheck failed overall (ast_pass=false) even though cyclomatic 10 and cognitive 14 are within limits",
+      "no test changes and no evidence that existing tests pass",
+      "behavioral invariance (error strings, cmperrors.IndexNotFoundError, check ordering) cannot be verified without a diff"
+    ],
+    "harness_feedback": "The harness measured an after-AST that differs from baseline (295 vs 284 lines) while reporting changed_files=[] and an empty diff, so the diff was probably taken against the wrong base or missed uncommitted work. It should capture `git diff HEAD` plus untracked files and include the build/vet/test failure output, so a reviewer can tell a broken change from a broken environment.",
+    "summary": "Nothing reviewable was delivered for validator/injection.go: there are zero commits, the diff is empty, the tree is dirty, and build, vet and test all fail. The only signal is the after-AST, which shows complexity within limits (cyclomatic 10, cognitive 14) but 11 more production lines and a higher max parameter count, so the subtraction requirement is not met and every rubric item scores 0."
+  },
+  "composite": 0.0
+}

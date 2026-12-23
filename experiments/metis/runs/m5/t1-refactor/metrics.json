@@ -1,0 +1,72 @@
+{
+  "workflow_id": "m5",
+  "task_id": "t1-refactor",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m5-t1-refactor",
+  "exit_code": 0,
+  "wall_seconds": 488.96,
+  "telemetry": {
+    "input_tokens": 108235,
+    "output_tokens": 42675,
+    "cache_read_tokens": 516434,
+    "cache_write_tokens": 0,
+    "total_tokens": 667344,
+    "cost_usd": 1.0423,
+    "assistant_turns": 14,
+    "tool_calls": 22,
+    "written_lines": 860,
+    "repeat_reads": 1,
+    "failed_checks": 1,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 14,
+        "tokens": 667344,
+        "cost_usd": 1.04228
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "2d7f7fb3a9 refactor(api): simplify injection validator and remove duplicated checks"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": -11,
+    "before_ast": {
+      "prod_lines": 284,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 273,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 2.58,
+    "net_diff_lines": 333
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 9,
+    "defect_flags": [
+      "Minor line-golfing in injection.go: multi-parameter signatures (e.g., validateInjection, validateInjectedItems, validateInjectionInjectedItem) were compressed onto ~150-char single lines and parseFacets was removed only to duplicate json.Unmarshal twice in validateMainFacets."
+    ],
+    "summary": "Clean, atomic refactor of validator/injection.go that brings max cyclomatic/cognitive complexity down from 56/93 to 10/14 while preserving all error types, messages, and check ordering via validateSourceEnabled and validateExternalProviderIndex. Minor deduction in elegance_subtraction for line-golfed signatures and re-duplicating facets JSON unmarshaling in validateMainFacets."
+  },
+  "composite_score": 66.38
+}

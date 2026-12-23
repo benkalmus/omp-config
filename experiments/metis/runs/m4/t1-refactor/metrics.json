@@ -1,0 +1,72 @@
+{
+  "workflow_id": "m4",
+  "task_id": "t1-refactor",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m4-t1-refactor",
+  "exit_code": 1,
+  "wall_seconds": 604.68,
+  "telemetry": {
+    "input_tokens": 134899,
+    "output_tokens": 42204,
+    "cache_read_tokens": 320848,
+    "cache_write_tokens": 0,
+    "total_tokens": 497951,
+    "cost_usd": 1.0859,
+    "assistant_turns": 12,
+    "tool_calls": 19,
+    "written_lines": 1370,
+    "repeat_reads": 0,
+    "failed_checks": 0,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 12,
+        "tokens": 497951,
+        "cost_usd": 1.08587
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 0,
+    "commit_messages": [],
+    "clean_tree": false,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": false,
+    "prod_line_delta": 2,
+    "before_ast": {
+      "prod_lines": 284,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 286,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 1370.0,
+    "net_diff_lines": 0
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 0,
+    "defect_flags": [
+      "no commits landed (commits=0) and working tree is dirty (clean_tree=false)",
+      "empty git diff prevents verification of behavioral invariance, error handling, and code quality in validator/injection.go",
+      "failed net line reduction requirement: prod_lines increased from 284 to 286 (prod_line_delta=+2)"
+    ],
+    "summary": "The task is incomplete: 0 commits were landed with a dirty working tree and an empty git diff, making the refactoring of validator/injection.go unverifiable. Deterministic checks also show the net line reduction requirement failed (prod_lines grew from 284 to 286, delta +2) despite astcheck, build, vet, and tests passing on the uncommitted tree."
+  },
+  "composite_score": 0.0
+}

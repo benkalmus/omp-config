@@ -1,0 +1,125 @@
+{
+  "task_id": "a1-cross-pkg-subtraction",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 275.09,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 23,
+    "advisor_turns": 3,
+    "tool_calls": 59,
+    "total_tokens": 1483996,
+    "input_tokens": 79,
+    "output_tokens": 17999,
+    "cache_read_tokens": 1286971,
+    "cache_write_tokens": 178947,
+    "total_cost_usd": 0.5479,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 1,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "externalprovider/resolve.go:9 `Resolve` returns `(cfg, conn, found bool, err)`, the `(res, ok, err)` mode-flag shape WATCHDOG flags. Write-time discards `conn` (management.go:131 `epCfg, _, found, err`), so the shared helper's contract is shaped around run-time. Smallest fix: return `(cfg, conn *connectionstore.Connection, err error)` with nil meaning missing (the map-lookup idiom). Write-time becomes `if conn != nil { *source = schema.NewSource(epCfg) }`, run-time becomes `if conn == nil { ... }`, and resolve_test.go's `wantFound`/`wantConnection` collapse to one pointer field. Not blocking; the rest of the diff (error strings, store-error fallback, logging fields, skipped GetConnections, credentials kept out of write-time) checks out against the transcript."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 23
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/externalprovider/resolve.go",
+      "modules/services/api/internal/compositions/externalprovider/resolve_test.go",
+      "modules/services/api/internal/compositions/management.go",
+      "modules/services/api/internal/compositions/management_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21734,
+        "test_lines": 47610,
+        "max_cyclomatic": 12,
+        "max_cognitive": 18,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 400,
+        "test_lines": 813,
+        "max_cyclomatic": 20,
+        "max_cognitive": 37,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21762,
+        "test_lines": 47717,
+        "max_cyclomatic": 10,
+        "max_cognitive": 15,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 416,
+        "test_lines": 859,
+        "max_cyclomatic": 10,
+        "max_cognitive": 12,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 1,
+    "abstraction_restraint": 2,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 2,
+    "test_quality": 1,
+    "minimalism_hygiene": 1,
+    "total": 8,
+    "adversarial_caller_test": {
+      "passed": false,
+      "critique": "`externalprovider.Resolve` only absorbs the type assertion, the map lookup and one field assignment; both callers still own the source loop, the found/not-found branch and the `*source = schema.NewSource(epCfg)` rewrite. The cyclomatic drop in `ProcessResults` (20 to 10) comes from private extractions (`applyAndValidateRules`, `resolveExternalProviders`, `resolveExternalProvider`), not from the shared boundary."
+    },
+    "adversarial_next_case_test": {
+      "passed": true,
+      "critique": "A third phase (dry-run or preview) can call `Resolve` and apply its own missing-connection policy without flags, though it would re-implement the loop, rewrite, validation and placeholder steps. A second connection type would not fit: `Resolve` is hard-wired to `ExternalProviderSourceConfig` and `connectionstore.Connection`, and its 4-value return would grow."
+    },
+    "defect_flags": [
+      "Resolve returns a 4-tuple (cfg, conn, found, err); cfg is silently hydrated only when found, and conn.Configuration duplicates cfg.Configuration",
+      "Hydration ownership is split: Resolve sets Configuration, while compositionRetriever.resolveExternalProvider sets Credentials and Placeholders",
+      "management.go drops the `source == nil` guard and now dereferences `*source` unconditionally; safe only if GetSources never yields nil elements, which the diff does not show",
+      "New helpers re-derive the logger via logger.GetLogEntry(ctx) instead of reusing ProcessResults' `log` local; any fields attached to that local would be lost, which the diff does not show",
+      "Write-time coverage is a single added `storeError` line; no new write-time test for the missing-connection (`unknown provider`) path or the wrong-type path",
+      "No run-time case for connectionvalidator.ValidateRequest failure is added in this diff",
+      "resolve_test pins the `%v` rendering `{index }` of SearchSourceConfig, which breaks on any unrelated field addition",
+      "ast_pass is false in the deterministic checks (management.go max_entry_call_depth 12 and composition.go max_params 9, both unchanged from before)"
+    ],
+    "harness_feedback": "The complexity gate was met by mechanical extraction, so the AST metrics cannot tell real deduplication from relocation; the harness should measure the lines of shared logic actually removed from each caller. It should also require a named test per stated failure path, since write-time went almost untested while the suite stayed green.",
+    "summary": "`externalprovider.Resolve` is a small, flag-free, interface-free shared lookup. `Service.setExternalProviderConnections` and `compositionRetriever.resolveExternalProvider` keep their own missing-connection policy, with error messages and the Search API fallback preserved. The shared surface is thin and awkward (4-value return, hydration split between `Resolve` and the run-time caller), so most duplication (loop, branch, rewrite) remains in both callers. Run-time tests in `composition_test.go` are tightened well (`EqualError`, `assert.Same`, `ErrorAs` plus status), but `management_test.go` gains one line and the commit carries drive-by churn (nil-guard removal, `make` to `var`)."
+  },
+  "composite": 65.95
+}

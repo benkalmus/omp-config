@@ -1,0 +1,11 @@
+Workflow: n4 | Wall: 900.3s | Cost: $2.5135 | Tokens: 4016542
+Checks: build=True vet=True test=True lint=False
+Commits (0):
+Churn: written=4389 net_diff=0 ratio=4389.0 failed_checks=0 repeat_reads=3
+AST (pkg/cmd/indices): prod_lines=2213 test_lines=1134 max_cyclo=10 tot_cyclo=306 max_cognit=14 tot_cognit=321 max_depth=5 func_params=0 closures=16 passthrough=0 generics=0 interfaces=0 interactive_refs=6 sdk_meta_refs=6
+Anomalies:
+  - tool_err:read: Path 'test/factory.go' not found
+  - repeat_read(5x): local
+Diff stat:
+
+Diff excerpt:

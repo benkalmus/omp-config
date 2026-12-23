@@ -1,0 +1,11 @@
+{
+  "workflow_id": "v3",
+  "wave": 1,
+  "hypothesis": "GPT-6.2 Sol averages ~3.6x fewer output tokens per task than Gemini models at $1.14/task. Pairing Sol with a concise spec-first TDD single loop and deterministic CPU AST gate should minimize token spend, edit churn, and complexity simultaneously.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/v3",
+  "worktree": "/tmp/omp-cli-bench/worktrees/v3",
+  "branch": "exp/indices-wf-v3",
+  "wall_seconds": 554.76,
+  "exit_code": 0,
+  "cli_args": []
+}

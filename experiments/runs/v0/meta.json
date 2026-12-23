@@ -1,0 +1,13 @@
+{
+  "workflow_id": "v0",
+  "wave": 0,
+  "hypothesis": "Control baseline: exact snapshot of current omp/.omp/agent/ (gemini-4-carbon-1m default/slow, 4 @slow subagents, full APPEND_SYSTEM.md + RULES.md + per-turn WATCHDOG.yml), with an autonomous-run addendum so headless print mode does not stall waiting for human turn-taking.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/v0",
+  "worktree": "/tmp/omp-cli-bench/worktrees/v0",
+  "branch": "exp/indices-wf-v0",
+  "wall_seconds": 661.63,
+  "exit_code": 1,
+  "cli_args": [
+    "--advisor"
+  ]
+}

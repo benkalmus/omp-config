@@ -1,0 +1,28 @@
+Workflow: v0 | Wall: 661.6s | Cost: $2.6944 | Tokens: 4583514
+Checks: build=True vet=True test=True lint=False
+Commits (0):
+Churn: written=2695 net_diff=0 ratio=2695.0 failed_checks=3 repeat_reads=9
+AST (pkg/cmd/indices): prod_lines=2041 test_lines=1341 max_cyclo=14 tot_cyclo=259 max_cognit=19 tot_cognit=316 max_depth=5 func_params=8 closures=12 passthrough=0 generics=0 interfaces=0 interactive_refs=7 sdk_meta_refs=4
+Anomalies:
+  - tool_err:read: Path 'pkg/cmd/shared/handler/handler.go' not found
+  - tool_err:read: Path 'test/factory.go' not found
+  - tool_err:bash: # github.com/algolia/cli/pkg/cmd/indices/analyze [github.com/algolia/cli/pkg/cmd/indices/analyze.test]
+pkg/cmd/indices/analyze/analyze_test.
+  - check_fail: go test -race ./pkg/cmd/indices/... ./pkg/cmdutil/... ./pkg/cmd/shared/handler/. -> # github.com/algolia/cli/pkg/cmd/indices/analyze [github.com/algolia/cli/pkg/cmd/indices/analyze.test]
+pkg/cmd/indices/a
+  - tool_err:bash: --- FAIL: TestAnalyzeCmd (0.01s)
+    --- FAIL: TestAnalyzeCmd/interactive-selects-index-and-attribute (0.00s)
+        analyze_test.go:48:
+  
+  - check_fail: gofumpt -w pkg/cmd/indices pkg/cmdutil/valid_args.go pkg/cmdutil/valid_args_test -> --- FAIL: TestAnalyzeCmd (0.01s)
+    --- FAIL: TestAnalyzeCmd/interactive-selects-index-and-attribute (0.00s)
+        an
+  - tool_err:bash: ?   	github.com/algolia/cli/pkg/cmd/indices	[no test files]
+ok  	github.com/algolia/cli/pkg/cmd/indices/analyze	1.601s
+ok  	github.com/algol
+  - check_fail: go test -race ./pkg/cmd/indices/... ./pkg/cmdutil/... ./pkg/cmd/shared/handler/. -> ?   	github.com/algolia/cli/pkg/cmd/indices	[no test files]
+ok  	github.com/algolia/cli/pkg/cmd/indices/analyze	1.601s
+o
+Diff stat:
+
+Diff excerpt:

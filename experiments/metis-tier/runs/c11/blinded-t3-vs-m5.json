@@ -1,0 +1,36 @@
+{
+  "suite": "round1",
+  "mid_id": "c11",
+  "frontier_id": "m5",
+  "tally": {
+    "mid": 2,
+    "frontier": 0,
+    "tie": 0,
+    "error": 0
+  },
+  "tasks": [
+    {
+      "task_id": "t3-change",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "slight",
+          "mid_score": 8,
+          "frontier_score": 7,
+          "rationale": "Both candidates add the same flat `applyFeedsOrder` helper and the same `strings.TrimSpace` guard, but B also deletes the unrelated `// Check that feeds exist.` comment in `ValidateFeedsOrder`. A's `TestValidateFeedsOrderRejectsBlankIDs` gives the strongest ordering proof: its `feeds` map contains the `\"\"` and `\" \\t\"` keys, and `{\"\", \"\"}` would otherwise trip the duplicate check, so the tests show the blank-ID check runs before both the existence and duplicate checks. A's `preserves-saved-order-without-override` case also checks that the override really replaces a saved `FeedsOrder`. B's tests add useful duplicate and unknown-ID cases plus a whitespace path through `ProcessResults`, but they are bloated: `TestProcessResultsFeedsOrder` is a one-case table, valid and invalid validator cases are split into two functions, and the constants and retriever setup are copied between the two `ProcessResults` tests."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 9,
+          "frontier_score": 7,
+          "rationale": "While both candidates implement identical production logic in `compositionRetriever.applyFeedsOrder` and `ValidateFeedsOrder`, Candidate A has substantially sharper, cleaner tests and strictly follows the dash-case subtest naming requirement. In `TestValidateFeedsOrderRejectsBlankIDs`, Candidate A passes `[]string{\"\", \"\"}` and a `feeds` map containing `\"\"` and `\" \\t\"` keys, directly falsifying the requirement that blank IDs are rejected before duplicate or map-existence checks, and in `TestApplyFeedsOrderPreservesValidOverrides` it verifies both overriding and preserving an existing `FeedsOrder`. Candidate B introduces 105 extra lines of test boilerplate including a single-case table in `TestProcessResultsFeedsOrder`, mixes camelCase into subtest names (`feedsOrder`, `feedID`), and makes a minor unrelated comment deletion in `validator/multifeed.go`."
+        }
+      ]
+    }
+  ]
+}

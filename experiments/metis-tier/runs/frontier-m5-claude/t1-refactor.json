@@ -1,0 +1,63 @@
+{
+  "task_id": "t1-refactor",
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "wall_s": 488.96,
+  "cost_usd": 1.0423,
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/validator/injection.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 273,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 3,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": -11,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "claude_judge": {
+    "behavioral_fidelity": 1,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 2,
+    "total": 7,
+    "defect_flags": [
+      "Check ordering changed in validateInjectionMain: facets validation was interleaved in the params loop, now runs after every ValidateParameter call, so with an invalid param key plus invalid `facets` the facets error can no longer win (the old result depended on map iteration order)",
+      "The `source undefined` nil-config guard was removed from validateInjectionMain; it is unreachable only because validateInjectionSourceConfigs runs first, and nothing pins that coupling before cfg.IsDisjunctiveFacetable() is called",
+      "Main external-provider index check went from a hard type assertion to comma-ok, so a Type()/Config() mismatch now skips the check instead of panicking",
+      "Recommend/external error strings are now built from `%s` of schema.SourceType instead of literals; identical only if the constants equal \"recommend\"/\"external\" [INFERENCE: constants not visible in the diff]",
+      "Part of the -11 line reduction is line-golfing: the 5-parameter validateInjection signature and allowedMainSources joined onto single ~150+ column lines, if-init statements stuffed with nested calls, and explanatory comments deleted",
+      "parseFacets was deleted and its json.Unmarshal into schema.Facets is now duplicated twice in validateMainFacets",
+      "validateInjectionIndices also holds the deduplication positioning check, so its name is misleading",
+      "No tests added for the invariants the refactor touched (facets vs. parameter ordering, formatted enablement messages, main index check)"
+    ],
+    "harness_feedback": "max_entry_call_depth reads 0 before and after, so the depth<=3 requirement is effectively unmeasured, and the line-count gate rewards joining lines and deleting comments because there is no line-length/lint check or duplicated-block detection. The harness also lacks a differential or golden error-message test on the old vs. new validator, which would have caught the ordering change in validateInjectionMain, and it reports a 284-line baseline against the spec's 283.",
+    "summary": "injection.go splits the 56-cyclomatic validateInjection into flat helpers (validateSourceEnabled, validateExternalProviderIndex, validateInjectionIndices, validateInjectedItems, validateMainFacets) that genuinely deduplicate the main/injected enablement and index checks, with top-level check order and messages preserved, in one clean single-file commit. However, validateInjectionMain now defers facets validation until after all parameter-key checks and drops the `source undefined` guard, part of the line reduction comes from line-joining and comment removal, parseFacets is replaced by duplicated unmarshalling, and no tests cover the touched invariants."
+  },
+  "composite": 57.38,
+  "total_tokens": 667344
+}

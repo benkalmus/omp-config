@@ -1,0 +1,21 @@
+modelRoles:
+  default: github-copilot/gemini-4-carbon-1m
+  slow: github-copilot/gemini-4-carbon-1m
+  smol: github-copilot/gemini-helium
+  advisor: "@smol"
+  task: "@default"
+  plan: "@default"
+  vision: "@default"
+defaultThinkingLevel: auto
+advisor:
+  enabled: false
+task:
+  structured: true
+  enableLsp: true
+astGrep:
+  enabled: true
+compaction:
+  experimentalContextManagement: true
+  thresholdPercent: 75
+bash:
+  gitGuard: true

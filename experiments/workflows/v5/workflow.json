@@ -1,0 +1,7 @@
+{
+  "id": "v5",
+  "wave": 2,
+  "name": "GPT-6.2 Sol Architect -> Prewalk Helium Execution + Depth-3 AST Gate",
+  "hypothesis": "Combines Wave 1's architectural winner (v3 GPT-6.2 Sol: depth 3, cog 15, cyc 10) with Wave 1's speed/cost winner (v4 --prewalk into Helium: 340s, $0.84) plus an explicit depth <= 3 AST check.",
+  "cli_args": ["--prewalk", "--prewalk-into", "github-copilot/gemini-helium"]
+}

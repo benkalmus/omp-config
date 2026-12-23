@@ -1,0 +1,5 @@
+{
+  "id": "a1",
+  "name": "a1: Architectural Design Gate + Zero-Token gofmt Guard + Principal-Architect Watchdog",
+  "hypothesis": "Adding a 4-point pre-edit architectural check (ownership/dependency direction, subtract-not-slice, API invariants/evolution, single-pass discipline), a zero-token gofmt check in astcheck-guard.ts, and Caller/Next-Case adversarial checks in WATCHDOG.md/WATCHDOG.yml will improve cross-family architectural judge scores and adversarial pass rate while reducing turn churn and cost."
+}

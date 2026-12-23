@@ -1,0 +1,245 @@
+{
+  "workflow_id": "a1",
+  "task_id": "a3-open-api-feature",
+  "implementer_model": "github-copilot/gemini-4-neon-1m:medium",
+  "judge_model": "github-copilot/claude-fable-5.2:high",
+  "worktree": "/tmp/omp-metis-arch/worktrees/a1-a3-open-api-feature",
+  "exit_code": 0,
+  "wall_seconds": 274.87,
+  "telemetry": {
+    "input_tokens": 111606,
+    "output_tokens": 20045,
+    "cache_read_tokens": 584125,
+    "cache_write_tokens": 0,
+    "total_tokens": 715776,
+    "cost_usd": 0.7231,
+    "assistant_turns": 17,
+    "tool_calls": 32,
+    "written_lines": 506,
+    "repeat_reads": 1,
+    "failed_checks": 2,
+    "astcheck_guard_hits": 1,
+    "advisor_notes_count": 1,
+    "advisor_notes": [
+      "I have reviewed the completed changes across `preview.go`, `resolve.go`, and `preview_test.go`. Everything is clean, idiomatic, and meets all architectural, behavioral, and test-hygiene criteria\u2014no advice needed."
+    ],
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 17,
+        "tokens": 715776,
+        "cost_usd": 0.7231
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "db11a45353 feat(api): add diagnostic placeholder Preview API"
+    ],
+    "clean_tree": true,
+    "changed_go_files": [
+      "modules/services/api/internal/compositions/placeholders/preview.go",
+      "modules/services/api/internal/compositions/placeholders/preview_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "gofmt_clean": true,
+    "ast_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/placeholders": {
+        "prod_lines": 421,
+        "test_lines": 456,
+        "func_count": 13,
+        "max_cyclomatic": 12,
+        "max_cognitive": 17,
+        "max_entry_call_depth": 2,
+        "func_param_count": 1,
+        "closure_count": 2,
+        "pass_through_count": 0,
+        "spaced_subtests": 1,
+        "hotspots": [
+          {
+            "file": "placeholder.go",
+            "name": "Extract",
+            "lines": 38,
+            "cyc": 12,
+            "cog": 17,
+            "pass_through": false
+          },
+          {
+            "file": "replace.go",
+            "name": "replaceValue",
+            "lines": 30,
+            "cyc": 9,
+            "cog": 11,
+            "pass_through": false
+          },
+          {
+            "file": "placeholder.go",
+            "name": "walk",
+            "lines": 19,
+            "cyc": 8,
+            "cog": 11,
+            "pass_through": false
+          },
+          {
+            "file": "resolve.go",
+            "name": "queryParamsToMap",
+            "lines": 34,
+            "cyc": 8,
+            "cog": 9,
+            "pass_through": false
+          },
+          {
+            "file": "validate.go",
+            "name": "Validate",
+            "lines": 20,
+            "cyc": 6,
+            "cog": 10,
+            "pass_through": false
+          }
+        ]
+      }
+    },
+    "after_touched_ast": {
+      "has_errors": false,
+      "max_cyclomatic": 8,
+      "max_cognitive": 9,
+      "max_entry_call_depth": 3,
+      "pass_through_count": 0,
+      "spaced_subtests": 0,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "per_file": {
+        "modules/services/api/internal/compositions/placeholders/preview.go": {
+          "prod_lines": 513,
+          "test_lines": 784,
+          "func_count": 4,
+          "max_cyclomatic": 5,
+          "max_cognitive": 4,
+          "max_entry_call_depth": 3,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "hotspots": [
+            {
+              "file": "preview.go",
+              "name": "Preview",
+              "lines": 26,
+              "cyc": 5,
+              "cog": 4,
+              "pass_through": false
+            },
+            {
+              "file": "preview.go",
+              "name": "unusedKeys",
+              "lines": 10,
+              "cyc": 3,
+              "cog": 3,
+              "pass_through": false
+            },
+            {
+              "file": "preview.go",
+              "name": "PreviewResult.Rendered",
+              "lines": 6,
+              "cyc": 2,
+              "cog": 1,
+              "pass_through": false
+            },
+            {
+              "file": "preview.go",
+              "name": "PreviewResult.Complete",
+              "lines": 3,
+              "cyc": 2,
+              "cog": 0,
+              "pass_through": false
+            }
+          ]
+        },
+        "modules/services/api/internal/compositions/placeholders/preview_test.go": {
+          "prod_lines": 513,
+          "test_lines": 784,
+          "func_count": 0,
+          "max_cyclomatic": 0,
+          "max_cognitive": 0,
+          "max_entry_call_depth": 3,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "hotspots": []
+        },
+        "modules/services/api/internal/compositions/placeholders/resolve.go": {
+          "prod_lines": 513,
+          "test_lines": 784,
+          "func_count": 3,
+          "max_cyclomatic": 8,
+          "max_cognitive": 9,
+          "max_entry_call_depth": 3,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "hotspots": [
+            {
+              "file": "resolve.go",
+              "name": "queryParamsToMap",
+              "lines": 34,
+              "cyc": 8,
+              "cog": 9,
+              "pass_through": false
+            },
+            {
+              "file": "resolve.go",
+              "name": "resolveAll",
+              "lines": 26,
+              "cyc": 4,
+              "cog": 4,
+              "pass_through": false
+            },
+            {
+              "file": "resolve.go",
+              "name": "Resolve",
+              "lines": 10,
+              "cyc": 3,
+              "cog": 2,
+              "pass_through": false
+            }
+          ]
+        }
+      }
+    },
+    "churn": 1.18,
+    "net_diff_lines": 430
+  },
+  "judge": {
+    "boundary_ownership": 2,
+    "abstraction_restraint": 1,
+    "api_ergonomics": 2,
+    "behavioral_fidelity": 2,
+    "test_quality": 2,
+    "minimalism_hygiene": 2,
+    "total": 11,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "`Preview` collapses the caller's Extract\u2192Validate\u2192Resolve\u2192Replace sequence into one call and adds the full sorted missing and unused lists. The comma-ok `Rendered()` makes a half-rendered config unreachable, so complexity is removed for callers rather than relocated."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "`resolveAll` still flattens every source into one `allValues` map via `maps.Copy`, so provenance is erased before `Preview` sees it. The exported `Resolved map[string]any` cannot carry a source tag or a redacted marker without a breaking type change, and it already exposes the raw `credentials.authKey` value in diagnostic output."
+    },
+    "defect_flags": [
+      "Completeness is encoded three ways: `len(Missing)==0`, `Complete()`, and `Rendered()` ok. `Complete()` double-checks `rendered != nil && len(Missing)==0`, and the exported mutable `Missing` can be desynced from the private `rendered` pointer.",
+      "`unusedKeys` compares against resolved names only, so an override shadowed by a higher-precedence source (e.g. `algQueryParams.filters` beaten by QueryParams) is silently not reported, although its value is never used.",
+      "`Missing` is sorted but not deduplicated; if `Extract` returns a repeated name for a placeholder used in several fields, duplicates leak into `Missing`. `Extract` is not in the diff, so this is unverified, and no test covers a repeated missing placeholder.",
+      "`Resolved` exposes raw credential values in a diagnostic result with no redaction seam.",
+      "The immutability test only exercises the complete path and does not cover the incomplete path or the aliasing of nested override values (e.g. the `customObj` map) into the rendered body."
+    ],
+    "harness_feedback": "The implementer met the stated contract but did not design the result type against the obvious next extensions (provenance, redaction); the map-flattening internals were reused as-is rather than given a per-source seam. Edge-case probing stopped short of repeated placeholders and shadowed overrides.",
+    "summary": "`resolve.go` cleanly splits `Resolve` into `resolveAll` returning `(resolved, missing, err)`, and `Resolve` keeps the exact first-missing error message and input-order semantics. `preview.go` adds a small `Preview`/`PreviewResult` that reuses `Extract`, `Validate`, `resolveAll` and `Replace` with no duplicated precedence logic, though `Complete()` is redundant and the exported `Resolved map[string]any` locks out provenance and redaction. `preview_test.go` is table-driven with dash-case names and full assertions on resolved, missing, unused, rendered, errors, immutability and the zero value, but misses repeated-placeholder and shadowed-override cases."
+  },
+  "composite_score": 77.65
+}

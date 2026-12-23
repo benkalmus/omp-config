@@ -1,0 +1,44 @@
+{
+  "results": [
+    {
+      "opponent": "frontier-a3",
+      "judge": "claude-opus-5.5",
+      "inkling_was": "A",
+      "winner": "inkling",
+      "margin": "slight",
+      "inkling_score": 8,
+      "opp_score": 7,
+      "rationale": "Both refactor `Resolve` in `resolve.go` into a shared three-value resolver, `resolvePlaceholders`/`resolveAll`, and reuse `Extract`, `Validate`, and `Replace`, so backward compatibility and single derivation hold in both. Candidate A explicitly applies `slices.Sort(missing)` in `PreviewRequest`, while Candidate B returns `missing` in `resolveAll` input order and depends implicitly on `Extract`'s ordering for its documented alphabetical `Missing` contract, which is fragile coupling. B also adds a speculative `PreviewResult.Complete()` method that only duplicates `Rendered != nil`, contrary to the zero-speculative-wrapper goal. B has better naming (`Preview`/`PreviewResult.Rendered`) and broader tests, including nested-malformed, all reserved prefixes, explicit-nil values, and output-aliasing mutation in `TestPreview_Immutability`, but its 408-line test file is bloated, while A's leaner map-driven dash-case tables cover every required scenario with exact assertions."
+    },
+    {
+      "opponent": "frontier-a3",
+      "judge": "gemini-4-carbon",
+      "inkling_was": "B",
+      "winner": "inkling",
+      "margin": "slight",
+      "inkling_score": 9,
+      "opp_score": 8,
+      "rationale": "Candidate B adheres more strictly to design-by-subtraction and defensive contract enforcement: `PreviewRequest` (`preview.go:28-53`) omits unrequested helper methods, explicitly guarantees `Preview.Missing` is sorted via `slices.Sort(missing)` (`preview.go:41`), and computes `unusedValueKeys` in O(N+M) with a `map[string]bool` set (`preview.go:61-69`). Candidate A adds an unrequested `PreviewResult.Complete()` wrapper (`preview.go:27-29`), uses O(N*M) `slices.Contains` lookups in `unusedPlaceholderValues` (`preview.go:74`), and never sorts `missing` (`preview.go:49-56`, `resolve.go:37-39`), silently coupling `PreviewResult.Missing`'s alphabetical-order contract to `Extract`'s output order. Candidate A keeps the margin close with cleaner verb symmetry (`Preview` matching `Extract`/`Validate`/`Resolve`/`Replace`) and stronger tests in `preview_test.go` (covering explicit `nil` overrides at lines 108-132 and post-return mutation aliasing at lines 393-396 without Candidate B's repetitive IIFE pointer closures in `preview_test.go:73-154`)."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "claude-opus-5.5",
+      "inkling_was": "B",
+      "winner": "mid-recipe-r2",
+      "margin": "slight",
+      "inkling_score": 7,
+      "opp_score": 8,
+      "rationale": "Candidate A refactors `resolve.go` into `layerValues` and `pick`. Both `Resolve` and `Diagnose` share these helpers, so precedence and lookup have one derivation. B's `resolvePlaceholders` returns three values and leaves `Resolve` as a thin wrapper. A's `unusedOverrides` also reports keys that a query parameter shadows, as pinned by the `query-param-shadows-override` test. That gives operators a better signal than B's `unusedValueKeys`, which returns nil in `query-params-beat-placeholder-values` even though the user's override was silently discarded. A's tests are tighter: the slice table, direct pointer comparison of `Rendered`, the extra `nested-placeholder` error case, and the new `reports-first-missing-in-input-order` Resolve test. B's map table repeats `func() *RequestConfiguration {...}()` closures and redundant `wantMissing: nil` fields, and its import grouping mixes third-party and local packages. A's weakness is that `Diagnose` never sorts `Missing` and relies on `Extract` returning sorted names, which its own `multiple-missing-listed-sorted` test implies. B calls `slices.Sort(missing)` explicitly, which is more robust."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "gemini-4-carbon",
+      "inkling_was": "A",
+      "winner": "inkling",
+      "margin": "slight",
+      "inkling_score": 9,
+      "opp_score": 8,
+      "rationale": "Candidate A achieves cleaner single-derivation reuse in `resolve.go:40-66` via `resolvePlaceholders`, whereas Candidate B splits resolution into `queryParamsToMap`, `layerValues`, and `pick` (`resolve.go:27-63`) and duplicates that three-step orchestration in `Diagnose` (`diagnose.go:34-38`). Candidate A also explicitly enforces the sorted-missing contract with `slices.Sort(missing)` in `PreviewRequest` (`preview.go:41`), while Candidate B leaves `missing` unsorted in `Diagnose` (`diagnose.go:38`), silently relying on `Extract`'s return order despite `pick` documenting request-order output. Additionally, Candidate B's `unusedOverrides` (`diagnose.go:52-61`) conflates unreferenced keys with `query` map presence\u2014whose doc comment (`diagnose.go:16-17`) is contradicted by unset `QueryParameters` fields still populating `query` with `nil` (`diagnose_test.go:80-86`)\u2014and always allocates/sorts all override keys upfront. While Candidate B has cleaner pointer literals in `diagnose_test.go` and a crisp verb name `Diagnose`, Candidate A matches the package's existing `map[string]struct` test convention (`preview_test.go:41`) and tests immutability across `Headers`, `URLParameters`, nested `Body`, and nested `PlaceholderValues` (`preview_test.go:175-213`) rather than `Body` alone (`diagnose_test.go:202-208`)."
+    }
+  ]
+}

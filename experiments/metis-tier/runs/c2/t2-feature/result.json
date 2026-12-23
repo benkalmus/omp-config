@@ -1,0 +1,83 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 607.33,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 43,
+    "advisor_turns": 1,
+    "tool_calls": 99,
+    "total_tokens": 3875261,
+    "input_tokens": 133,
+    "output_tokens": 68779,
+    "cache_read_tokens": 3487487,
+    "cache_write_tokens": 318862,
+    "total_cost_usd": 0.2412,
+    "astcheck_guard_hits": 6,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 1,
+      "gpt-6-luna-1m": 43
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 527,
+      "test_lines": 651,
+      "max_cyclomatic": 10,
+      "max_cognitive": 12,
+      "max_entry_call_depth": 3,
+      "max_params": 4,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 106,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 0,
+    "defect_flags": [
+      "no commits landed; spec requires 1 clean atomic commit",
+      "working tree is dirty (clean_tree=false)",
+      "go build, go vet and go test all fail in deterministic checks",
+      "git diff and changed_files are empty, so ExtractDefaults, ResolveWithDefaults, default-aware Extract/Replace and the new tests are unreviewable",
+      "AST metrics show +106 production and +195 test lines that appear in no commit or diff"
+    ],
+    "harness_feedback": "The AST snapshot sees uncommitted work (527 vs 421 production lines) while the diff and changed_files are empty, so the harness likely diffs only committed ranges and misses uncommitted or untracked changes. It should capture `git status --short` and a working-tree diff, and surface build/vet/test output so failures can be diagnosed rather than only flagged.",
+    "summary": "No commit or diff was delivered for internal/compositions/placeholders, and build, vet and tests all fail, so none of the required behaviour (ExtractDefaults, ResolveWithDefaults, `${name:-default}` handling in Extract and Replace) can be verified. The passing AST metrics (max cyclomatic 10, cognitive 12, call depth 3) point to uncommitted work in a dirty tree, which earns no credit without reviewable code or green checks."
+  },
+  "composite": 0.0
+}

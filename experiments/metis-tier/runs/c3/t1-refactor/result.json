@@ -1,0 +1,94 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 722.33,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 67,
+    "advisor_turns": 3,
+    "tool_calls": 83,
+    "total_tokens": 6047370,
+    "input_tokens": 211,
+    "output_tokens": 55093,
+    "cache_read_tokens": 5658216,
+    "cache_write_tokens": 333850,
+    "total_cost_usd": 0.292,
+    "astcheck_guard_hits": 23,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Requirement 2 is unmet and the commit 33a8601ccd lands it anyway. injection.go went 283 \u2192 368 lines (your last wc -l), and the new prelude/remainder wrappers, validateInjectionMainParams, validateRecommendFallbackFacets, validateInjectionItemIdentity, validateInjectionDistinct and validateInjectionClickAnalytics each add a signature and braces without deleting the duplicated nil-config, enablement, and index checks. Do not stop at \"committed but not met\". Amend the local commit (this session created it) after a real net cut: fold validateInjectionMainSource's and validateInjectionItemSources' per-source nil/enablement checks into one switch on source type; delete the Prelude/Remainder split (it exists only to satisfy cyclomatic and adds ~20 lines); drop the separate external-provider index loop by merging it into the existing per-item pass. Then re-check wc -l < 283 and the per-function call depth in injection.go, since your 7\u21928 depth bump is not shown to be directory-only."
+      },
+      {
+        "severity": "blocker",
+        "note": "Blocker: check ordering regressed, which breaks requirement 3 (\"check ordering verbatim\"). Original order was targeted name/existence \u2192 dedup positioning \u2192 related-index check \u2192 items. Your merge at injection.go:142-149 folds the related-index loop into validateInjectionIndices, which runs before the dedup check at injection.go:~63-65. An input with an invalid dedup positioning and unrelated targeted indices now returns \"too many indices targeted\" instead of the dedup error. Fix: keep validateInjectionIndices as the name/existence loop only, and call validateRelatedInjectionIndices after the dedup check in validateInjectionTargets. Also, the file is still 340 lines against the 283 baseline (requirement 2 unmet). Your last amend only landed partial work. Smaller concern: validateInjectionMain at injection.go:250-251 lost its `cfg == nil` guard. It is unreachable via validateInjectionSourceConfigs today, but a nil cfg would now panic in validateInjectionFacets instead of erroring. Either keep the guard or state explicitly that it is dead."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6-luna-1m": 67
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/validator/injection.go",
+      "modules/services/api/internal/compositions/validator/injection_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 351,
+      "test_lines": 0,
+      "max_cyclomatic": 9,
+      "max_cognitive": 15,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 67,
+    "line_reduction_pass": false,
+    "ast_pass": false
+  },
+  "judge": {
+    "behavioral_fidelity": 1,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 1,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 1,
+    "total": 4,
+    "defect_flags": [
+      "Requirement 2 violated: injection.go grew from 284 to 351 production lines (+67) against a mandated net reduction, so line_reduction_pass and ast_pass are false",
+      "validateInjectionSourceEnabled now applies the SourceTypeExternal check ('`external` source is disabled for this application') to the main source, which the original main switch never did; this is only safe if validateInjectionMain always rejects external as main, which the diff does not show",
+      "validateInjectionMainSource replaces the hard type assertion Config().(schema.ExternalProviderSourceConfig) with comma-ok, so a Type()/Config() mismatch that used to panic now silently skips the 'main: index is required' check",
+      "validateInjectionItemSources merges the enablement and index-required loops using a deferred *string sentinel (missingIndexKey) to keep the old error ordering, which is harder to reason about than the two plain loops it replaced",
+      "validateInjectionDistinct takes the error from distinctParam as a parameter, a non-idiomatic way to hide a branch from the complexity count",
+      "validateInjectionLimits and validateInjectionTargets are arbitrary sequencing buckets with misleading names: 'Limits' also does main-source enablement and index checks, 'Targets' also does dedup and the whole item validation",
+      "validateInjectionMainParams also carries the recommend fallbackParameters facet check, which is unrelated to its name, while the duplicated parseFacets/DisjunctiveCount logic remains",
+      "Explanatory comments were deleted without replacement: the unexported SourceConfig rationale, the primary/replica rule, and the injected-item invariant checklist",
+      "validateRelatedInjectionIndices re-reads indexSettings[indexA] on every inner iteration, where the original hoisted it out of the inner loop",
+      "The one new test pins only dedup-before-related-indices ordering; the riskiest rewrites have no coverage: merged-loop ordering (an early item missing its index versus a later item with a disabled source) and ignoreLimits=true still reporting a missing index"
+    ],
+    "harness_feedback": "The agent committed with a deterministic line-count failure, so the harness should gate the commit on astcheck's production-line delta; max_entry_call_depth and test_lines both report 0 before and after, so the depth requirement is effectively unmeasured. A refactor task like this also needs an ordering or mutation check, because merged loops that preserve error precedence are not exercised by the existing suite.",
+    "summary": "The commit brings injection.go down to cyclomatic 9 / cognitive 15 by splitting validateInjection into about 13 helpers, and the error strings and check ordering appear preserved, but the file grew from 284 to 351 lines, failing the explicit net-reduction requirement and astcheck. The split relies on awkward devices (the missingIndexKey deferred sentinel, an error passed as a parameter, misnamed validateInjectionLimits/validateInjectionTargets orchestrators), softens a hard type assertion to comma-ok in validateInjectionMainSource, and adds a single characterization test that misses the merged-loop ordering invariant."
+  },
+  "composite": 10.0
+}

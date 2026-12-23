@@ -1,0 +1,83 @@
+Workflow: n1 | Wall: 683.6s | Cost: $1.8522 | Tokens: 2847182
+Checks: build=True vet=True test=True lint=False
+Commits (3):
+  - 6f50a50 feat(indices): upgrade analyze, list, and config commands with interactive prompts and completions
+  - 8bd270b feat(indices): upgrade clear, delete, copy, and move with interactive prompts and refactors
+  - 7f435e8 feat(indices): add shared interactive resolver, SDK metadata, and completion helpers
+Churn: written=3527 net_diff=2889 ratio=1.22 failed_checks=1 repeat_reads=0
+AST (pkg/cmd/indices): prod_lines=2045 test_lines=1033 max_cyclo=10 tot_cyclo=285 max_cognit=14 tot_cognit=289 max_depth=3 func_params=0 closures=13 passthrough=0 generics=0 interfaces=1 interactive_refs=4 sdk_meta_refs=4
+Anomalies:
+  - tool_err:glob: Path not found: pkg/test
+  - tool_err:read: Path 'pkg/cmd/shared/handler/handler.go' not found
+  - tool_err:bash: ?   	github.com/algolia/cli/pkg/cmd/indices	[no test files]
+ok  	github.com/algolia/cli/pkg/cmd/indices/analyze	1.683s
+ok  	github.com/algol
+  - check_fail: set -e
+if command -v gofumpt >/dev/null 2>&1; then
+  gofumpt -w pkg/cmd/indices
+ -> ?   	github.com/algolia/cli/pkg/cmd/indices	[no test files]
+ok  	github.com/algolia/cli/pkg/cmd/indices/analyze	1.683s
+o
+Diff stat:
+pkg/cmd/indices/analyze/analyze.go           | 337 ++++++++++++----------
+ pkg/cmd/indices/analyze/analyze_test.go      |  63 +++++
+ pkg/cmd/indices/clear/clear.go               |  94 +++---
+ pkg/cmd/indices/clear/clear_test.go          | 134 +++++----
+ pkg/cmd/indices/config/export/export.go      |  50 ++--
+ pkg/cmd/indices/config/export/export_test.go |  54 ++++
+ pkg/cmd/indices/config/import/import.go      | 157 +++++-----
+ pkg/cmd/indices/config/import/import_test.go |  61 ++++
+ pkg/cmd/indices/copy/copy.go                 | 169 +++++------
+ pkg/cmd/indices/copy/copy_test.go            | 201 +++++--------
+ pkg/cmd/indices/delete/delete.go             | 409 +++++++++++++--------------
+ pkg/cmd/indices/delete/delete_test.go        | 236 +++++++---------
+ pkg/cmd/indices/index.go         
+Diff excerpt:
+diff --git a/pkg/cmd/indices/analyze/analyze.go b/pkg/cmd/indices/analyze/analyze.go
+index 3e4275f..3c93682 100644
+--- a/pkg/cmd/indices/analyze/analyze.go
++++ b/pkg/cmd/indices/analyze/analyze.go
+@@ -8,42 +8,41 @@ import (
+ 	"github.com/MakeNowJust/heredoc"
+ 	"github.com/algolia/algoliasearch-client-go/v4/algolia/search"
+ 	"github.com/spf13/cobra"
++	"github.com/spf13/pflag"
+ 
+ 	"github.com/algolia/cli/internal/analyze"
++	indicesinternal "github.com/algolia/cli/pkg/cmd/indices/internal"
+ 	"github.com/algolia/cli/pkg/cmdutil"
+ 	"github.com/algolia/cli/pkg/config"
+ 	"github.com/algolia/cli/pkg/iostreams"
+ 	"github.com/algolia/cli/pkg/printers"
+-	"github.com/algolia/cli/pkg/validators"
+ )
+ 
++// StatsOptions holds dependencies and flags for the analyze command.
+ type StatsOptions struct {
+-	Config config.IConfig
+-	IO     *iostreams.IOStreams
+-
+-	SearchClient func() (*search.APIClient, error)
+-
++	Config       config.IConfig
++	IO           *iostreams.IOStreams
++	Resolver     *indicesinternal.Resolver
+ 	Index        string
+ 	BrowseParams search.BrowseParamsObject
+ 	NoLimit      bool
+ 	Only         string
+-
+-	PrintFlags *cmdutil.PrintFlags
++	PrintFlags   *cmdutil.PrintFlags
+ }
+ 
+-// NewAnalyzeCmd creates and returns an analyze command for index objects
++// NewAnalyzeCmd creates and returns an analyze command for index objects.
+ func NewAnalyzeCmd(f *cmdutil.Factory) *cobra.Command {
+ 	opts := &StatsOptions{
+-		IO:           f.IOStreams,
+-		Config:       f.Config,
+-		SearchClient: f.SearchClient,
+-		PrintFlags:   cmdutil.NewPrintFlags(),
++		IO:         f.IOStreams,
++		Config:     f.

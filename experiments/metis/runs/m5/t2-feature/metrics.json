@@ -1,0 +1,70 @@
+{
+  "workflow_id": "m5",
+  "task_id": "t2-feature",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m5-t2-feature",
+  "exit_code": 0,
+  "wall_seconds": 323.04,
+  "telemetry": {
+    "input_tokens": 117276,
+    "output_tokens": 26873,
+    "cache_read_tokens": 434205,
+    "cache_write_tokens": 0,
+    "total_tokens": 578354,
+    "cost_usd": 0.8201,
+    "assistant_turns": 12,
+    "tool_calls": 33,
+    "written_lines": 816,
+    "repeat_reads": 0,
+    "failed_checks": 0,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 12,
+        "tokens": 578354,
+        "cost_usd": 0.82004
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "1aacf338fd feat(placeholders): support default values for custom placeholders"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": 103,
+    "before_ast": {
+      "prod_lines": 421,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "func_param_count": 1
+    },
+    "after_touched_ast": {
+      "prod_lines": 423,
+      "test_lines": 717,
+      "max_cyclomatic": 8,
+      "max_cognitive": 13,
+      "max_entry_call_depth": 3,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 1.35,
+    "net_diff_lines": 604
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [],
+    "summary": "Clean, complete implementation of ${name:-default} across placeholder.go (Extract, ExtractDefaults, extractAll, recordDefault), resolve.go (ResolveWithDefaults, buildInputsMap), and replace.go (replaceInString, singlePlaceholderName) with full backward compatibility and lower complexity than before (max cyclomatic 8, cognitive 13). Comprehensive dash-case table-driven tests cover all validation errors, precedence, raw-type preservation, and immutability in a single atomic commit."
+  },
+  "composite_score": 86.81
+}

@@ -1,0 +1,11 @@
+{
+  "id": "r2-c0",
+  "description": "Round 2 Bare Control: gpt-6.1-terra-1m:medium with minimal config, no RULES.md, no APPEND_SYSTEM.md, no astcheck-guard, no TTSR, no advisor",
+  "advisor": false,
+  "cli_args": [
+    "--model",
+    "github-copilot/gpt-6.1-terra-1m",
+    "--thinking",
+    "medium"
+  ]
+}

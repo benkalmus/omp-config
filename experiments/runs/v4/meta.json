@@ -1,0 +1,15 @@
+{
+  "workflow_id": "v4",
+  "wave": 1,
+  "hypothesis": "Using omp's native --prewalk flag lets Gemini 4 Neon-1m do architectural discovery and design (zero-churn blueprint in todo), then hands all file edits and test loops to 251 tok/s Gemini Helium, maximizing speed and slashing cost.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/v4",
+  "worktree": "/tmp/omp-cli-bench/worktrees/v4",
+  "branch": "exp/indices-wf-v4",
+  "wall_seconds": 340.46,
+  "exit_code": 0,
+  "cli_args": [
+    "--prewalk",
+    "--prewalk-into",
+    "github-copilot/gemini-helium"
+  ]
+}

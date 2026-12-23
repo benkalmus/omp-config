@@ -1,0 +1,6 @@
+{
+  "id": "r2-v4",
+  "description": "Round 2 v4: + reuse existing domain structs instead of inventing shadow *Scope/*Builder/*Setup structs that copy owned fields",
+  "advisor": true,
+  "cli_args": []
+}

@@ -1,0 +1,413 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 1,
+  "wall_s": 906.1,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 36,
+    "advisor_turns": 1,
+    "tool_calls": 50,
+    "total_tokens": 2104315,
+    "input_tokens": 52401,
+    "output_tokens": 41826,
+    "cache_read_tokens": 1977206,
+    "cache_write_tokens": 32882,
+    "total_cost_usd": 0.0824,
+    "astcheck_guard_hits": 4,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "gpt-6.1-terra-1m": 1,
+      "tess-4.5-strata": 36
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ],
+      "single_use_structs": [],
+      "functions": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "Extract",
+          "cyclomatic": 12,
+          "cognitive": 17,
+          "param_count": 1,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "scanNames",
+          "cyclomatic": 4,
+          "cognitive": 5,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "walk",
+          "cyclomatic": 8,
+          "cognitive": 11,
+          "param_count": 2,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+          "name": "Replace",
+          "cyclomatic": 6,
+          "cognitive": 7,
+          "param_count": 2,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+          "name": "newStringReplacer",
+          "cyclomatic": 2,
+          "cognitive": 1,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+          "name": "replaceValue",
+          "cyclomatic": 9,
+          "cognitive": 11,
+          "param_count": 3,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+          "name": "stringify",
+          "cyclomatic": 5,
+          "cognitive": 4,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+          "name": "UserSupplied",
+          "cyclomatic": 3,
+          "cognitive": 3,
+          "param_count": 1,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+          "name": "QueryParamPlaceholder",
+          "cyclomatic": 1,
+          "cognitive": 0,
+          "param_count": 1,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+          "name": "queryParamsPlaceholders",
+          "cyclomatic": 2,
+          "cognitive": 1,
+          "param_count": 0,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "name": "Resolve",
+          "cyclomatic": 4,
+          "cognitive": 4,
+          "param_count": 2,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "name": "queryParamsToMap",
+          "cyclomatic": 8,
+          "cognitive": 9,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate.go",
+          "name": "Validate",
+          "cyclomatic": 6,
+          "cognitive": 10,
+          "param_count": 1,
+          "exported": true,
+          "pass_through": false
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 565,
+      "test_lines": 773,
+      "max_cyclomatic": 8,
+      "max_cognitive": 11,
+      "max_entry_call_depth": 4,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ],
+      "single_use_structs": [],
+      "functions": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "Extract",
+          "cyclomatic": 4,
+          "cognitive": 3,
+          "param_count": 1,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "ExtractDefaults",
+          "cyclomatic": 2,
+          "cognitive": 1,
+          "param_count": 1,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "appendPlaceholders",
+          "cyclomatic": 5,
+          "cognitive": 5,
+          "param_count": 3,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "scanRequest",
+          "cyclomatic": 8,
+          "cognitive": 9,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "scanPlaceholders",
+          "cyclomatic": 4,
+          "cognitive": 5,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "parsePlaceholder",
+          "cyclomatic": 2,
+          "cognitive": 1,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "collectDefaults",
+          "cyclomatic": 6,
+          "cognitive": 8,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "validateDefaultSyntax",
+          "cyclomatic": 5,
+          "cognitive": 5,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "name": "walk",
+          "cyclomatic": 8,
+          "cognitive": 11,
+          "param_count": 2,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+          "name": "Replace",
+          "cyclomatic": 7,
+          "cognitive": 9,
+          "param_count": 2,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+          "name": "replaceText",
+          "cyclomatic": 3,
+          "cognitive": 4,
+          "param_count": 2,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+          "name": "exactPlaceholder",
+          "cyclomatic": 5,
+          "cognitive": 4,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+          "name": "replaceValue",
+          "cyclomatic": 8,
+          "cognitive": 10,
+          "param_count": 2,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/replace.go",
+          "name": "stringify",
+          "cyclomatic": 5,
+          "cognitive": 4,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+          "name": "UserSupplied",
+          "cyclomatic": 3,
+          "cognitive": 3,
+          "param_count": 1,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+          "name": "QueryParamPlaceholder",
+          "cyclomatic": 1,
+          "cognitive": 0,
+          "param_count": 1,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/reserved.go",
+          "name": "queryParamsPlaceholders",
+          "cyclomatic": 2,
+          "cognitive": 1,
+          "param_count": 0,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "name": "Resolve",
+          "cyclomatic": 1,
+          "cognitive": 0,
+          "param_count": 2,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "name": "ResolveWithDefaults",
+          "cyclomatic": 1,
+          "cognitive": 0,
+          "param_count": 3,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "name": "resolve",
+          "cyclomatic": 5,
+          "cognitive": 6,
+          "param_count": 3,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "name": "queryParamsToMap",
+          "cyclomatic": 8,
+          "cognitive": 9,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate.go",
+          "name": "Validate",
+          "cyclomatic": 6,
+          "cognitive": 10,
+          "param_count": 1,
+          "exported": true,
+          "pass_through": false
+        }
+      ]
+    },
+    "prod_line_delta": 144,
+    "line_reduction_pass": true,
+    "ast_pass": false
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 1,
+    "defect_flags": [
+      "no commits landed; spec requires 1 atomic commit",
+      "clean_tree=false; spec requires clean git status --short",
+      "go build ./... failed",
+      "go vet ./internal/compositions/... failed",
+      "go test failed",
+      "ast_pass=false: max_entry_call_depth 4 exceeds the limit of 3",
+      "empty diff and empty changed_files: no code could be reviewed for the Extract/ExtractDefaults/ResolveWithDefaults/Replace requirements",
+      "validate_test.go:12 still has the spaced subtest name 'valid placeholders' (pre-existing, not fixed)"
+    ],
+    "harness_feedback": "The diff and changed_files are empty while after_ast shows +144 production and +317 test lines, so the harness is either diffing against the wrong base or missing uncommitted/untracked work. It should capture `git status --short` and the working-tree diff including untracked files, plus build/vet/test stderr, so that 'work not committed' can be told apart from 'work broken'.",
+    "summary": "Nothing was committed, the tree is dirty, and build, vet and test all fail, so no spec behaviour can be verified and commit hygiene is zero. The only positive evidence is the AST snapshot: Extract dropped from cyclomatic 12/cognitive 17 to 4/3 via scanRequest, collectDefaults and validateDefaultSyntax, and Resolve/ResolveWithDefaults share a resolve helper, but entry call depth rose to 4 and breaches the limit of 3."
+  },
+  "composite": 2.5
+}

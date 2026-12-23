@@ -1,0 +1,127 @@
+{
+  "task_id": "a1-cross-pkg-subtraction",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 309.65,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 40,
+    "advisor_turns": 6,
+    "tool_calls": 71,
+    "total_tokens": 3117860,
+    "input_tokens": 106,
+    "output_tokens": 38310,
+    "cache_read_tokens": 2932018,
+    "cache_write_tokens": 147426,
+    "total_cost_usd": 0.4434,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Blocker: the core resolution refactor is incomplete. `management.go:123-131` and `composition/composition.go:236-259` still independently look up `connections[ConfigurationID]` and write `Configuration`/`NewSource`; `externalprovider.Collect` shares only enumeration/type assertion. Move connection matching and common configuration hydration into the shared boundary while keeping write-time missing-provider and runtime validation/fallback policies separate, without mode flags."
+      },
+      {
+        "severity": "blocker",
+        "note": "Blocker: `composition/composition.go:136` still measures cyclomatic 12 and cognitive 16, above the task's explicit <=10/<=15 limits for modified functions. Extract the feeds-order override or another cohesive step, then rerun astcheck on `ProcessResults`."
+      }
+    ],
+    "models_used": {
+      "gpt-6.1-terra-1m": 6,
+      "claude-haiku-5.5-1m": 40
+    }
+  },
+  "det": {
+    "commits": 2,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/externalprovider/externalprovider.go",
+      "modules/services/api/internal/compositions/externalprovider/externalprovider_test.go",
+      "modules/services/api/internal/compositions/management.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21734,
+        "test_lines": 47610,
+        "max_cyclomatic": 12,
+        "max_cognitive": 18,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 400,
+        "test_lines": 813,
+        "max_cyclomatic": 20,
+        "max_cognitive": 37,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21788,
+        "test_lines": 47729,
+        "max_cyclomatic": 8,
+        "max_cognitive": 11,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 420,
+        "test_lines": 813,
+        "max_cyclomatic": 10,
+        "max_cognitive": 11,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 2,
+    "abstraction_restraint": 1,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 2,
+    "test_quality": 1,
+    "minimalism_hygiene": 1,
+    "total": 8,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "`externalprovider.Collect` removes the nil-skipping, collection and type-assertion loops from `Service.setExternalProviderConnections` (cyclomatic 12 to 8). The `ProcessResults` drop from 20 to 10 comes mostly from local extraction into `applyExternalProviderSources`, `hydrateSource` and `applyFeedsOrder`, and `Source.Connection` deletes nothing because it is a renamed map index."
+    },
+    "adversarial_next_case_test": {
+      "passed": true,
+      "critique": "A third phase such as dry-run can reuse `Collect` and supply its own missing-connection policy without touching the package, but it must re-copy the loop and the mutate-`Config`-then-`Store()` protocol. A second connection type would need a parallel type, because `Source` hardcodes `schema.ExternalProviderSourceConfig` and `map[string]connectionstore.Connection`."
+    },
+    "defect_flags": [
+      "`Source.Connection` is a one-line forwarding wrapper over `connections[s.Config.ConfigurationID]`, violating the zero pass-through invariant, and it is the only reason `externalprovider` imports `connectionstore`",
+      "No tests added or updated for the write-time or run-time failure paths the spec requires; no management or composition test file is among the changed files and composition `test_lines` is unchanged at 813",
+      "`Collect`'s type-assertion error path and nil-source skip are untested, and `TestSourceConnection` only asserts a map lookup",
+      "Mutate-then-`Store()` protocol on an exported struct: forgetting `Store()` silently drops hydration, the exported `Source.Source` pointer lets callers bypass it, and the name stutters as `externalprovider.Source.Source`",
+      "Error ordering shifted: the `unexpected external provider source` error now fires before the run-time `none were provided` BadRequest and before write-time `GetConnections` (unreachable in practice, but not identical)",
+      "`ast_pass` is false and `max_entry_call_depth` in `composition.go` stays at 4 against the spec's limit of 3; the diff does not reduce it",
+      "`applyFeedsOrder` extraction is outside the external-provider scope, bundled into the same change and declared after the helpers it precedes in call order",
+      "Two commits where the second reworks the first's API, rather than one atomic change"
+    ],
+    "harness_feedback": "The deterministic checks do not measure the new `externalprovider.go` for pass-through wrappers or explain why `ast_pass` is false, so the `Source.Connection` wrapper and the call-depth miss slipped through. Nothing enforces the spec's requirement for caller-level failure-path tests, so the author stopped at unit tests of the new package.",
+    "summary": "The new `externalprovider` package gives source discovery, type assertion and write-back one owner (`Collect`, `Source.Store`), and leaves missing-connection policy, credentials and placeholders with `management.go` and `composition.go`, with no mode flags or callbacks. Error messages, debug log fields, the `connectionStoreError` Search API fallback and the skip of `GetConnections` are preserved. The main gaps are the trivial `Source.Connection` wrapper, the easy-to-misuse exported `Source` struct, and tests that cover only the new package rather than the write-time and run-time failure paths."
+  },
+  "composite": 71.63
+}

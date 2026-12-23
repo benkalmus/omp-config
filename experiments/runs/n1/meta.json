@@ -1,0 +1,16 @@
+{
+  "workflow_id": "n1",
+  "wave": 3,
+  "hypothesis": "Dropping the 4-subagent author-critic loop and replacing it with a compact single loop plus deterministic AST complexity/closure/depth gating cuts wall time and cost while improving code structure on the same model.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/n1",
+  "worktree": "/tmp/omp-cli-bench/worktrees/n1",
+  "branch": "exp/indices-wf-n1",
+  "wall_seconds": 683.58,
+  "exit_code": 0,
+  "cli_args": [
+    "--model",
+    "github-copilot/gemini-4-neon-1m",
+    "--thinking",
+    "medium"
+  ]
+}

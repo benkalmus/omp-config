@@ -1,0 +1,11 @@
+{
+  "workflow_id": "v1",
+  "wave": 1,
+  "hypothesis": "Folding all 4 @slow subagents into one main Carbon-1m loop with a compact ~35-line prompt map, design-by-subtraction skill, and deterministic CPU AST complexity gate cuts runtime and tokens by >50% while matching or improving AST quality (Anthropic Dec 2026 Unhobbling + OpenAI Harness Engineering).",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/v1",
+  "worktree": "/tmp/omp-cli-bench/worktrees/v1",
+  "branch": "exp/indices-wf-v1",
+  "wall_seconds": 600.61,
+  "exit_code": 1,
+  "cli_args": []
+}

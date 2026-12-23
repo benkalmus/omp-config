@@ -1,0 +1,144 @@
+{
+  "workflow_id": "n4",
+  "wave": 3,
+  "hypothesis": "Adding one read-only diff-only critic locked to gemini-4-neon-1m (no repo search, max 3 concrete file:line fixes) tests whether a fresh-context second pass improves AST/diff quality enough over N1 and N3 to justify its added latency and cost.",
+  "wall_seconds": 900.3,
+  "exit_code": 1,
+  "edit_churn_ratio": 4389.0,
+  "ast_penalty": 175.2,
+  "telemetry": {
+    "session_files": 2,
+    "subagent_files": 1,
+    "assistant_turns": 43,
+    "input_tokens": 241302,
+    "output_tokens": 82380,
+    "cache_read_tokens": 3692860,
+    "cache_write_tokens": 0,
+    "total_tokens": 4016542,
+    "cost_usd": 2.5135,
+    "tool_calls": 134,
+    "edit_write_calls": 47,
+    "written_lines": 4389,
+    "failed_test_or_lint_calls": 0,
+    "tool_error_count": 1,
+    "repeated_file_reads": 3,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 44,
+        "tokens": 4016542,
+        "cost_usd": 2.5134
+      }
+    },
+    "anomalies": [
+      "tool_err:read: Path 'test/factory.go' not found",
+      "repeat_read(5x): local"
+    ]
+  },
+  "git": {
+    "commit_count": 0,
+    "commits": [],
+    "added_lines": 0,
+    "deleted_lines": 0,
+    "net_diff_lines": 0,
+    "files_changed": [],
+    "dirty_tree": true,
+    "diff_stat": "",
+    "indices_diff_preview": ""
+  },
+  "checks": {
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "lint_pass": false,
+    "build_tail": "",
+    "vet_tail": "",
+    "test_tail": "\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/analyze\t1.645s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/clear\t1.784s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/config\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/export\t2.006s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/import\t2.194s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/copy\t2.358s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/delete\t2.750s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/internal\t3.005s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/list\t3.431s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/move\t3.208s\n",
+    "lint_tail": "pkg/cmd/indices/clear/clear.go:135:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(opts.IO.Out, \"%s Cleared index %s\\n\", cs.SuccessIcon(), opts.Index)\n\t\t           ^\npkg/cmd/indices/config/export/export.go:156:13: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\tfmt.Fprintf(\n\t           ^\npkg/cmd/indices/list/list.go:85:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(io.ErrOut, \"error starting pager: %v\\n\", err)\n\t\t           ^\n3 issues:\n* errcheck: 3\n"
+  },
+  "ast": {
+    "root_dir": "/private/tmp/omp-cli-bench/worktrees/n4/pkg/cmd/indices",
+    "production_files": 13,
+    "test_files": 11,
+    "production_lines": 2213,
+    "test_lines": 1134,
+    "func_count": 70,
+    "max_cyclomatic": 10,
+    "total_cyclomatic": 306,
+    "max_cognitive": 14,
+    "total_cognitive": 321,
+    "max_rune_call_depth": 5,
+    "func_param_count": 0,
+    "func_field_count": 6,
+    "closure_count": 16,
+    "pass_through_count": 0,
+    "generic_type_count": 0,
+    "interface_count": 0,
+    "sdk_meta_refs": 6,
+    "interactive_refs": 6,
+    "hotspots": [
+      {
+        "file": "internal/complete.go",
+        "name": "FetchIndexAttributes",
+        "line": 71,
+        "lines": 28,
+        "cyclomatic": 10,
+        "cognitive": 14,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "analyze/analyze.go",
+        "name": "NewAnalyzeCmd",
+        "line": 38,
+        "lines": 90,
+        "cyclomatic": 8,
+        "cognitive": 14,
+        "func_params": 0,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "delete/delete.go",
+        "name": "NewDeleteCmd",
+        "line": 33,
+        "lines": 93,
+        "cyclomatic": 8,
+        "cognitive": 14,
+        "func_params": 0,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "delete/delete.go",
+        "name": "deleteReplicas",
+        "line": 198,
+        "lines": 33,
+        "cyclomatic": 8,
+        "cognitive": 14,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "delete/delete.go",
+        "name": "runDeleteCmd",
+        "line": 136,
+        "lines": 34,
+        "cyclomatic": 9,
+        "cognitive": 13,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      }
+    ]
+  },
+  "judge": {
+    "readability": 6,
+    "abstraction_hygiene": 7,
+    "trajectory_efficiency": 2,
+    "commit_clarity": 1,
+    "overall": 3,
+    "summary": "No commits or net diff after 900s, $2.51, and 4389 written lines; lint failed and repeat reads occurred, despite clean AST metrics and passing tests."
+  }
+}

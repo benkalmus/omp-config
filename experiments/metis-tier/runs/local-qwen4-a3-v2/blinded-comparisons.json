@@ -1,0 +1,44 @@
+{
+  "results": [
+    {
+      "opponent": "frontier-a3",
+      "judge": "claude-opus-5.5",
+      "qwen4_was": "A",
+      "winner": "qwen4",
+      "margin": "slight",
+      "qwen4_score": 8,
+      "opp_score": 7,
+      "rationale": "Candidate A wins narrowly because its `resolveValues` records user keys shadowed by query parameters, so `Preview.Unused` reports stale overrides. The `precedence-query-overrides-user-value` test asserts this case. Candidate B's `unusedPlaceholderValues` only checks whether a key is referenced, so in its own `precedence-matches-resolve` case the shadowed `algQueryParams.filters` override goes unreported. B also adds `PreviewResult.Complete()`, which mostly repeats the `Rendered != nil` check, and it uses an O(n\u00b7m) `slices.Contains` loop. A's design costs something on the hot path: `Resolve` now builds the `shadowed` map on every call even though only `Inspect` uses it. B's tests are stronger, with one exhaustive table that asserts `Resolved`/`Missing`/`Unused`/`Rendered` together, more reserved-prefix and nested-syntax error cases, and an immutability test that mutates the output to check aliasing. A's `TestInspect_Missing` skips the `Unused` assertion and its `single-missing-among-resolved` case is misnamed."
+    },
+    {
+      "opponent": "frontier-a3",
+      "judge": "gemini-4-carbon",
+      "qwen4_was": "A",
+      "winner": "frontier-a3",
+      "margin": "slight",
+      "qwen4_score": 8,
+      "opp_score": 9,
+      "rationale": "Candidate B achieves cleaner single-derivation in `resolve.go:26-64` by sharing `resolveAll` directly between `Resolve` and `Preview` with zero extra happy-path allocations, whereas Candidate A's `resolveValues` (`resolve.go:58-81`) allocates and populates a `shadowed` map on every live `Resolve` call only to discard it and still duplicates the placeholder lookup loop across `resolve.go:34-40` and `preview.go:52-58`. Candidate A has slightly cleaner top-level naming (`Inspect` returning `Preview` vs Candidate B's `PreviewResult` with a minor redundant `Complete()` helper at `preview.go:27-29`) and thoughtfully flags `PlaceholderValues` keys shadowed by `QueryParams` in `Unused`. However, Candidate B's test suite (`preview_test.go:13-408`) is substantially more falsifiable: it asserts every output field per case, verifies deep output isolation by mutating `got.Rendered` and `got.Resolved` (`preview_test.go:393-396`), and covers explicit `nil` values (`preview_test.go:107-132`), zero-placeholder rendering (`preview_test.go:24-39`), `URLParameters`, nested bodies, and all reserved prefixes that Candidate A's tests (`preview_test.go:175-271`) omit."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "claude-opus-5.5",
+      "qwen4_was": "B",
+      "winner": "mid-recipe-r2",
+      "margin": "clear",
+      "qwen4_score": 6,
+      "opp_score": 8,
+      "rationale": "Candidate A gets single derivation right. It splits `Resolve` into `layerValues` (precedence) and `pick` (lookup loop), and `Diagnose` reuses both. Candidate B copies the filter loop into `Inspect` in `preview.go`, leaving the same lookup in two places. B's `resolveValues` also returns a `resolution` struct with a `shadowed` set that `Resolve` computes and allocates on every call but never uses. That is speculative coupling in the hot path. A derives shadowing locally in `unusedOverrides` with one query lookup. A's tests are also stronger: `TestDiagnose_DoesNotMutateInputs` checks deep immutability through a nested `[]any`/`map` body, it covers pagination override precedence and the unset query and credentials defaults, and it adds a regression case pinning `Resolve`'s first-missing error. B's tests are split across five near-duplicate table functions, include a misnamed `single-missing-among-resolved` case that has nothing resolved, and pair `Inspect` with a `Preview` type, an inconsistent naming."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "gemini-4-carbon",
+      "qwen4_was": "B",
+      "winner": "mid-recipe-r2",
+      "margin": "clear",
+      "qwen4_score": 7,
+      "opp_score": 9,
+      "rationale": "Candidate A delivers a tighter, more idiomatic design (`diagnose.go:11-61`, `resolve.go:26-63`) that shares both `layerValues` and `pick` between `Resolve` and `Diagnose` while returning idiomatic nil slices when nothing is missing or unused. By contrast, Candidate B's `resolveValues` (`resolve.go:58-81`) allocates and populates a diagnostic `shadowed` map on every production `Resolve` call even though `Resolve` ignores it, duplicates the placeholder lookup loop in `Inspect` (`preview.go:52-58`), and eagerly allocates maps and non-nil empty slices in `Inspect` and `unusedKeys` (`preview.go:48,70-74`). Candidate A's test suite (`diagnose_test.go:14-208`, `resolve_test.go:83-87`) is also more falsifiable and concise: every case in `TestDiagnose` asserts all four `Diagnosis` fields, `TestDiagnose_DoesNotMutateInputs` exercises nested `[]any`/`map[string]any` body structures where shallow-copy bugs actually surface, and `resolve_test.go` explicitly pins `Resolve`'s input-order error behavior, whereas Candidate B splits `preview_test.go` (`lines 123-191`) into partial tables that omit assertions on `Unused`, `Missing`, or `Request`."
+    }
+  ]
+}

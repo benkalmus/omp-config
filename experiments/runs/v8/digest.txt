@@ -1,0 +1,77 @@
+Workflow: v8 | Wall: 568.9s | Cost: $1.6304 | Tokens: 5170315
+Checks: build=True vet=True test=True lint=False
+Commits (4):
+  - 63070e2 style(indices): sort strings import in analyze
+  - bf38428 refactor(indices): flatten delete and analyze with interactive selection and attribute completions
+  - f7a0ac6 feat(indices): upgrade clear, copy, move, list, and config with interactive prompts and completions
+  - b73df77 feat(indices): add shared interactive resolver, SDK metadata, and completion helpers
+Churn: written=2984 net_diff=2200 ratio=1.36 failed_checks=0 repeat_reads=0
+AST (pkg/cmd/indices): prod_lines=2149 test_lines=1345 max_cyclo=11 tot_cyclo=327 max_cognit=15 tot_cognit=313 max_depth=4 func_params=4 closures=14 passthrough=1 generics=0 interfaces=1 interactive_refs=7 sdk_meta_refs=7
+Anomalies:
+  - tool_err:read: Path 'pkg/cmd/indices/config/import/import_test.go' not found
+  - tool_err:read: Path 'pkg/cmd/shared/handler/handler.go' not found
+  - tool_err:read: Path 'test/factory.go' not found
+Diff stat:
+pkg/cmd/indices/analyze/analyze.go           | 265 +++++++++++-----------
+ pkg/cmd/indices/analyze/analyze_test.go      |  55 +++++
+ pkg/cmd/indices/clear/clear.go               |  94 +++++---
+ pkg/cmd/indices/clear/clear_test.go          |  42 ++++
+ pkg/cmd/indices/config/export/export.go      |  37 ++--
+ pkg/cmd/indices/config/export/export_test.go |  55 +++++
+ pkg/cmd/indices/config/import/import.go      | 164 +++++++-------
+ pkg/cmd/indices/config/import/import_test.go |  71 ++++++
+ pkg/cmd/indices/copy/copy.go                 | 160 +++++++-------
+ pkg/cmd/indices/copy/copy_test.go            |  43 ++++
+ pkg/cmd/indices/delete/delete.go             | 316 ++++++++++++++-------------
+ pkg/cmd/indices/delete/delete_test.go        |  73 +++++++
+ pkg/cmd/indices/internal/complete.go        
+Diff excerpt:
+diff --git a/pkg/cmd/indices/analyze/analyze.go b/pkg/cmd/indices/analyze/analyze.go
+index 3e4275f..eca7171 100644
+--- a/pkg/cmd/indices/analyze/analyze.go
++++ b/pkg/cmd/indices/analyze/analyze.go
+@@ -4,17 +4,19 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"sort"
++	"strings"
+ 
+ 	"github.com/MakeNowJust/heredoc"
+ 	"github.com/algolia/algoliasearch-client-go/v4/algolia/search"
+ 	"github.com/spf13/cobra"
+ 
+ 	"github.com/algolia/cli/internal/analyze"
++	indicesinternal "github.com/algolia/cli/pkg/cmd/indices/internal"
+ 	"github.com/algolia/cli/pkg/cmdutil"
+ 	"github.com/algolia/cli/pkg/config"
++	"github.com/algolia/cli/pkg/interactive"
+ 	"github.com/algolia/cli/pkg/iostreams"
+ 	"github.com/algolia/cli/pkg/printers"
+-	"github.com/algolia/cli/pkg/validators"
+ )
+ 
+ type StatsOptions struct {
+@@ -22,6 +24,7 @@ type StatsOptions struct {
+ 	IO     *iostreams.IOStreams
+ 
+ 	SearchClient func() (*search.APIClient, error)
++	Prompter     interactive.Prompter
+ 
+ 	Index        string
+ 	BrowseParams search.BrowseParamsObject
+@@ -37,13 +40,14 @@ func NewAnalyzeCmd(f *cmdutil.Factory) *cobra.Command {
+ 		IO:           f.IOStreams,
+ 		Config:       f.Config,
+ 		SearchClient: f.SearchClient,
++		Prompter:     f.Prompter,
+ 		PrintFlags:   cmdutil.NewPrintFlags(),
+ 	}
+ 
+ 	cmd := &cobra.Command{
+-		Use:               "analyze <index>",
+-		Args:              validators.ExactArgs(1),
+-		ValidArgsFunction: cmdutil.IndexNames(opts.SearchClient),
++		Use:               "analyze [index]",
++		Args:              cobra.MaximumNArgs(1),
++		ValidArgsFunction: indicesinternal.CompleteIndexArg(f, 1),
+ 		Annotations: ma

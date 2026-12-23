@@ -1,0 +1,90 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 529.37,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 44,
+    "advisor_turns": 3,
+    "tool_calls": 83,
+    "total_tokens": 3516918,
+    "input_tokens": 142,
+    "output_tokens": 44052,
+    "cache_read_tokens": 3141286,
+    "cache_write_tokens": 331438,
+    "total_cost_usd": 0.2335,
+    "astcheck_guard_hits": 6,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 3,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "composition.go:240 `placeholders, err := placeholders.Extract(...)` shadows the imported `placeholders` package, and :219 `sources := ...` shadows the imported `sources` package. It compiles, but it is a readability defect this refactor introduced (the original used `ph`). Fix: restore `ph, err := placeholders.Extract(...)` and `Placeholders = ph`, and rename `sources` to `extSources`."
+      },
+      {
+        "severity": "concern",
+        "note": "The amended HEAD 97c600b0df has only been checked with gofmt, `go test` on the composition and validator packages, and both astcheck runs. The task's required set also includes `go build ./...`, `go vet ./internal/compositions/...`, `go test -race ./internal/compositions/composition/... ./internal/compositions/validator/...`, and `go test ./internal/compositions/...`. None of those appear in this "
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6-luna-1m": 44
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 1,
+    "total": 8,
+    "defect_flags": [
+      "composition.go: unrequested extraction of validateAndApplyRules, applyExternalProviderSources and findConnection (~170 changed lines) when only the feedsOrder helper was needed",
+      "composition.go: explanatory comments dropped during the extraction (why the limit check is ignored, post-rule validation, configuration-reference check)",
+      "multifeed_test.go: no case proves the empty-ID check runs before the duplicate check (e.g. [\"\", \"\"]), and the feeds != nil cases use only an empty map",
+      "composition_test.go: only Injection is covered for the non-multifeed rejection (spec allows either, so minor)"
+    ],
+    "harness_feedback": "The AST metrics (85 to 89 production lines) evidently do not cover composition.go, so the large out-of-scope refactor there went unmeasured, and ast_pass stayed true although max_cognitive rose from 8 to 10. A check on diff size outside the task's hunks would catch this kind of scope creep.",
+    "summary": "applyFeedsOrder in composition.go rejects feedsOrder on non-multifeed behaviors with the exact BadRequestError and keeps the multifeed path intact, and ValidateFeedsOrder rejects blank IDs before the duplicate and existence checks, with falsifiable dash-case table tests for both. The single commit also moves the rule-validation and external-provider logic out of ProcessResults into three single-use helpers and drops comments, which reads as behavior-preserving but is churn beyond the task's scope."
+  },
+  "composite": 66.94
+}

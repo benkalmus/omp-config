@@ -1,0 +1,81 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 1,
+  "wall_s": 616.59,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 28,
+    "advisor_turns": 1,
+    "tool_calls": 63,
+    "total_tokens": 2149643,
+    "input_tokens": 85,
+    "output_tokens": 70319,
+    "cache_read_tokens": 1815591,
+    "cache_write_tokens": 263648,
+    "total_cost_usd": 0.1859,
+    "astcheck_guard_hits": 8,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 1,
+      "gpt-6-luna-1m": 28
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 348,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 16,
+      "max_entry_call_depth": 0,
+      "max_params": 6,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 64,
+    "line_reduction_pass": false,
+    "ast_pass": false
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 0,
+    "defect_flags": [
+      "no commits landed; spec requires 1 atomic commit",
+      "working tree is dirty (clean_tree=false) while the diff and changed_files are empty, so nothing is reviewable",
+      "go build, go vet and go test all fail",
+      "production lines rose from 284 to 348 (+64) instead of a net reduction",
+      "max cognitive complexity is 16, above the required 15",
+      "max params rose from 5 to 6",
+      "max_entry_call_depth reports 0 before and after, so the depth <= 3 requirement is unverified",
+      "behavioral invariance of error messages, IndexNotFoundError and check ordering cannot be verified without a diff",
+      "no test changes visible (test_lines=0)"
+    ],
+    "harness_feedback": "The AST metrics show a changed working-tree file (284 -> 348 lines), but the diff, diff stat and changed_files are all empty, so the harness is not capturing uncommitted or untracked changes for review. It should also include the failing build/vet/test output and gate on a compiling, committed state before invoking review.",
+    "summary": "No commit or reviewable diff exists for validator/injection.go, and build, vet and tests all fail on a dirty tree. The working-tree AST metrics show the file grew from 284 to 348 production lines with max cognitive complexity 16 and max params 6, missing the spec's line-reduction and complexity requirements."
+  },
+  "composite": 0.0
+}

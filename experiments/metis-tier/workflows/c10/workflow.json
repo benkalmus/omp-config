@@ -1,0 +1,11 @@
+{
+  "id": "c10",
+  "description": "Mid-tier Terra:medium + Haiku:high advisor + git-diff-aware astcheck-guard (HEAD baseline diff) + single-pass refactor + toolchain-scope guard",
+  "advisor": true,
+  "cli_args": [
+    "--model",
+    "github-copilot/gpt-6.1-terra-1m",
+    "--thinking",
+    "medium"
+  ]
+}

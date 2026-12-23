@@ -1,0 +1,7 @@
+{
+  "id": "v4",
+  "wave": 1,
+  "name": "Neon-1m Architect Plan -> Prewalk Helium Execution + CPU Gate",
+  "hypothesis": "Using omp's native --prewalk flag lets Gemini 4 Neon-1m do architectural discovery and design (zero-churn blueprint in todo), then hands all file edits and test loops to 251 tok/s Gemini Helium, maximizing speed and slashing cost.",
+  "cli_args": ["--prewalk", "--prewalk-into", "github-copilot/gemini-helium"]
+}

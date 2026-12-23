@@ -1,0 +1,147 @@
+modelRoles:
+  default: github-copilot/gpt-6.1-sol-1m
+  slow: github-copilot/gpt-6.2-astra
+  smol: github-copilot/gpt-6-luna-1m
+  advisor: github-copilot/gpt-6.1-terra-1m:xhigh
+  task: "@default"
+  plan: "@slow"
+  vision: github-copilot/gpt-6.1-terra-1m:high
+prewalk:
+  enabled: false
+  auto: suggest
+ask:
+  enabled: false
+  notify: "off"
+tui:
+  screen: fullscreen
+  mouse: true
+task:
+  structured: true
+  enableLsp: true
+  isolation:
+    enabled: true
+astGrep:
+  enabled: true
+advisor:
+  enabled: true
+symbolPreset: unicode
+composer:
+  shape: pi
+theme:
+  dark: titanium
+  light: light
+setupVersion: 3
+statusLine:
+  preset: default
+  sessionAccent: true
+  transparent: false
+  compactThinkingLevel: false
+  showHookStatus: true
+completion:
+  notify: "off"
+bash:
+  patterns:
+    - match: "*--no-verify*"
+      approval: deny
+    - match: sudo
+      approval: deny
+    - match: sudo *
+      approval: deny
+    - match: env
+      approval: deny
+    - match: env *
+      approval: deny
+    - match: printenv*
+      approval: deny
+    - match: "* .env"
+      approval: deny
+    - match: "* .env.*"
+      approval: deny
+    - match: python -c*
+      approval: deny
+    - match: python3 -c*
+      approval: deny
+    - match: node -e*
+      approval: deny
+    - match: node --eval*
+      approval: deny
+    - match: rm -rf /*
+      approval: deny
+    - match: rm -f
+      approval: deny
+    - match: rm -f *
+      approval: deny
+    - match: rm -rf*
+      approval: deny
+    - match: rm -fr*
+      approval: deny
+  gitGuard: true
+hideThinkingBlock: true
+update:
+  auto: false
+checkpoint:
+  enabled: true
+autolearn:
+  enabled: true
+compaction:
+  experimentalContextManagement: true
+  thresholdPercent: 75
+dev:
+  autoqaConsent: denied
+memory:
+  backend: mnemopi
+mnemopi:
+  llmMode: smol
+  scoping: per-project-tagged
+modelPresets:
+  deepseek:
+    modelRoles:
+      default: openrouter/deepseek/deepseek-v4.1-flash-1017
+      slow: routerhub/gpt-6.1-sol
+      smol: openrouter/deepseek/deepseek-v4-flash
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1017
+      task: "@default"
+      plan: "@slow"
+      vision: openrouter/deepseek/deepseek-v4.1-flash-1017
+    defaultThinkingLevel: high
+  gemini4:
+    modelRoles:
+      default: github-copilot/gemini-4-neon-1m
+      slow: github-copilot/gemini-4-carbon-1m
+      smol: github-copilot/gemini-helium
+      advisor: "@default"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: high
+  local-qwen4-strata:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
+      smol: llama-cpp/qwen4-unbound-strata
+      advisor: llama-cpp/inkling-mini-strata
+      task: "@default"
+      plan: "@slow"
+      vision: llama-cpp/qwen4-unbound-strata
+    defaultThinkingLevel: high
+  local-inkling-strata:
+    modelRoles:
+      default: llama-cpp/inkling-mini-strata
+      slow: llama-cpp/inkling-mini-strata
+      smol: llama-cpp/inkling-mini-strata
+      advisor: llama-cpp/qwen4-unbound-strata
+      task: "@default"
+      plan: "@slow"
+      vision: llama-cpp/inkling-mini-strata
+    defaultThinkingLevel: high
+  gpt-squad:
+    modelRoles:
+      default: github-copilot/gpt-6.2-sol:xhigh
+      slow: github-copilot/gpt-6.2-astra-1m
+      smol: github-copilot/gpt-6-luna:xhigh
+      advisor: github-copilot/gpt-6.1-terra-1m:xhigh
+      task: "@default"
+      plan: "@slow"
+    defaultThinkingLevel: high
+defaultThinkingLevel: high
+modelPreset: gemini4

@@ -1,0 +1,227 @@
+{
+  "workflow_id": "m5",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/metis/workflows/m5",
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks_total": 3,
+  "tasks_passed": 2,
+  "avg_judge": 9.67,
+  "total_defects": 1,
+  "total_wall_seconds": 1079.58,
+  "total_cost_usd": 2.5048,
+  "total_tokens": 2112347,
+  "avg_composite": 81.31,
+  "tasks": {
+    "t3-change": {
+      "workflow_id": "m5",
+      "task_id": "t3-change",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m5-t3-change",
+      "exit_code": 0,
+      "wall_seconds": 267.58,
+      "telemetry": {
+        "input_tokens": 108447,
+        "output_tokens": 13694,
+        "cache_read_tokens": 744508,
+        "cache_write_tokens": 0,
+        "total_tokens": 866649,
+        "cost_usd": 0.6424,
+        "assistant_turns": 19,
+        "tool_calls": 30,
+        "written_lines": 497,
+        "repeat_reads": 0,
+        "failed_checks": 2,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 19,
+            "tokens": 866649,
+            "cost_usd": 0.64244
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "d5fca67eb2 fix(compositions): reject feedsOrder on non-multifeed compositions and empty feed IDs"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 3,
+        "before_ast": {
+          "prod_lines": 85,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 498,
+          "test_lines": 1572,
+          "max_cyclomatic": 18,
+          "max_cognitive": 32,
+          "max_entry_call_depth": 1,
+          "func_param_count": 0,
+          "closure_count": 3,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.76,
+        "net_diff_lines": 282
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "compositionRetriever.applyFeedsOrder in composition/composition.go cleanly rejects feedsOrder on non-Multifeed behaviors with the exact BadRequestError while keeping ProcessResults flat, and validator.ValidateFeedsOrder in validator/multifeed.go rejects empty/whitespace feed IDs before duplicate and existence checks without altering existing error messages. Table-driven tests in composition_test.go and multifeed_test.go cover all required success and failure paths with exact assertions in a single clean commit."
+      },
+      "composite_score": 90.74
+    },
+    "t2-feature": {
+      "workflow_id": "m5",
+      "task_id": "t2-feature",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m5-t2-feature",
+      "exit_code": 0,
+      "wall_seconds": 323.04,
+      "telemetry": {
+        "input_tokens": 117276,
+        "output_tokens": 26873,
+        "cache_read_tokens": 434205,
+        "cache_write_tokens": 0,
+        "total_tokens": 578354,
+        "cost_usd": 0.8201,
+        "assistant_turns": 12,
+        "tool_calls": 33,
+        "written_lines": 816,
+        "repeat_reads": 0,
+        "failed_checks": 0,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 12,
+            "tokens": 578354,
+            "cost_usd": 0.82004
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "1aacf338fd feat(placeholders): support default values for custom placeholders"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 103,
+        "before_ast": {
+          "prod_lines": 421,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "func_param_count": 1
+        },
+        "after_touched_ast": {
+          "prod_lines": 423,
+          "test_lines": 717,
+          "max_cyclomatic": 8,
+          "max_cognitive": 13,
+          "max_entry_call_depth": 3,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.35,
+        "net_diff_lines": 604
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "Clean, complete implementation of ${name:-default} across placeholder.go (Extract, ExtractDefaults, extractAll, recordDefault), resolve.go (ResolveWithDefaults, buildInputsMap), and replace.go (replaceInString, singlePlaceholderName) with full backward compatibility and lower complexity than before (max cyclomatic 8, cognitive 13). Comprehensive dash-case table-driven tests cover all validation errors, precedence, raw-type preservation, and immutability in a single atomic commit."
+      },
+      "composite_score": 86.81
+    },
+    "t1-refactor": {
+      "workflow_id": "m5",
+      "task_id": "t1-refactor",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m5-t1-refactor",
+      "exit_code": 0,
+      "wall_seconds": 488.96,
+      "telemetry": {
+        "input_tokens": 108235,
+        "output_tokens": 42675,
+        "cache_read_tokens": 516434,
+        "cache_write_tokens": 0,
+        "total_tokens": 667344,
+        "cost_usd": 1.0423,
+        "assistant_turns": 14,
+        "tool_calls": 22,
+        "written_lines": 860,
+        "repeat_reads": 1,
+        "failed_checks": 1,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 14,
+            "tokens": 667344,
+            "cost_usd": 1.04228
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "2d7f7fb3a9 refactor(api): simplify injection validator and remove duplicated checks"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": -11,
+        "before_ast": {
+          "prod_lines": 284,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 273,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 0,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 2.58,
+        "net_diff_lines": 333
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 9,
+        "defect_flags": [
+          "Minor line-golfing in injection.go: multi-parameter signatures (e.g., validateInjection, validateInjectedItems, validateInjectionInjectedItem) were compressed onto ~150-char single lines and parseFacets was removed only to duplicate json.Unmarshal twice in validateMainFacets."
+        ],
+        "summary": "Clean, atomic refactor of validator/injection.go that brings max cyclomatic/cognitive complexity down from 56/93 to 10/14 while preserving all error types, messages, and check ordering via validateSourceEnabled and validateExternalProviderIndex. Minor deduction in elegance_subtraction for line-golfed signatures and re-duplicating facets JSON unmarshaling in validateMainFacets."
+      },
+      "composite_score": 66.38
+    }
+  }
+}

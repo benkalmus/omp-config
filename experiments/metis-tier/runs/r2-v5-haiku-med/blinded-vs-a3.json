@@ -1,0 +1,82 @@
+{
+  "suite": "round2",
+  "mid_id": "r2-v5-haiku-med",
+  "frontier_id": "a3",
+  "tally": {
+    "mid": 5,
+    "frontier": 1,
+    "tie": 0,
+    "error": 0
+  },
+  "tasks": [
+    {
+      "task_id": "a1-cross-pkg-subtraction",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "B",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 8,
+          "frontier_score": 6,
+          "rationale": "Candidate A deduplicates more through `externalprovider.Source`, `Hydrate`, and `ApplyConfigurations`, but `Collect` now type-asserts every source before any lookup, which changes error precedence. At run-time, a malformed source now beats the \"none were provided\" BadRequest. More importantly, a missing connection followed by a malformed source now returns \"unexpected external provider source\" instead of `c.connectionStoreError`, which breaks the Search API fallback; at write-time, the type error now precedes the `GetConnections` fetch error. Candidate A also adds exported surface used once (`ApplyConfiguration`, `Index`) and leaves the fallback and write-time skip paths untested. Candidate B shares less: `connectionstore.ExternalProviderSources` and `ExternalProviderConfig` cover only collection and parsing, and the `epCfg.Configuration = ...; *src = schema.NewSource(epCfg)` rewrite is still duplicated. It does preserve the original ordering exactly, flattens `ProcessResults`, and pins every failure path with dash-case table tests (`TestApplyExternalProviderConnectionsErrorPrecedence`, `ErrorIs(storeErr)`, `getter.called == false`, credentials omitted)."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 9,
+          "frontier_score": 6,
+          "rationale": "Candidate A preserves exact error precedence and logger state by keeping lazy per-source parsing (`connectionstore.ExternalProviderConfig`) and passing `ProcessResults`'s existing `log` into `applyExternalProviderConnections`, whereas Candidate B's eager `externalprovider.Collect` shifts malformed-source errors ahead of empty-store, `connectionStoreError` fallback, and `GetConnections` checks while re-fetching `logger.GetLogEntry(ctx)` instead of using `ProcessResults`'s `log`. Architecturally, A shares only what is genuinely common (`ExternalProviderSources` and `ExternalProviderConfig` in `connectionstore`) with zero wrapper types, while B introduces a new `externalprovider.Source` wrapper with pass-through getters (`ConfigurationID()`, `Index()`) and separate `ApplyConfiguration`/`Hydrate` methods that still do not share mutation logic and pull run-time `connectionvalidator`/`placeholders` dependencies into `management.go`. Candidate A also directly tests `Service.setExternalProviderConnections` (including skipping `storageClient.GetConnections` and write-time failure precedence) alongside run-time `connectionStoreError` fallback, whereas B leaves `management.go` untested."
+        }
+      ]
+    },
+    {
+      "task_id": "a2-source-dispatch-design",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 7,
+          "frontier_score": 4,
+          "rationale": "Candidate A preserves behavior more closely. `mainBuild.search` returns the userToken-augmented `reducerOptions` that `MainSearch` stores, as before. For `ExternalSourceConfig`, `injectedBuild.algoliaRetrieval` stores the objectID-filtered `mergedMain`. `mergeSearchParams` and `externalProvider` keep the original merge-error log lines. Its `injectedTasks` struct replaces the pointer-out-param plumbing, and switching `createIntersectionTask` to take `*MainSearch` lets it delete `mainParams`. One minor regression: `mainBuild.recommend` and `mainBuild.external` add new type-assertion error paths where the original silently zero-valued the config. Candidate B changes behavior in several places. `buildAlgoliaRetrievalSource` takes `mergedParams` by value, so `builtSource.mergedParams` (and therefore `InjectedItemSearch.MergedParams`) loses the objectID filter. `resolveSearchContext` reorders the reducer options and puts primary settings before userToken. `buildSearch` adds the userToken option twice for injected search sources. `MainSearch.reducerOptions` no longer includes userToken for search sources. `buildExternalProvider` drops the merge-error logs. B also introduces parameter-soup helpers: `appendExternalProviderTasks` takes 14 params, `runAlgoliaRetrieval` takes 10, and `resolveRetrievalSource` returns four values with a nil-source sentinel. Its tests are somewhat more falsifiable (an exact filter string in `TestBuildAlgoliaRetrievalSource`, and error-path checks for `buildExternalProvider`), but they do not catch the `MergedParams` regression."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 7,
+          "frontier_score": 5,
+          "rationale": "Candidate A preserves every subtle behavioral invariant\u2014keeping exact per-caller log levels/error messages, mutating `mergedMain` in `injectedBuild.algoliaRetrieval` before storing `MergedParams`, and scoping `QueryWithUserTokenAutoGenerated` correctly in `mainBuild.search` vs `newInjectedItemSearchSource`\u2014while replacing pointer-heavy task plumbing with a cohesive `injectedTasks` state struct. Candidate B introduces multiple behavioral regressions: `buildAlgoliaRetrievalSource` takes `mergedParams` by value so `buildExternalSource` drops the `AddObjectIDsFilter` mutation from `InjectedItemSearch.MergedParams`, `sourceSetup.buildSearch` double-appends `QueryWithUserTokenAutoGenerated` for injected searches while failing to persist it onto `MainSearch.reducerOptions`, and `buildExternalProvider` silently drops `MergeForSearch` failure logs. Although B has stronger unit test coverage of `buildExternalProvider` and both candidates add net production lines instead of achieving net line reduction (+230 in A vs +273 and 10-to-13-parameter helpers like `appendExternalProviderTasks` in B), A's correctness and cleaner task decomposition make it the clear winner."
+        }
+      ]
+    },
+    {
+      "task_id": "a3-open-api-feature",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "slight",
+          "mid_score": 8,
+          "frontier_score": 7,
+          "rationale": "A's `resolveAll` tags each merged value with a `valueSource` through `mergeValues`, so `unusedOverrides` also reports a `PlaceholderValues` key that `QueryParams` silently overwrites. Its `query-param-overrides-runtime-value` case pins that behavior. The costs are heavier churn in `Resolve` and a speculative three-value enum where only `sourceUser` matters. B changes `resolve.go` far less, but its `unusedPlaceholderValues` checks only whether the request references a key, so it misses overwritten overrides (its `precedence-matches-resolve` case expects no Unused for `algQueryParams.filters`). B also adds a redundant `Complete()` method and an unneeded `len(provided)==0` early return. B's 408-line test file is thorough, and its output-aliasing immutability check is a real plus, but it is verbose compared with A's compact, exact table tests, which still cover every required scenario."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "B",
+          "winner": "frontier",
+          "margin": "clear",
+          "mid_score": 7,
+          "frontier_score": 9,
+          "rationale": "Candidate A keeps `resolve.go` surgical (`resolveAll` at lines 39-64, `+19/-6` lines), preserving `maps.Copy` without adding types or heap allocations to the production `Resolve` path, whereas Candidate B expands `resolve.go` (`+65/-13` lines) with `valueSource`, `sourcedValue`, `resolution`, and `mergeValues`\u2014allocating a discarded `res.sources` map on every `Resolve` call and relying on zero-value `sourceDefault` matching missing map keys in `unusedOverrides` (`sources[key] != sourceUser`). Although Candidate B's `Inspection` avoids A's slightly redundant `PreviewResult.Complete()` helper and nicely flags `PlaceholderValues` keys shadowed by `QueryParams`, `unusedOverrides` unconditionally allocates and sorts `maps.Keys(values)` even when every override is used, while A's `unusedPlaceholderValues` stays allocation-free when nothing is unused. Candidate A's `preview_test.go` also delivers stronger falsifiability without needing B's `//nolint:goconst`, covering explicit `nil` map values (`explicit-nil-user-value-is-resolved`), zero-placeholder requests, all three reserved prefixes, and deep aliasing isolation by mutating `got.Rendered` and `got.Resolved` in `TestPreview_Immutability` (unlike B's shallow `TestInspect_DoesNotMutateInputs`)."
+        }
+      ]
+    }
+  ]
+}

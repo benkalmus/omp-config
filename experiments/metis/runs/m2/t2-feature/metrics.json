@@ -1,0 +1,70 @@
+{
+  "workflow_id": "m2",
+  "task_id": "t2-feature",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m2-t2-feature",
+  "exit_code": 0,
+  "wall_seconds": 344.46,
+  "telemetry": {
+    "input_tokens": 113963,
+    "output_tokens": 28974,
+    "cache_read_tokens": 270963,
+    "cache_write_tokens": 0,
+    "total_tokens": 413900,
+    "cost_usd": 0.8171,
+    "assistant_turns": 9,
+    "tool_calls": 28,
+    "written_lines": 1018,
+    "repeat_reads": 0,
+    "failed_checks": 0,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 9,
+        "tokens": 413900,
+        "cost_usd": 0.81713
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "6ec2faa4a5 feat(placeholders): add default-value syntax for custom placeholders"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": 105,
+    "before_ast": {
+      "prod_lines": 421,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "func_param_count": 1
+    },
+    "after_touched_ast": {
+      "prod_lines": 425,
+      "test_lines": 661,
+      "max_cyclomatic": 9,
+      "max_cognitive": 12,
+      "max_entry_call_depth": 3,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 1.64,
+    "net_diff_lines": 621
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [],
+    "summary": "Cleanly implements ${name:-default} extraction, default resolution, and immutable replacement across placeholder.go, resolve.go, and replace.go while preserving all existing signatures and reducing AST complexity (cyclomatic <= 9, cognitive <= 12, zero func params or pass-throughs). Comprehensive table-driven tests with dash-case subtests verify defaults, validation/conflict errors, raw-type preservation, and non-mutation in a single atomic commit."
+  },
+  "composite_score": 85.95
+}

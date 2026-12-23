@@ -1,0 +1,16 @@
+{
+  "workflow_id": "n4",
+  "wave": 3,
+  "hypothesis": "Adding one read-only diff-only critic locked to gemini-4-neon-1m (no repo search, max 3 concrete file:line fixes) tests whether a fresh-context second pass improves AST/diff quality enough over N1 and N3 to justify its added latency and cost.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/n4",
+  "worktree": "/tmp/omp-cli-bench/worktrees/n4",
+  "branch": "exp/indices-wf-n4",
+  "wall_seconds": 900.34,
+  "exit_code": 1,
+  "cli_args": [
+    "--model",
+    "github-copilot/gemini-4-neon-1m",
+    "--thinking",
+    "medium"
+  ]
+}

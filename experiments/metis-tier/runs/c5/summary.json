@@ -1,0 +1,281 @@
+{
+  "id": "c5",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 1,
+      "wall_s": 619.66,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 23,
+        "advisor_turns": 1,
+        "tool_calls": 43,
+        "total_tokens": 1421609,
+        "input_tokens": 70,
+        "output_tokens": 29246,
+        "cache_read_tokens": 1242424,
+        "cache_write_tokens": 149869,
+        "total_cost_usd": 0.5952,
+        "astcheck_guard_hits": 2,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 1,
+          "gpt-6.1-terra-1m": 23
+        }
+      },
+      "det": {
+        "commits": 0,
+        "clean_tree": false,
+        "changed_files": [],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 282,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 0,
+          "max_params": 6,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": -2,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 0,
+        "no_silent_fallbacks": 0,
+        "test_quality_falsifiability": 0,
+        "commit_hygiene": 0,
+        "total": 0,
+        "defect_flags": [
+          "no commits: requirement 6 (one atomic local commit) unmet",
+          "dirty working tree (clean_tree=false)",
+          "empty git diff and empty changed_files: no reviewable change to validator/injection.go",
+          "go build failed (build_pass=false)",
+          "go vet failed (vet_pass=false)",
+          "go test failed (test_pass=false): behavioral invariance unverified",
+          "max_params rose from 5 to 6 in after_ast, suggesting a parameter bag moved into signatures",
+          "line reduction is only 2 lines (284 -> 282), not the substantive deduplication the spec asks for",
+          "no test changes visible (test_lines=0 before and after)"
+        ],
+        "harness_feedback": "The harness reports improved after_ast metrics (cyclomatic 56 -> 10, cognitive 93 -> 14) while the diff and changed_files are empty and the tree is dirty, so the AST snapshot and the diff were evidently taken from different states or the diff excluded uncommitted work. It should diff the working tree against the baseline when there are no commits, and capture build/vet/test output so failures can be attributed.",
+        "summary": "No commit and no diff were supplied for validator/injection.go, and build, vet and test all failed, so no claim of behavioural invariance, error-message preservation or check ordering can be verified. The after_ast figures (282 lines, cyclomatic 10, cognitive 14, max_params 6) hint at uncommitted work, but it is unreviewable and fails requirements 5 and 6 outright."
+      },
+      "composite": 0.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 430.23,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 21,
+        "advisor_turns": 4,
+        "tool_calls": 49,
+        "total_tokens": 1297775,
+        "input_tokens": 75,
+        "output_tokens": 21456,
+        "cache_read_tokens": 1106065,
+        "cache_write_tokens": 170179,
+        "total_cost_usd": 0.5226,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 2,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "placeholder.go addDefault: `slices.Contains(reservedPlaceholders, name)` is redundant, since every entry there (credentials.authKey, algPagination.*, algQueryParams.*) already has a reserved prefix caught by the loop below it. The bare `|| name == \"pagination.page\"` literal is the only check that matters. Fix: delete the Contains call and move the literal into one named var with a comment, e.g. `var defaultRejectedNames = []string{\"pagination.page\"}`. Then do a single `if slices.Contains(defaultRejectedNames, name) || hasReservedPrefix(name)` check, so the reserved-name policy lives in one place."
+          },
+          {
+            "severity": "concern",
+            "note": "Verification evidence is thin for the final tree. The captured logs show plain `go test` results and astcheck output, but no `go build ./...`, `go vet ./internal/compositions/...`, or `go test -race ./internal/compositions/placeholders/...` lines. The last source edits (validate_test.go rename, replace.go doc comment) came after the gofmt run. Rerun the -race placeholders test and vet on the committed tree before handing off, and quote their exit codes in the report."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 4,
+          "gpt-6.1-terra-1m": 21
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+          "modules/services/api/internal/compositions/placeholders/replace.go",
+          "modules/services/api/internal/compositions/placeholders/replace_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "modules/services/api/internal/compositions/placeholders/resolve_test.go",
+          "modules/services/api/internal/compositions/placeholders/validate_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 488,
+          "test_lines": 682,
+          "max_cyclomatic": 8,
+          "max_cognitive": 11,
+          "max_entry_call_depth": 3,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 67,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 1,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 8,
+        "defect_flags": [
+          "placeholder.go addDefault hard-codes the magic literal `name == \"pagination.page\"` to satisfy the spec example; the name is in neither reservedPlaceholders nor reservedAlgoliaPrefixes, so `${pagination.page}` is custom while `${pagination.page:-1}` is rejected as 'reserved' (the diff's own test `plain-pagination-name-remains-custom` pins this), with no constant, comment or commit note",
+          "replace.go swaps the prebuilt strings.Replacer for a per-string regexp ReplaceAllStringFunc closure: slower on the request path, and malformed nested input such as `${a${b}}` is now left untouched where the inner `${b}` was previously substituted (unacknowledged; only reachable if Extract validation is bypassed)",
+          "requestPlaceholders.add/addDefault mutate maps through value receivers, and scanRequest returns the partially filled struct on error instead of a zero value",
+          "Extract and ExtractDefaults each run a full scanRequest, so callers needing both walk and validate the request twice and ExtractDefaults builds a names set it discards",
+          "Extract doc comment lost the malformed-`${` and credentials-outside-headers contract details, and gained no description of the new `:-default` stripping and validation errors"
+        ],
+        "harness_feedback": "The spec's reserved-placeholder example `${pagination.page:-1}` contradicts its own rule (the reserved name appears to be `algPagination.page`), which pushed the implementer into a magic-string special case; the harness should require spec contradictions to be surfaced in the commit message, and astcheck does not catch string-literal special cases. No check covers Replace performance, so the strings.Replacer-to-regexp swap went unmeasured.",
+        "summary": "placeholder.go cleanly extracts scanRequest/add/addDefault (cyclomatic 12 to 8), resolve.go adds a minimal defaults fallback with Resolve delegating to ResolveWithDefaults, and replace.go shares placeholderName between text and raw-type body replacement, all with falsifiable dash-case table tests. The main blemishes are the unexplained `pagination.page` literal in addDefault, which classifies the same name inconsistently, and the unacknowledged change of Replace from strings.Replacer to regexp."
+      },
+      "composite": 69.05
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 456.43,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 27,
+        "advisor_turns": 2,
+        "tool_calls": 51,
+        "total_tokens": 1677847,
+        "input_tokens": 89,
+        "output_tokens": 21899,
+        "cache_read_tokens": 1473467,
+        "cache_write_tokens": 182392,
+        "total_cost_usd": 0.6055,
+        "astcheck_guard_hits": 2,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 2,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "validator/multifeed_test.go: TestValidateFeedsOrder duplicates existing coverage. The duplicate-id and unknown-id rows repeat the inputs and messages of TestMultifeedValidator rows \"feed-order-contains-duplicates\" and \"feed-order-invalid-feedID\". CLAUDE.md forbids repeating another test's inputs and assertions. Keep only the blank-ID rows here (nil and non-nil feeds, plus the \"[\\\"\\\", \\\"\\\"]\" ordering case). Drop the duplicate and unknown rows. Also drop the \"\" and whitespace decoy keys from the feeds map: the blank check runs first, so those keys falsify nothing. Use feeds: {\"feed-1\": nil}. The nil-feeds case must stay as a direct ValidateFeedsOrder test, since ValidateMultifeed never reaches it."
+          },
+          {
+            "severity": "concern",
+            "note": "Lint is not verified on the committed state. The only golangci-lint run (CI v2.16.0) reported two issues, and you then edited composition.go (sources\u2192externalProviderSources rename) and multifeed_test.go (whitespace var, re-wrapped calls). The final verification bash block (gofmt, build, vet, race, test, astcheck) did not include golangci-lint. Before reporting \"scoped lint passed\", rerun `go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./modules/services/api/internal/compositions/composition/... ./modules/services/api/internal/compositions/validator/...` from repo root. If it is clean, report it. If not, amend the single commit with the fix."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 2,
+          "gpt-6.1-terra-1m": 27
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 89,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 1,
+        "total": 9,
+        "defect_flags": [
+          "Unrequested refactor in composition.go: the external-provider block was extracted into applyConfigurations/applyConfiguration (~70 lines of churn) although the spec only asked to flatten feedsOrder handling",
+          "[INFERENCE] applyConfiguration logs via logger.GetLogEntry(ctx) instead of ProcessResults' local `log`; any fields attached to that local entry are dropped from the 'Applied configuration' debug line (its definition is not in the diff)",
+          "TestProcessResultsRejectsInvalidFeedsOrder and TestProcessResultsAppliesFeedsOrder duplicate the same retriever/mocks setup instead of sharing it",
+          "Duplicate-id and unknown-id cases in the composition test pass without the production change (regression guards only, not falsifiable)"
+        ],
+        "harness_feedback": "The AST metrics (85\u219289 production lines, test_lines 0) clearly do not cover composition.go's ProcessResults or the test files, so they cannot confirm the 'do not regress complexity' requirement or detect out-of-scope hunks. A per-function before/after metric on the named function and a check mapping changed hunks to spec requirements would have caught the unrelated extraction.",
+        "summary": "compositionRetriever.applyFeedsOrder rejects feedsOrder on non-multifeed behaviors with the exact BadRequest message, and ValidateFeedsOrder rejects blank IDs before the duplicate and existence checks; tests are dash-case, table-driven, and use EqualError, with nil and non-nil feeds maps that prove check ordering. The one atomic commit also carries an unrequested extraction of the external-provider logic into applyConfigurations/applyConfiguration with a changed logger source, which is scope creep beyond the task."
+      },
+      "composite": 71.7
+    }
+  ]
+}

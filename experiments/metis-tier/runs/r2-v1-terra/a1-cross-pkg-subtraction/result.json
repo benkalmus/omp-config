@@ -1,0 +1,134 @@
+{
+  "task_id": "a1-cross-pkg-subtraction",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 352.36,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 28,
+    "advisor_turns": 3,
+    "tool_calls": 70,
+    "total_tokens": 1871068,
+    "input_tokens": 94,
+    "output_tokens": 21357,
+    "cache_read_tokens": 1646635,
+    "cache_write_tokens": 202982,
+    "total_cost_usd": 0.6356,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 3,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Verification is incomplete for the committed change. CLAUDE.md requires `golangci-lint run ./internal/compositions/...` from the module root (and `tests/unit-tests.sh ./internal/compositions/...`, which also runs integration-tagged tests). Your gates ran `go build`, `go vet`, `go test -race` on two packages, and root-package `go test`, but no golangci-lint and no integration-tagged run. The commit touches Upsert, Batch, BatchRules, and rules write paths. Run the mandated lint and unit-tests script on the changed packages, fix anything they report, and amend the local commit before reporting \"Verification passed\"."
+      },
+      {
+        "severity": "concern",
+        "note": "composition_test.go: the new row \"connection-store-error-with-other-connection\" repeats \"connection-store-error-with-missing-data-for-external-provider-source\" (same injection, same store error, same expectedErr). The only difference is an unrelated \"other\" connection in the list, which does not exercise the Resolve path. Delete the row, or fold the extra connection into the existing row. Per CLAUDE.md, do not add a test that repeats another's inputs and assertions."
+      },
+      {
+        "severity": "concern",
+        "note": "Your reply withdraws the lint gate and keeps the test row. I accept the test row: the \"other connection\" case exercises the store-error fallback when connections are non-empty, so it catches a regression that gates the fallback on len(connections)==0. Lint is different: CLAUDE.md mandates lint on the changed packages, and the golangci-lint failure is a tooling error (export-data version and a missing revive rule), not a finding on the code. Two cheap steps remain: run `gofmt -l` on the five changed files, and run the mandated `tests/unit-tests.sh ./modules/services/api/internal/compositions/...`. Your focused integration-tagged run covers three packages and does not replace that scope. In the final report, label lint as unverified, with the tooling error, instead of \"Verification passed\"."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 28
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/externalprovider/resolve.go",
+      "modules/services/api/internal/compositions/externalprovider/resolve_test.go",
+      "modules/services/api/internal/compositions/management.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21734,
+        "test_lines": 47610,
+        "max_cyclomatic": 12,
+        "max_cognitive": 18,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 400,
+        "test_lines": 813,
+        "max_cyclomatic": 20,
+        "max_cognitive": 37,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21753,
+        "test_lines": 47717,
+        "max_cyclomatic": 10,
+        "max_cognitive": 15,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 408,
+        "test_lines": 855,
+        "max_cyclomatic": 10,
+        "max_cognitive": 15,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 2,
+    "abstraction_restraint": 1,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 2,
+    "test_quality": 1,
+    "minimalism_hygiene": 1,
+    "total": 8,
+    "adversarial_caller_test": {
+      "passed": false,
+      "critique": "`externalprovider.Resolve` swaps each caller's two branches (type-assert `!ok`, lookup `!ok`) for two equivalent ones (`err != nil`, `!found`), and both callers still own the source loop and the `*source = schema.NewSource(cfg)` write-back. The complexity drop in `ProcessResults` comes from extracting `applyAndValidateRule` and `resolveExternalProviders`, which moves the code one call deeper rather than deleting it."
+    },
+    "adversarial_next_case_test": {
+      "passed": true,
+      "critique": "A third phase such as dry-run or preview can call `Resolve` and apply its own missing-connection policy with no mode flag or callback, though it would write the collect/loop/write-back skeleton a third time. A second connection type gets nothing from `Resolve`, which is hard-wired to `schema.ExternalProviderSourceConfig` and `connectionstore.Connection`, and would need a sibling function."
+    },
+    "defect_flags": [
+      "Resolve returns a positional 4-tuple (cfg, conn, found, err); cfg.Configuration duplicates conn.Configuration, and write-time discards conn",
+      "Resolve takes *schema.Source but never mutates it, so the pointer suggests in-place hydration while every caller must remember the write-back",
+      "Source write-back and the collect/loop skeleton remain duplicated in management.go and composition.go; only the type-assert, lookup and Configuration assignment are shared",
+      "No write-time test was added or updated: management_test.go is not in the changed files, although the spec requires write-time failure-path coverage (GetConnections error, missing connection reaching validator 'unknown provider', unexpected source type)",
+      "Write-time `if source == nil { continue }` guard removed; Resolve dereferences source.Config() unguarded, and the diff does not show whether GetSources can return nil entries",
+      "resolveExternalProviders calls logger.GetLogEntry(ctx) on every loop iteration instead of reusing ProcessResults' `log` entry; field parity is unverifiable from the diff if that entry carried extra fields",
+      "New single-function package `externalprovider` (22 lines) for a helper that could have lived beside connectionstore",
+      "Rationale comments dropped: 'Skip credentials and placeholders', 'call to the storage client is skipped', and the rule-validation step comments",
+      "resolve_test 'unexpected-source' asserts only an error prefix via ErrorContains, not the full message",
+      "ast_pass=false: management.go entry call depth is 12 before and after, against the spec's limit of 3"
+    ],
+    "harness_feedback": "The cyclomatic/cognitive gates were met exactly at threshold (10/15) by method extraction, so the metric rewards relocating branches rather than removing them; a per-caller branch-count delta would expose that. The harness should also fail a diff with no test file changed in a package where the spec demands failure-path coverage, here write-time in management.go.",
+    "summary": "`externalprovider.Resolve` now solely owns the type assertion, the 'unexpected external provider source' error, the connection lookup and the Configuration assignment. Missing-connection policy stays with the callers (`Service.setExternalProviderConnections` skips, `compositionRetriever.resolveExternalProviders` returns the store error or a BadRequest), so there are no mode flags and error messages and fallback semantics appear preserved. The shared surface is thin and awkward: a 4-value return, an unmutated pointer parameter, and loop and write-back still duplicated in both callers. Run-time tests in `composition_test.go` were genuinely strengthened (EqualError, typed-error and `assert.Same` checks, placeholder cases), but write-time failure paths got no new or updated tests."
+  },
+  "composite": 65.06
+}

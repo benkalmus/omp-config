@@ -1,0 +1,6 @@
+{
+  "id": "r2-v5",
+  "description": "Round 2 v5: + build domain struct early with stateless per-variant shared helpers + verify entry depth with astcheck -root (run with Haiku:medium for rework headroom)",
+  "advisor": true,
+  "cli_args": []
+}

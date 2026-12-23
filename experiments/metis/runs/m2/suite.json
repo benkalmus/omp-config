@@ -1,0 +1,214 @@
+{
+  "workflow_id": "m2",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/metis/workflows/m2",
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks_total": 3,
+  "tasks_passed": 2,
+  "avg_judge": 6.67,
+  "total_defects": 1,
+  "total_wall_seconds": 827.41,
+  "total_cost_usd": 1.8411,
+  "total_tokens": 1236753,
+  "avg_composite": 54.76,
+  "tasks": {
+    "t3-change": {
+      "workflow_id": "m2",
+      "task_id": "t3-change",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m2-t3-change",
+      "exit_code": 1,
+      "wall_seconds": 0.69,
+      "telemetry": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "total_tokens": 0,
+        "cost_usd": 0.0,
+        "assistant_turns": 0,
+        "tool_calls": 0,
+        "written_lines": 0,
+        "repeat_reads": 0,
+        "failed_checks": 0,
+        "models_used": {}
+      },
+      "deterministic": {
+        "commits": 0,
+        "commit_messages": [],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 0,
+        "before_ast": {
+          "prod_lines": 85,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 0.0,
+        "net_diff_lines": 0
+      },
+      "judge": {
+        "total": 0,
+        "defect_flags": [
+          "judge_parse_error"
+        ],
+        "summary": "Model \"github-copilot/gemini-4-neon-1m\" not found\n\nRun `omp models find <pattern>` to search, or `omp models` to list all."
+      },
+      "composite_score": 0.0
+    },
+    "t2-feature": {
+      "workflow_id": "m2",
+      "task_id": "t2-feature",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m2-t2-feature",
+      "exit_code": 0,
+      "wall_seconds": 344.46,
+      "telemetry": {
+        "input_tokens": 113963,
+        "output_tokens": 28974,
+        "cache_read_tokens": 270963,
+        "cache_write_tokens": 0,
+        "total_tokens": 413900,
+        "cost_usd": 0.8171,
+        "assistant_turns": 9,
+        "tool_calls": 28,
+        "written_lines": 1018,
+        "repeat_reads": 0,
+        "failed_checks": 0,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 9,
+            "tokens": 413900,
+            "cost_usd": 0.81713
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "6ec2faa4a5 feat(placeholders): add default-value syntax for custom placeholders"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 105,
+        "before_ast": {
+          "prod_lines": 421,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "func_param_count": 1
+        },
+        "after_touched_ast": {
+          "prod_lines": 425,
+          "test_lines": 661,
+          "max_cyclomatic": 9,
+          "max_cognitive": 12,
+          "max_entry_call_depth": 3,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.64,
+        "net_diff_lines": 621
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "Cleanly implements ${name:-default} extraction, default resolution, and immutable replacement across placeholder.go, resolve.go, and replace.go while preserving all existing signatures and reducing AST complexity (cyclomatic <= 9, cognitive <= 12, zero func params or pass-throughs). Comprehensive table-driven tests with dash-case subtests verify defaults, validation/conflict errors, raw-type preservation, and non-mutation in a single atomic commit."
+      },
+      "composite_score": 85.95
+    },
+    "t1-refactor": {
+      "workflow_id": "m2",
+      "task_id": "t1-refactor",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m2-t1-refactor",
+      "exit_code": 0,
+      "wall_seconds": 482.26,
+      "telemetry": {
+        "input_tokens": 122019,
+        "output_tokens": 37227,
+        "cache_read_tokens": 663607,
+        "cache_write_tokens": 0,
+        "total_tokens": 822853,
+        "cost_usd": 1.024,
+        "assistant_turns": 19,
+        "tool_calls": 25,
+        "written_lines": 584,
+        "repeat_reads": 1,
+        "failed_checks": 1,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 19,
+            "tokens": 822853,
+            "cost_usd": 1.02399
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "f46b37b56a refactor(api): flatten injection validator complexity and deduplicate checks"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": -6,
+        "before_ast": {
+          "prod_lines": 284,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 278,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 0,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.61,
+        "net_diff_lines": 362
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "Refactored validator/injection.go into flat, focused helpers that unify source-enablement (validateSourceEnabled) and external-provider index checks (validateExternalProviderIndex), reducing max cyclomatic complexity from 56 to 10, max cognitive complexity from 93 to 14, and production lines by 6. All error messages, types, and check ordering are preserved verbatim in a single clean commit with all build, vet, test, and AST checks passing."
+      },
+      "composite_score": 78.32
+    }
+  }
+}

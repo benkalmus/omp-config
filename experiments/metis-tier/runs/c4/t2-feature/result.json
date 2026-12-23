@@ -1,0 +1,115 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 693.44,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 48,
+    "advisor_turns": 5,
+    "tool_calls": 97,
+    "total_tokens": 4624400,
+    "input_tokens": 158,
+    "output_tokens": 58480,
+    "cache_read_tokens": 4201862,
+    "cache_write_tokens": 363900,
+    "total_cost_usd": 0.4713,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 3,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "placeholders/resolve.go:56-63 \u2014 ResolveWithDefaults re-implements Resolve's reserved-key setup (Page/HitsPerPage/Credentials) and then calls Resolve, which rebuilds the same map. The three reserved assignments are redundant, and the task asked Resolve and the new function to share core logic. Fix: move defaults into one unexported core (defaults < reserved < PlaceholderValues < query, as Resolve already orders it), then make `Resolve(names, inputs)` a one-line `return ResolveWithDefaults(names, inputs, nil)`. Reserved values then live in one place."
+      },
+      {
+        "severity": "concern",
+        "note": "connectionvalidator/configuration.go:142-149 \u2014 inline defaults are injected into the explicit-Defaults clone as `defaults[name] = nil`, a nil-as-presence sentinel, plus a `make` branch only because maps.Clone(nil) returns nil. Drop both: keep `defaults := maps.Clone(configDefaults)` (delete on nil map is a no-op), and in the loop check `_, explicit := defaults[name]` and `_, inline := inlineDefaults[name]`, error only when neither holds, otherwise `delete(defaults, name)`. The leftover-unknown check then stays unchanged."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 5,
+      "gpt-6.1-terra-1m": 6,
+      "gpt-6-luna-1m": 42
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/connectionservice/test.go",
+      "modules/services/api/internal/compositions/connectionservice/test_test.go",
+      "modules/services/api/internal/compositions/connectionvalidator/configuration.go",
+      "modules/services/api/internal/compositions/connectionvalidator/configuration_test.go",
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go",
+      "modules/services/api/internal/compositions/injection/mainsearch.go",
+      "modules/services/api/internal/compositions/passthrough/passthrough.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+      "modules/services/api/internal/compositions/placeholders/replace.go",
+      "modules/services/api/internal/compositions/placeholders/replace_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go",
+      "modules/services/api/internal/compositions/placeholders/resolve_test.go",
+      "modules/services/api/internal/compositions/placeholders/validate_test.go",
+      "modules/services/api/internal/compositions/schema/source.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 494,
+      "test_lines": 681,
+      "max_cyclomatic": 10,
+      "max_cognitive": 12,
+      "max_entry_call_depth": 3,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 73,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 1,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 1,
+    "total": 7,
+    "defect_flags": [
+      "Scope creep: the spec targets only the placeholders package, but the commit rewires six other packages (composition, connectionservice, connectionvalidator, injection, passthrough, schema) and adds a new ExternalProviderSourceConfig.PlaceholderDefaults field",
+      "Unrequested behavior change: connectionvalidator.validatePlaceholders gains a request parameter and now accepts user-supplied placeholders with no Configuration.Defaults entry when an inline default exists",
+      "addDefault hardcodes the magic string \"pagination.page\" to satisfy a spec example, so that name is valid as a plain custom placeholder but rejected with a default; it is not derived from reservedPlaceholders or reservedAlgoliaPrefixes",
+      "parsePlaceholder returns four values including a 'valid' flag that extraction.add discards with '_', relying implicitly on scanNames having rejected nesting",
+      "Resolve and ResolveWithDefaults have duplicated bodies (resolveValues then resolveNames) differing only by a nil argument",
+      "resolveValues copies the whole defaults map into a merged map on every call instead of a zero-copy fallback lookup in resolveNames",
+      "Callers run Extract and ExtractDefaults back to back, walking and regex-scanning the full request twice",
+      "Replace swaps strings.Replacer for regex replacement, so previously substituted edge inputs such as an inner ${b} in '${a${b}}' are now left untouched; unacknowledged",
+      "Existing test cases were mutated rather than extended: composition_test.go fixture path and its Placeholders nil assertion, and the connectionservice test_test.go path"
+    ],
+    "harness_feedback": "The spec names one package as the repository scope while its example `${pagination.page:-1}` is apparently not a reserved name, which pushed the agent into a hardcoded special case; neither that nor cross-package caller edits are caught by deterministic checks. A changed-files allowlist and a consistent reserved-name example would close both gaps.",
+    "summary": "placeholder.go, resolve.go and replace.go implement Extract/ExtractDefaults via a shared extraction struct, ResolveWithDefaults via layered resolveValues/resolveNames, and regex-based replaceText with raw-type body preservation, all within AST limits and covered by dash-case table tests. The commit also rewires six caller packages and adds a schema field outside the stated scope, hardcodes \"pagination.page\" in addDefault, and carries a discarded 'valid' return plus duplicated Resolve bodies."
+  },
+  "composite": 57.94
+}

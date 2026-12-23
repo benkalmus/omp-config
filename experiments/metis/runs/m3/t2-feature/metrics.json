@@ -1,0 +1,70 @@
+{
+  "workflow_id": "m3",
+  "task_id": "t2-feature",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m3-t2-feature",
+  "exit_code": 0,
+  "wall_seconds": 367.1,
+  "telemetry": {
+    "input_tokens": 136730,
+    "output_tokens": 29299,
+    "cache_read_tokens": 449299,
+    "cache_write_tokens": 0,
+    "total_tokens": 615328,
+    "cost_usd": 0.9171,
+    "assistant_turns": 12,
+    "tool_calls": 26,
+    "written_lines": 1154,
+    "repeat_reads": 6,
+    "failed_checks": 1,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 12,
+        "tokens": 615328,
+        "cost_usd": 0.91708
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "16ab05458c feat(placeholders): add default-value syntax for custom placeholders"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": 121,
+    "before_ast": {
+      "prod_lines": 421,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "func_param_count": 1
+    },
+    "after_touched_ast": {
+      "prod_lines": 441,
+      "test_lines": 757,
+      "max_cyclomatic": 8,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 3,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 1.8,
+    "net_diff_lines": 642
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [],
+    "summary": "Cleanly implements ${name:-default} syntax across Extract, ExtractDefaults, ResolveWithDefaults, and Replace while preserving all existing signatures, backward compatibility, raw-type body replacement, and immutability. Complexity improved (max cyclomatic 8, cognitive 10, zero closures/pass-throughs) with thorough table-driven tests and a single atomic commit."
+  },
+  "composite_score": 84.09
+}

@@ -1,0 +1,7 @@
+{
+  "id": "v1",
+  "wave": 1,
+  "name": "Unhobbled Single-Loop + CPU AST Gate (Carbon-1m)",
+  "hypothesis": "Folding all 4 @slow subagents into one main Carbon-1m loop with a compact ~35-line prompt map, design-by-subtraction skill, and deterministic CPU AST complexity gate cuts runtime and tokens by >50% while matching or improving AST quality (Anthropic Dec 2026 Unhobbling + OpenAI Harness Engineering).",
+  "cli_args": []
+}

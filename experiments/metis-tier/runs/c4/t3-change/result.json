@@ -1,0 +1,95 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 458.03,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 34,
+    "advisor_turns": 4,
+    "tool_calls": 73,
+    "total_tokens": 2621997,
+    "input_tokens": 114,
+    "output_tokens": 39285,
+    "cache_read_tokens": 2276550,
+    "cache_write_tokens": 306048,
+    "total_cost_usd": 0.3599,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 3,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "Final report says \"I did not run git status --short\", but the task requires a clean `git status --short` after the commit. Run it now and report the output. The commit draft's \"Selected: nothing\" only covers tracked edits from this session, not untracked files, so it does not prove the tree is clean."
+      },
+      {
+        "severity": "concern",
+        "note": "Requirement 3 asks for non-multifeed rejection with \"Injection or Passthrough\", but `composition_test.go` `TestApplyFeedsOrderRejectsInvalidOverrides` only has a `rejects-injection` row. Add a `rejects-passthrough` row with `behavior: &schema.Passthrough{...}` (schema/passthrough.go defines it as a `Feed` and a behavior type) to the same table. The existing assertions then cover it with no new function."
+      },
+      {
+        "severity": "blocker",
+        "note": "Run `git status --short` now and paste its output. It is read-only and the task requires a clean status after the commit. The rule you cited does not exist in the project instructions. The commit-tool note only forbids `git add`, `commit -a`, `stash`, `reset`, `checkout --`, and `restore` for building commits. Note that the post-commit draft cannot see untracked files, so it is not a substitute."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 4,
+      "gpt-6.1-terra-1m": 8,
+      "gpt-6-luna-1m": 26
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 1,
+    "total": 9,
+    "defect_flags": [
+      "Scope creep in composition.go: validateAndApplyRules and applyExternalProviderConfigurations were extracted from ProcessResults although the spec only sanctioned a small feedsOrder helper, giving ~165 changed lines for a ~6-line behavior change",
+      "Unrelated extraction dropped explanatory comments ('Validate the composition after applying the rules', 'Validate the consequences of the applied rule', 'Check if we have configuration references in the composition')",
+      "validateAndApplyRules is a single-use method threading 5 parameters, created only by the unrequested refactor",
+      "composition_test.go: the reject table shares mutable injection/multifeed behavior pointers across subtests, and the accept test passes a nil appConfig to NewCompositionRetriever while the reject test passes mocks.AppConfig()"
+    ],
+    "harness_feedback": "The AST metrics appear to cover only the validator package (85 to 89 production lines) and report max_cognitive rising 8 to 10 while ast_pass stays true, so ProcessResults complexity and the size of the refactor are unmeasured. A check comparing diff size to the specified behavior change, plus separate per-directory astcheck and -race results, would expose the unrequested extraction.",
+    "summary": "applyFeedsOrder returns the exact BadRequestError for non-multifeed behaviors, ValidateFeedsOrder rejects blank IDs via strings.TrimSpace before the duplicate and existence checks, and the dash-case table tests fail if either change is reverted (e.g. [\"\",\"\"] with nil feeds would yield the duplicate error). The single commit also moves the rule-validation and external-provider blocks of ProcessResults into two new helpers, which appears to preserve behavior but is unrelated churn beyond the task scope."
+  },
+  "composite": 73.87
+}

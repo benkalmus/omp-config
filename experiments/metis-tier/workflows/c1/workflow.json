@@ -1,0 +1,5 @@
+{
+  "id": "c1",
+  "description": "Promoted harness (4e1e2cf9) snapshot with copilot-mid preset (gpt-6-luna-1m default, claude-haiku-5.5-1m:high advisor, gpt-6.1-terra-1m slow/plan, mai-code-2-flash smol)",
+  "advisor": true
+}

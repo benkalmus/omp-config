@@ -1,0 +1,100 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 430.23,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 21,
+    "advisor_turns": 4,
+    "tool_calls": 49,
+    "total_tokens": 1297775,
+    "input_tokens": 75,
+    "output_tokens": 21456,
+    "cache_read_tokens": 1106065,
+    "cache_write_tokens": 170179,
+    "total_cost_usd": 0.5226,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "placeholder.go addDefault: `slices.Contains(reservedPlaceholders, name)` is redundant, since every entry there (credentials.authKey, algPagination.*, algQueryParams.*) already has a reserved prefix caught by the loop below it. The bare `|| name == \"pagination.page\"` literal is the only check that matters. Fix: delete the Contains call and move the literal into one named var with a comment, e.g. `var defaultRejectedNames = []string{\"pagination.page\"}`. Then do a single `if slices.Contains(defaultRejectedNames, name) || hasReservedPrefix(name)` check, so the reserved-name policy lives in one place."
+      },
+      {
+        "severity": "concern",
+        "note": "Verification evidence is thin for the final tree. The captured logs show plain `go test` results and astcheck output, but no `go build ./...`, `go vet ./internal/compositions/...`, or `go test -race ./internal/compositions/placeholders/...` lines. The last source edits (validate_test.go rename, replace.go doc comment) came after the gofmt run. Rerun the -race placeholders test and vet on the committed tree before handing off, and quote their exit codes in the report."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 4,
+      "gpt-6.1-terra-1m": 21
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/placeholder.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+      "modules/services/api/internal/compositions/placeholders/replace.go",
+      "modules/services/api/internal/compositions/placeholders/replace_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go",
+      "modules/services/api/internal/compositions/placeholders/resolve_test.go",
+      "modules/services/api/internal/compositions/placeholders/validate_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 488,
+      "test_lines": 682,
+      "max_cyclomatic": 8,
+      "max_cognitive": 11,
+      "max_entry_call_depth": 3,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 67,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 1,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 8,
+    "defect_flags": [
+      "placeholder.go addDefault hard-codes the magic literal `name == \"pagination.page\"` to satisfy the spec example; the name is in neither reservedPlaceholders nor reservedAlgoliaPrefixes, so `${pagination.page}` is custom while `${pagination.page:-1}` is rejected as 'reserved' (the diff's own test `plain-pagination-name-remains-custom` pins this), with no constant, comment or commit note",
+      "replace.go swaps the prebuilt strings.Replacer for a per-string regexp ReplaceAllStringFunc closure: slower on the request path, and malformed nested input such as `${a${b}}` is now left untouched where the inner `${b}` was previously substituted (unacknowledged; only reachable if Extract validation is bypassed)",
+      "requestPlaceholders.add/addDefault mutate maps through value receivers, and scanRequest returns the partially filled struct on error instead of a zero value",
+      "Extract and ExtractDefaults each run a full scanRequest, so callers needing both walk and validate the request twice and ExtractDefaults builds a names set it discards",
+      "Extract doc comment lost the malformed-`${` and credentials-outside-headers contract details, and gained no description of the new `:-default` stripping and validation errors"
+    ],
+    "harness_feedback": "The spec's reserved-placeholder example `${pagination.page:-1}` contradicts its own rule (the reserved name appears to be `algPagination.page`), which pushed the implementer into a magic-string special case; the harness should require spec contradictions to be surfaced in the commit message, and astcheck does not catch string-literal special cases. No check covers Replace performance, so the strings.Replacer-to-regexp swap went unmeasured.",
+    "summary": "placeholder.go cleanly extracts scanRequest/add/addDefault (cyclomatic 12 to 8), resolve.go adds a minimal defaults fallback with Resolve delegating to ResolveWithDefaults, and replace.go shares placeholderName between text and raw-type body replacement, all with falsifiable dash-case table tests. The main blemishes are the unexplained `pagination.page` literal in addDefault, which classifies the same name inconsistently, and the unacknowledged change of Replace from strings.Replacer to regexp."
+  },
+  "composite": 69.05
+}

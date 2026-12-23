@@ -1,0 +1,357 @@
+{
+  "id": "r2-c2",
+  "suite": "round2",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "a1-cross-pkg-subtraction",
+      "suite": "round2",
+      "exit_code": 0,
+      "wall_s": 275.09,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 23,
+        "advisor_turns": 3,
+        "tool_calls": 59,
+        "total_tokens": 1483996,
+        "input_tokens": 79,
+        "output_tokens": 17999,
+        "cache_read_tokens": 1286971,
+        "cache_write_tokens": 178947,
+        "total_cost_usd": 0.5479,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 1,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "externalprovider/resolve.go:9 `Resolve` returns `(cfg, conn, found bool, err)`, the `(res, ok, err)` mode-flag shape WATCHDOG flags. Write-time discards `conn` (management.go:131 `epCfg, _, found, err`), so the shared helper's contract is shaped around run-time. Smallest fix: return `(cfg, conn *connectionstore.Connection, err error)` with nil meaning missing (the map-lookup idiom). Write-time becomes `if conn != nil { *source = schema.NewSource(epCfg) }`, run-time becomes `if conn == nil { ... }`, and resolve_test.go's `wantFound`/`wantConnection` collapse to one pointer field. Not blocking; the rest of the diff (error strings, store-error fallback, logging fields, skipped GetConnections, credentials kept out of write-time) checks out against the transcript."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 3,
+          "gpt-6.1-terra-1m": 23
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/externalprovider/resolve.go",
+          "modules/services/api/internal/compositions/externalprovider/resolve_test.go",
+          "modules/services/api/internal/compositions/management.go",
+          "modules/services/api/internal/compositions/management_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/management.go": {
+            "production_lines": 21734,
+            "test_lines": 47610,
+            "max_cyclomatic": 12,
+            "max_cognitive": 18,
+            "max_entry_call_depth": 12,
+            "max_params": 5,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/composition/composition.go": {
+            "production_lines": 400,
+            "test_lines": 813,
+            "max_cyclomatic": 20,
+            "max_cognitive": 37,
+            "max_entry_call_depth": 4,
+            "max_params": 9,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/management.go": {
+            "production_lines": 21762,
+            "test_lines": 47717,
+            "max_cyclomatic": 10,
+            "max_cognitive": 15,
+            "max_entry_call_depth": 12,
+            "max_params": 5,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/composition/composition.go": {
+            "production_lines": 416,
+            "test_lines": 859,
+            "max_cyclomatic": 10,
+            "max_cognitive": 12,
+            "max_entry_call_depth": 4,
+            "max_params": 9,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 1,
+        "abstraction_restraint": 2,
+        "api_ergonomics": 1,
+        "behavioral_fidelity": 2,
+        "test_quality": 1,
+        "minimalism_hygiene": 1,
+        "total": 8,
+        "adversarial_caller_test": {
+          "passed": false,
+          "critique": "`externalprovider.Resolve` only absorbs the type assertion, the map lookup and one field assignment; both callers still own the source loop, the found/not-found branch and the `*source = schema.NewSource(epCfg)` rewrite. The cyclomatic drop in `ProcessResults` (20 to 10) comes from private extractions (`applyAndValidateRules`, `resolveExternalProviders`, `resolveExternalProvider`), not from the shared boundary."
+        },
+        "adversarial_next_case_test": {
+          "passed": true,
+          "critique": "A third phase (dry-run or preview) can call `Resolve` and apply its own missing-connection policy without flags, though it would re-implement the loop, rewrite, validation and placeholder steps. A second connection type would not fit: `Resolve` is hard-wired to `ExternalProviderSourceConfig` and `connectionstore.Connection`, and its 4-value return would grow."
+        },
+        "defect_flags": [
+          "Resolve returns a 4-tuple (cfg, conn, found, err); cfg is silently hydrated only when found, and conn.Configuration duplicates cfg.Configuration",
+          "Hydration ownership is split: Resolve sets Configuration, while compositionRetriever.resolveExternalProvider sets Credentials and Placeholders",
+          "management.go drops the `source == nil` guard and now dereferences `*source` unconditionally; safe only if GetSources never yields nil elements, which the diff does not show",
+          "New helpers re-derive the logger via logger.GetLogEntry(ctx) instead of reusing ProcessResults' `log` local; any fields attached to that local would be lost, which the diff does not show",
+          "Write-time coverage is a single added `storeError` line; no new write-time test for the missing-connection (`unknown provider`) path or the wrong-type path",
+          "No run-time case for connectionvalidator.ValidateRequest failure is added in this diff",
+          "resolve_test pins the `%v` rendering `{index }` of SearchSourceConfig, which breaks on any unrelated field addition",
+          "ast_pass is false in the deterministic checks (management.go max_entry_call_depth 12 and composition.go max_params 9, both unchanged from before)"
+        ],
+        "harness_feedback": "The complexity gate was met by mechanical extraction, so the AST metrics cannot tell real deduplication from relocation; the harness should measure the lines of shared logic actually removed from each caller. It should also require a named test per stated failure path, since write-time went almost untested while the suite stayed green.",
+        "summary": "`externalprovider.Resolve` is a small, flag-free, interface-free shared lookup. `Service.setExternalProviderConnections` and `compositionRetriever.resolveExternalProvider` keep their own missing-connection policy, with error messages and the Search API fallback preserved. The shared surface is thin and awkward (4-value return, hydration split between `Resolve` and the run-time caller), so most duplication (loop, branch, rewrite) remains in both callers. Run-time tests in `composition_test.go` are tightened well (`EqualError`, `assert.Same`, `ErrorAs` plus status), but `management_test.go` gains one line and the commit carries drive-by churn (nil-guard removal, `make` to `var`)."
+      },
+      "composite": 65.95
+    },
+    {
+      "task_id": "a2-source-dispatch-design",
+      "suite": "round2",
+      "exit_code": 1,
+      "wall_s": 736.18,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 55,
+        "advisor_turns": 1,
+        "tool_calls": 97,
+        "total_tokens": 5328867,
+        "input_tokens": 166,
+        "output_tokens": 42203,
+        "cache_read_tokens": 5016921,
+        "cache_write_tokens": 269577,
+        "total_cost_usd": 1.2337,
+        "astcheck_guard_hits": 4,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 1,
+          "gpt-6.1-terra-1m": 55
+        }
+      },
+      "det": {
+        "commits": 0,
+        "clean_tree": false,
+        "changed_files": [],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "modules/services/api/internal/compositions/injection/mainsearch.go": {
+            "production_lines": 3995,
+            "test_lines": 12909,
+            "max_cyclomatic": 25,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "max_params": 17,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+            "production_lines": 3995,
+            "test_lines": 12909,
+            "max_cyclomatic": 20,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "max_params": 19,
+            "single_use_struct_count": 1,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/injection/mainsearch.go": {
+            "production_lines": 4009,
+            "test_lines": 13174,
+            "max_cyclomatic": 10,
+            "max_cognitive": 11,
+            "max_entry_call_depth": 12,
+            "max_params": 17,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+            "production_lines": 4009,
+            "test_lines": 13174,
+            "max_cyclomatic": 10,
+            "max_cognitive": 14,
+            "max_entry_call_depth": 12,
+            "max_params": 19,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 0,
+        "abstraction_restraint": 0,
+        "api_ergonomics": 0,
+        "behavioral_fidelity": 0,
+        "test_quality": 0,
+        "minimalism_hygiene": 0,
+        "total": 0,
+        "adversarial_caller_test": {
+          "passed": false,
+          "critique": "No diff or commit was supplied, so there is no evidence that any caller complexity in `NewInjectionMainSearch`, `newInjectedItemSearchSource` or either `CreateTasks` was deleted rather than moved. The AST metrics show max cyclomatic falling 25/20 -> 10 while production lines rose 3995 -> 4009 and entry call depth stayed at 12, which fits relocation better than subtraction."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "With no reviewable code, there is nothing to show how a new vector or semantic source type would be added to both main search and injected items. `max_params` is unchanged at 17 and 19, so the wide constructor signatures a new source type must thread through are still there."
+        },
+        "defect_flags": [
+          "No commits and an empty diff: nothing reviewable was delivered",
+          "build_pass=false, vet_pass=false, test_pass=false: the tree does not compile or pass tests, so behavior preservation is unproven",
+          "clean_tree=false with changed_files=[] while AST metrics differ before/after: work appears to be uncommitted or not captured by the diff [INFERENCE]",
+          "ast_pass=false: max_entry_call_depth is 12 against a target of <= 3 in both files",
+          "Production lines increased 3995 -> 4009 (+14), against the required net reduction or clear structural subtraction",
+          "max_params unchanged at 17 (mainsearch.go) and 19 (injecteditemsearch.go)",
+          "Test lines grew by 265 but no test content is visible, so the required focused, falsifiable tests for new shared helpers cannot be confirmed"
+        ],
+        "harness_feedback": "The submission was handed to review without a commit and with build, vet and tests failing; the harness should refuse review until the tree is clean, at least one commit exists, and the build is green. It should also reconcile `changed_files=[]` with differing before/after AST metrics, because the diff capture and the AST snapshot are evidently reading different states.",
+        "summary": "Every rubric dimension scores 0 because the diff is empty, there are no commits, and build, vet and tests all fail, so nothing in `internal/compositions/injection/mainsearch.go` or `injecteditemsearch.go` can be assessed. The only signal is the AST snapshot: cyclomatic and cognitive complexity now meet targets (10/11 and 10/14), but entry call depth remains 12, parameter counts remain 17 and 19, and production lines grew by 14. The task's invariants (preserved errors, metric tags, fallback semantics, tested shared helpers) are all unverified."
+      },
+      "composite": 0.0
+    },
+    {
+      "task_id": "a3-open-api-feature",
+      "suite": "round2",
+      "exit_code": 0,
+      "wall_s": 240.37,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 19,
+        "advisor_turns": 5,
+        "tool_calls": 44,
+        "total_tokens": 1034900,
+        "input_tokens": 71,
+        "output_tokens": 18838,
+        "cache_read_tokens": 879717,
+        "cache_write_tokens": 136274,
+        "total_cost_usd": 0.4089,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 1,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "Precedence gap in preview_test.go (TestPreview table, ~lines 23-100): every `algQueryParams.*` override case sets the query param (Query: \"boots\"). Nothing pins the unset case, where `collectValues` (resolve.go:53-57) still overwrites a user `algQueryParams.filters` with nil because queryParamsToMap always emits every reserved key. Preview then reports that key as Unused and Resolved=nil. That is the precedence behavior you claimed in your summary, and no falsifier covers it. Add a row: inputs PlaceholderValues {\"algQueryParams.filters\": \"runtime\"}, empty QueryParams, request Path \"/${algQueryParams.filters}\". Expect Resolved {\"algQueryParams.filters\": nil}, Unused [\"algQueryParams.filters\"], Rendered Path \"/\"."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 5,
+          "gpt-6.1-terra-1m": 19
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/preview.go",
+          "modules/services/api/internal/compositions/placeholders/preview_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/placeholders": {
+            "production_lines": 421,
+            "test_lines": 456,
+            "max_cyclomatic": 12,
+            "max_cognitive": 17,
+            "max_entry_call_depth": 2,
+            "max_params": 3,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": [
+              {
+                "file": "validate_test.go",
+                "line": 12,
+                "name": "valid placeholders"
+              }
+            ]
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/placeholders": {
+            "production_lines": 487,
+            "test_lines": 636,
+            "max_cyclomatic": 12,
+            "max_cognitive": 17,
+            "max_entry_call_depth": 3,
+            "max_params": 3,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": [
+              {
+                "file": "validate_test.go",
+                "line": 12,
+                "name": "valid placeholders"
+              }
+            ]
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 2,
+        "abstraction_restraint": 2,
+        "api_ergonomics": 1,
+        "behavioral_fidelity": 2,
+        "test_quality": 2,
+        "minimalism_hygiene": 2,
+        "total": 11,
+        "adversarial_caller_test": {
+          "passed": true,
+          "critique": "One `Preview(config, inputs)` call replaces the caller's Extract\u2192Validate\u2192Resolve\u2192Replace chain and adds all-missing and unused reporting that callers could not get without re-implementing precedence. The only residual caller burden is checking `Rendered != nil`, which duplicates the signal `len(Missing) == 0`."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "Provenance does not fit: `collectValues` flattens all sources into one map (with an ad hoc second `query` map), and `Resolved map[string]any` has no room for a source without a breaking type change or a parallel map. Redaction is easier (mask `CredentialsPlaceholder` before `Replace`), but today `Resolved` and `Rendered` both expose the raw credential."
+        },
+        "defect_flags": [
+          "`Missing` is never sorted in `Preview`; its ordering and de-duplication rely on `Extract` returning sorted unique names, with no explicit sort or comment (inferred from the passing test; `Extract` is not in the diff)",
+          "`PreviewResult.Resolved` and `Rendered` carry the raw credential value in a diagnostic API, and `Resolved` aliases caller-owned slices/maps from `Inputs.PlaceholderValues` (documented, but a mutation hazard)",
+          "`collectValues` returns two positional `map[string]any` values; `Resolve` discards the second, which exists only for `Preview`'s override detection",
+          "Redundant incomplete-state encoding: `Rendered == nil` and `len(Missing) > 0` are separate signals that only the constructor keeps consistent",
+          "`ast_pass` is false: package max cyclomatic 12 / cognitive 17 is identical before and after, so the offender is an existing function this diff did not touch; `Preview` itself sits at the cyclomatic limit of 10 by my count",
+          "Immutability is asserted only through JSON snapshots, which would miss mutations that do not show up in JSON"
+        ],
+        "harness_feedback": "The AST gate fails on an unchanged baseline (12/17 before and after) rather than on the delta, so it cannot separate inherited debt from a regression. The implicit sortedness of `Missing` shows a habit of relying on an upstream function's incidental ordering instead of stating or enforcing the invariant where it is promised.",
+        "summary": "`preview.go` adds one flat `Preview` function and a four-field `PreviewResult`, and `resolve.go` extracts `collectValues` so `Resolve` and `Preview` share one precedence derivation with `Resolve` behaviour unchanged. `preview_test.go` is table-driven with dash-case names and whole-struct assertions covering precedence, multiple missing, unused or overridden keys, immutability and all error classes. The point is lost on `PreviewResult`: untyped `Resolved` exposes raw credentials and aliases inputs, `Missing` ordering leans on `Extract`, and the shape does not extend cleanly to provenance."
+      },
+      "composite": 79.82
+    }
+  ]
+}

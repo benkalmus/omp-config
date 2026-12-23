@@ -1,0 +1,6 @@
+{
+  "id": "promoted-7e3e9b9",
+  "description": "Committed 7e3e9b9 omp/.omp/agent workflow (copilot-mid: haiku:high primary, sol:medium slow/architect, terra:high advisor)",
+  "advisor": true,
+  "cli_args": []
+}

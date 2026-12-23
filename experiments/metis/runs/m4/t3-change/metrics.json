@@ -1,0 +1,70 @@
+{
+  "workflow_id": "m4",
+  "task_id": "t3-change",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m4-t3-change",
+  "exit_code": 0,
+  "wall_seconds": 223.06,
+  "telemetry": {
+    "input_tokens": 102730,
+    "output_tokens": 12051,
+    "cache_read_tokens": 541177,
+    "cache_write_tokens": 0,
+    "total_tokens": 655958,
+    "cost_usd": 0.5701,
+    "assistant_turns": 17,
+    "tool_calls": 27,
+    "written_lines": 469,
+    "repeat_reads": 0,
+    "failed_checks": 1,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 17,
+        "tokens": 655958,
+        "cost_usd": 0.57013
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "2bbd1b69f8 fix: reject feedsOrder on non-multifeed compositions and empty feed IDs"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": 4,
+    "before_ast": {
+      "prod_lines": 85,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 499,
+      "test_lines": 1597,
+      "max_cyclomatic": 18,
+      "max_cognitive": 32,
+      "max_entry_call_depth": 1,
+      "func_param_count": 0,
+      "closure_count": 3,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 1.53,
+    "net_diff_lines": 306
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [],
+    "summary": "compositionRetriever.applyFeedsOrder in composition/composition.go cleanly rejects non-multifeed compositions with the exact BadRequestError while flattening ProcessResults, and ValidateFeedsOrder in validator/multifeed.go rejects empty/whitespace feed IDs before duplicate and existence checks. Table-driven tests in composition_test.go and multifeed_test.go cover all required error and success paths with exact assertions in a single clean commit."
+  },
+  "composite_score": 93.25
+}

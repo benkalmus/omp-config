@@ -1,0 +1,7 @@
+{
+  "id": "v7",
+  "wave": 2,
+  "name": "Claude Sonnet 5.5 Architect -> Prewalk Helium Execution + Depth-3 AST Gate",
+  "hypothesis": "Cross-family hybrid: Claude Sonnet 5.5 leads Terminal-Bench 4.1 (63.9%) for Go architecture planning, then --prewalk delegates mechanical edits and test execution to 251 tok/s Gemini Helium under the strict depth <= 3 AST gate.",
+  "cli_args": ["--prewalk", "--prewalk-into", "github-copilot/gemini-helium"]
+}

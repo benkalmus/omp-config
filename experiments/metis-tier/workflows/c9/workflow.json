@@ -1,0 +1,11 @@
+{
+  "id": "c9",
+  "description": "Mid-tier Terra:medium primary + Haiku:high cross-family advisor + single-pass refactor + scoped astcheck-guard + toolchain-scope guard",
+  "advisor": true,
+  "cli_args": [
+    "--model",
+    "github-copilot/gpt-6.1-terra-1m",
+    "--thinking",
+    "medium"
+  ]
+}

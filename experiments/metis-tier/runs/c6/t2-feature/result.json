@@ -1,0 +1,115 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 476.75,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 31,
+    "advisor_turns": 4,
+    "tool_calls": 72,
+    "total_tokens": 1944185,
+    "input_tokens": 105,
+    "output_tokens": 25741,
+    "cache_read_tokens": 1726587,
+    "cache_write_tokens": 191752,
+    "total_cost_usd": 0.6604,
+    "astcheck_guard_hits": 4,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 4,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "internal/compositions/placeholders/replace.go:59-78: newStringReplacer re-implements default parsing (strings.Cut \":-\", the \"${\" / \"}\" checks) that already lives in placeholder.go's add/isDefaultPlaceholder, and the addDefaults closure always returns nil, so `_ = addDefaults(...)` and `_ = walk(...)` discard a result that can never be an error. Fix: one `parsePlaceholder(inner) (name, def string, hasDefault bool)` used by extract, rawPlaceholderValue and the replacer, and a plain `defaultPairs(config, values) []string` helper with no error return and no func(...) parameter."
+      },
+      {
+        "severity": "concern",
+        "note": "internal/compositions/placeholders/placeholder_test.go (TestResolveWithDefaultsMissing): the agent removed the wantError field and the \"missing-value\" row from the existing TestResolveWithDefaults table, then split that single case into a standalone func. CLAUDE.md says a table test that exists gets the case as a row. Restore wantError on TestResolveWithDefaults, add the missing row back, and delete the standalone function."
+      },
+      {
+        "severity": "concern",
+        "note": "Before handing off, report two decisions the final summary omits. (1) placeholder.go addDefault hardcodes `name == \"pagination.page\"`, which is not in reservedPlaceholders or reservedAlgoliaPrefixes; the task example asked for it, but say so explicitly and keep it as a named constant. (2) ExtractDefaults and ResolveWithDefaults have no production caller (connectionservice, injection, sources still call Resolve), so `${x:-d}` in a real composition still fails with \"missing value\" end-to-end. The summary currently reads as a finished feature."
+      },
+      {
+        "severity": "concern",
+        "note": "Before you report back, say two things in the final summary. (1) placeholder.go addDefault hardcodes `name == \"pagination.page\"`, which is not in reservedPlaceholders or reservedAlgoliaPrefixes. It came from the task's example, but the report never mentions it. (2) ExtractDefaults and ResolveWithDefaults have no production caller. Your earlier grep shows connectionservice, injection, sources, and connectionvalidator still call only Extract/Resolve/Replace. So `${x:-d}` in a real composition still fails with \"missing value\" end-to-end. The summary currently says \"Existing callers remain unchanged\" and reads as a finished feature."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 4,
+      "gpt-6.1-terra-1m": 31
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/placeholder.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+      "modules/services/api/internal/compositions/placeholders/replace.go",
+      "modules/services/api/internal/compositions/placeholders/replace_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go",
+      "modules/services/api/internal/compositions/placeholders/resolve_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 513,
+      "test_lines": 656,
+      "max_cyclomatic": 8,
+      "max_cognitive": 11,
+      "max_entry_call_depth": 3,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "prod_line_delta": 92,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 1,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 8,
+    "defect_flags": [
+      "placeholder.go: hard-coded `paginationPageExample = \"pagination.page\"` special-cases one spec example, so `${pagination.page}` is a valid custom name but `${pagination.page:-1}` is rejected as reserved",
+      "replace.go newStringReplacer: `addDefaults` returns an always-nil error only to fit `walk`, and every call site discards it with `_ =`",
+      "replace.go newStringReplacer: re-scans the whole config with the regex on every Replace call (third copy of the Host/Path/Headers/URLParameters/Body traversal) and appends a duplicate pairing for each repeated occurrence",
+      "replace.go rawPlaceholderValue: the `hasDefault` branch is redundant, since parsePlaceholder already returns the full string as name when there is no default",
+      "replace.go: values keys containing `:-` are silently skipped, and parsePlaceholder silently downgrades malformed input to a plain name instead of surfacing it",
+      "placeholder.go: Extract's doc comment lost its documented contract (malformed `${` error, credentials-only-in-headers rule)",
+      "[INFERENCE] validate.go is untouched; if it calls scanNames directly rather than Extract, it sees `name:-default` as the name"
+    ],
+    "harness_feedback": "The spec lists `${pagination.page:-1}` as a reserved example although the real reserved name appears to be `algPagination.page`, which pushed the implementer into a hard-coded constant; the harness should check spec examples against the actual reserved constants. The AST gates also miss discarded-error closures (`_ = walk(...)`) and duplicated traversals, and nothing measures added per-call work in the Replace hot path.",
+    "summary": "The commit implements `${name:-default}` across Extract/ExtractDefaults (shared `extract` plus `extracted.add`/`addDefault`), ResolveWithDefaults (Resolve delegates with nil defaults) and Replace, with dash-case table tests covering conflicts, reserved names, empty defaults, input precedence, raw body types and immutability. The weak spots are `newStringReplacer`, which pre-scans the config through a dummy-error closure whose results are discarded, the `pagination.page` special-case constant, and the redundant branch in `rawPlaceholderValue`."
+  },
+  "composite": 65.86
+}

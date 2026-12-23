@@ -1,0 +1,5 @@
+{
+  "id": "m1",
+  "name": "m1: Post-Edit astcheck Hook + Agent-End Strict Advisor + Mode-Flag Hygiene",
+  "hypothesis": "Replacing turn-interval advisor polling with (1) a zero-token post-edit astcheck-guard.ts hook for instant structural feedback and (2) an agent-end strict advisor targeting sentinel-string/bool-flag elegance defects cuts total wall time and cost while lifting t1-refactor from 9/10 (2 defects) to 10/10 (0 defects)."
+}

@@ -1,0 +1,87 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 292.87,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 21,
+    "advisor_turns": 4,
+    "tool_calls": 44,
+    "total_tokens": 1243013,
+    "input_tokens": 75,
+    "output_tokens": 11726,
+    "cache_read_tokens": 1070829,
+    "cache_write_tokens": 160383,
+    "total_cost_usd": 0.4684,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Requirement gap in composition_test.go:555-585 (TestProcessResultsRejectsInvalidFeedsOrder). The task requires the non-multifeed rejection to be proven for both Injection and Passthrough, but the table only has \"injection-rejects-feeds-order\". Add a passthrough row, e.g. behavior `&schema.Passthrough{...}` built the way validator/multifeed_test.go builds its passthrough feeds, with feedsOrder `[]string{\"feed-a\"}` and the same expectedErr. Then amend the local commit (or add a follow-up) so the landed commit covers the stated requirement."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 4,
+      "gpt-6.1-terra-1m": 21
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 1,
+    "total": 8,
+    "defect_flags": [
+      "Unrequested refactor in composition.go: rule handling and external-provider source handling were extracted into applyAndValidateRules and applyExternalSources, turning a ~12-line change into ~148 changed lines",
+      "applyAndValidateRules is a single-use helper with a 5-parameter signature (ctx, appConfig, parameterCtx, app, v) that only relocates code the task did not ask to move",
+      "Extracted helpers call logger.GetLogEntry(ctx) instead of the ProcessResults-local log; if that local carried extra fields, log context is silently lost (not verifiable from the diff)",
+      "Explanatory comments dropped during extraction ('Validate the composition after applying the rules', 'Validate the consequences of the applied rule', 'Check if we have configuration references')",
+      "multifeed-rejects-duplicate and multifeed-rejects-unknown-feed cases in TestProcessResultsRejectsInvalidFeedsOrder pass before the change, so they are regression guards rather than falsifiable proof"
+    ],
+    "harness_feedback": "The AST gate reports aggregate maxima only, so a large behaviour-neutral extraction of unrelated blocks passes; a per-function diff-scope check (changed hunks versus spec-named symbols) would catch this scope creep. The deterministic checks also cannot show whether the local log in ProcessResults carries fields that the extracted helpers now drop.",
+    "summary": "applyFeedsOrder in composition.go is flat and returns the exact BadRequestError for non-multifeed behaviours, and ValidateFeedsOrder rejects blank IDs before the duplicate and existence checks, with dash-case table tests asserting full error strings and HTTP 400. The commit also extracts applyAndValidateRules and applyExternalSources, which the spec did not ask for, inflating the diff and adding a 5-parameter single-use helper."
+  },
+  "composite": 75.27
+}

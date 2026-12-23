@@ -1,0 +1,11 @@
+{
+  "workflow_id": "v2",
+  "wave": 1,
+  "hypothesis": "Routing implementation to Gemini 4 Neon-1m (higher coding score than Carbon at lower cost) and replacing 4 @slow cold critics with a CPU AST gate + 1 pre-bundled Gemini Helium verifier cuts cost and wall-clock time by >60% while keeping an independent falsifier check.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/v2",
+  "worktree": "/tmp/omp-cli-bench/worktrees/v2",
+  "branch": "exp/indices-wf-v2",
+  "wall_seconds": 600.72,
+  "exit_code": 1,
+  "cli_args": []
+}

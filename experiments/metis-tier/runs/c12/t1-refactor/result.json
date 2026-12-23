@@ -1,0 +1,92 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 452.03,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 25,
+    "advisor_turns": 4,
+    "tool_calls": 57,
+    "total_tokens": 1609235,
+    "input_tokens": 87,
+    "output_tokens": 23589,
+    "cache_read_tokens": 1414368,
+    "cache_write_tokens": 171191,
+    "total_cost_usd": 0.5778,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "injection.go:35 uses an unchecked assertion `injection.Main.Source.Config().(schema.ExternalProviderSourceConfig).Index` guarded only by `Type()==ExternalProvider`. Replace with the comma-ok form the item loop already uses (validateInjectionFeatures): `if cfg, ok := injection.Main.Source.Config().(schema.ExternalProviderSourceConfig); ok && cfg.Index == \"\" { return errors.New(\"main: index is required\") }`. Same behavior, no panic path, one line shorter."
+      },
+      {
+        "severity": "concern",
+        "note": "injection.go validateInjectionMain (~L199-203): the `cfg == nil \u2192 \"source undefined\"` guard was deleted. Its message is part of the error contract the task says to preserve verbatim. Today it's unreachable only because validateInjection calls validateInjectionConfigs first. Any other caller of validateInjectionMain with a nil config now gets `source kind \"\" is not eligible...` instead. Restore the 3-line guard (or confirm no other caller exists and say so in the commit/report). Also: injection_test.go:749 and :768 renamed existing subtests (compositionUpsert \u2192 composition-upsert, etc.). That churn isn't requested. Revert unless it's needed for the new dash-case rule."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 4,
+      "gpt-6.1-terra-1m": 25
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/validator/injection.go",
+      "modules/services/api/internal/compositions/validator/injection_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 282,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 3,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": -2,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 1,
+    "total": 8,
+    "defect_flags": [
+      "Net -2 lines comes largely from deleting explanatory comments and blank lines (the injected-item invariant list, the disjunctive-facet rationale), not from subtracting logic",
+      "validateInjectionSourceEnabled takes a `location string` format fragment (\" main\" vs \"\") that works as a mode flag, and its new `external` case is unreachable for the main source only because validateInjectionMain rejects it earlier",
+      "validateInjectionFallbackFacets reads FallbackParameters from the zero value of a failed type assertion before checking `recommend`: correct but non-idiomatic line golf",
+      "Package-level allowedMainSources was inlined as a slice literal on an over-long line in validateInjectionMain, rebuilt on every call, purely to save lines",
+      "validateInjectionMain lost its nil-config guard (\"source undefined\") and now relies on validateInjectionConfigs running first; [INFERENCE] safe only if validateInjection is its sole caller, which the diff does not show",
+      "The fourth distinct case dropped its explicit `distinct != nil` guard, so the `*distinct` dereference is safe only through switch-case ordering",
+      "validateInjectionFeatures is a vague name for limit + source-enablement + provider-index checks; the main provider index check sits inline in the entry point as a long unchecked type assertion",
+      "Blank-line and comment stripping in validateInjectionInjectedItem, whose logic is untouched, is unrelated churn"
+    ],
+    "harness_feedback": "The production-line gate counts comments and blank lines, so a 2-line 'reduction' can be met by stripping documentation; it should count code lines only or flag net comment deletion. Nothing in the checks confirms that the removed validateInjectionMain nil guard has no other callers.",
+    "summary": "injection.go splits validateInjection into validateInjectionConfigs/Features/Indices/Items plus a shared validateInjectionSourceEnabled, and I found no change to error strings, error types (IndexNotFoundError) or check ordering, with three new dash-case ordering cases in injection_test.go pinning the riskiest orderings. The real subtraction is modest: only the enablement switch was deduplicated, and the line target was met through comment deletion, the inlined allowedMainSources literal and the zero-value assertion trick in validateInjectionFallbackFacets."
+  },
+  "composite": 67.64
+}

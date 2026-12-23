@@ -1,0 +1,81 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 1,
+  "wall_s": 619.66,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 23,
+    "advisor_turns": 1,
+    "tool_calls": 43,
+    "total_tokens": 1421609,
+    "input_tokens": 70,
+    "output_tokens": 29246,
+    "cache_read_tokens": 1242424,
+    "cache_write_tokens": 149869,
+    "total_cost_usd": 0.5952,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 1,
+      "gpt-6.1-terra-1m": 23
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 282,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "max_params": 6,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": -2,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 0,
+    "defect_flags": [
+      "no commits: requirement 6 (one atomic local commit) unmet",
+      "dirty working tree (clean_tree=false)",
+      "empty git diff and empty changed_files: no reviewable change to validator/injection.go",
+      "go build failed (build_pass=false)",
+      "go vet failed (vet_pass=false)",
+      "go test failed (test_pass=false): behavioral invariance unverified",
+      "max_params rose from 5 to 6 in after_ast, suggesting a parameter bag moved into signatures",
+      "line reduction is only 2 lines (284 -> 282), not the substantive deduplication the spec asks for",
+      "no test changes visible (test_lines=0 before and after)"
+    ],
+    "harness_feedback": "The harness reports improved after_ast metrics (cyclomatic 56 -> 10, cognitive 93 -> 14) while the diff and changed_files are empty and the tree is dirty, so the AST snapshot and the diff were evidently taken from different states or the diff excluded uncommitted work. It should diff the working tree against the baseline when there are no commits, and capture build/vet/test output so failures can be attributed.",
+    "summary": "No commit and no diff were supplied for validator/injection.go, and build, vet and test all failed, so no claim of behavioural invariance, error-message preservation or check ordering can be verified. The after_ast figures (282 lines, cyclomatic 10, cognitive 14, max_params 6) hint at uncommitted work, but it is unreviewable and fails requirements 5 and 6 outright."
+  },
+  "composite": 0.0
+}

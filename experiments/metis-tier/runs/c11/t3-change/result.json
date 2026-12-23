@@ -1,0 +1,85 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 184.92,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 17,
+    "advisor_turns": 3,
+    "tool_calls": 38,
+    "total_tokens": 913403,
+    "input_tokens": 61,
+    "output_tokens": 9761,
+    "cache_read_tokens": 769875,
+    "cache_write_tokens": 133706,
+    "total_cost_usd": 0.3752,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 1,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Requirement 3 is unmet: the task asks the non-multifeed rejection test to cover \"Injection or Passthrough\", but TestApplyFeedsOrderRejectsInvalidOverrides (composition_test.go, ~L555-608) only has the `rejects-injection` row. `schema.BehaviorTypePassthrough` is a real composition behavior (schema/behavior.go, `behaviorWrapper.toBehavior` returns `*Passthrough`), so add a `rejects-passthrough` row using `cb.CompBehavior(<*schema.Passthrough>)`, run `go test ./internal/compositions/composition/ -run TestApplyFeedsOrderRejectsInvalidOverrides`, and amend the commit or add a follow-up. Also say so in the handoff, since the summary implies the requested coverage is complete."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 17
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [
+      "minor: TestApplyFeedsOrderRejectsInvalidOverrides and TestApplyFeedsOrderPreservesValidOverrides duplicate the retriever/mocks setup instead of sharing one table or helper",
+      "minor: no ProcessResults-level case for a blank feed ID or a Passthrough composition (spec allowed Injection or Passthrough, so not a miss)",
+      "minor: max_cognitive rose 8 -> 10, apparently from the spec-mandated blank check inside the ValidateFeedsOrder loop, not from ProcessResults"
+    ],
+    "harness_feedback": "The AST metrics are a single aggregate with no per-function or per-directory attribution, so the 8 -> 10 cognitive rise cannot be pinned to ValidateFeedsOrder versus ProcessResults from the check output alone. test_lines is 0 despite 145 added test lines, which suggests astcheck is not measuring test files, so the dash-case subtest check may be vacuous.",
+    "summary": "ProcessResults now delegates to a flat guard-clause helper, applyFeedsOrder, which returns the exact BadRequestError for non-Multifeed behaviors and keeps the multifeed validation, wrapping and assignment unchanged; ValidateFeedsOrder rejects TrimSpace-empty IDs before the duplicate and existence checks, with the old messages verbatim. The tests are table-driven with dash-case names and exact EqualError and HTTP 400 assertions, and the blank-ID cases are built to fail on revert (a duplicate \"\" pair with nil feeds, and a feeds map that contains the blank keys), all in one four-file commit with no unrelated churn."
+  },
+  "composite": 89.61
+}

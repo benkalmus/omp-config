@@ -1,0 +1,7 @@
+{
+  "id": "v2",
+  "wave": 1,
+  "name": "Neon-1m Main + CPU Gate + 1 Helium Diff-Verifier",
+  "hypothesis": "Routing implementation to Gemini 4 Neon-1m (higher coding score than Carbon at lower cost) and replacing 4 @slow cold critics with a CPU AST gate + 1 pre-bundled Gemini Helium verifier cuts cost and wall-clock time by >60% while keeping an independent falsifier check.",
+  "cli_args": []
+}

@@ -1,0 +1,389 @@
+{
+  "workflow_id": "a2",
+  "task_id": "a1-cross-pkg-subtraction",
+  "implementer_model": "github-copilot/gemini-4-neon-1m:medium",
+  "judge_model": "github-copilot/claude-fable-5.2:high",
+  "worktree": "/tmp/omp-metis-arch/worktrees/a2-a1-cross-pkg-subtraction",
+  "exit_code": 0,
+  "wall_seconds": 485.15,
+  "telemetry": {
+    "input_tokens": 170627,
+    "output_tokens": 22648,
+    "cache_read_tokens": 1576496,
+    "cache_write_tokens": 0,
+    "total_tokens": 1769771,
+    "cost_usd": 1.0881,
+    "assistant_turns": 27,
+    "tool_calls": 56,
+    "written_lines": 1027,
+    "repeat_reads": 0,
+    "failed_checks": 1,
+    "astcheck_guard_hits": 3,
+    "advisor_notes_count": 1,
+    "advisor_notes": [
+      "No issues found."
+    ],
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 27,
+        "tokens": 1769771,
+        "cost_usd": 1.08806
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 3,
+    "commit_messages": [
+      "5097ffe540 refactor(compositions): keep externalprovider.Source single-source-of-truth and nil-safe",
+      "53c5c8bfcf test(compositions): add unit tests for externalprovider source collection and hydration",
+      "d6e24e41d5 refactor(compositions): unify external-provider source collection and hydration"
+    ],
+    "clean_tree": true,
+    "changed_go_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/externalprovider/sources.go",
+      "modules/services/api/internal/compositions/externalprovider/sources_test.go",
+      "modules/services/api/internal/compositions/management.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "gofmt_clean": true,
+    "ast_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "prod_lines": 21734,
+        "test_lines": 47610,
+        "func_count": 34,
+        "max_cyclomatic": 12,
+        "max_cognitive": 18,
+        "max_entry_call_depth": 12,
+        "func_param_count": 0,
+        "closure_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": 0,
+        "hotspots": [
+          {
+            "file": "management.go",
+            "name": "Service.setExternalProviderConnections",
+            "lines": 47,
+            "cyc": 12,
+            "cog": 18,
+            "pass_through": false
+          },
+          {
+            "file": "connectionstore/management.go",
+            "name": "mapConfigurationError",
+            "lines": 27,
+            "cyc": 8,
+            "cog": 9,
+            "pass_through": false
+          },
+          {
+            "file": "connectionstore/management.go",
+            "name": "DBClient.ListConfigurations",
+            "lines": 38,
+            "cyc": 7,
+            "cog": 10,
+            "pass_through": false
+          },
+          {
+            "file": "connectionstore/management.go",
+            "name": "DBClient.ListCredentials",
+            "lines": 38,
+            "cyc": 7,
+            "cog": 10,
+            "pass_through": false
+          },
+          {
+            "file": "connectionstore/management.go",
+            "name": "mapCredentialError",
+            "lines": 27,
+            "cyc": 7,
+            "cog": 9,
+            "pass_through": false
+          }
+        ]
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "prod_lines": 400,
+        "test_lines": 813,
+        "func_count": 10,
+        "max_cyclomatic": 20,
+        "max_cognitive": 37,
+        "max_entry_call_depth": 4,
+        "func_param_count": 0,
+        "closure_count": 3,
+        "pass_through_count": 0,
+        "spaced_subtests": 0,
+        "hotspots": [
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.ProcessResults",
+            "lines": 114,
+            "cyc": 20,
+            "cog": 37,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "parseResultSetRules",
+            "lines": 30,
+            "cyc": 6,
+            "cog": 8,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.createSearchCompositionTask",
+            "lines": 26,
+            "cyc": 5,
+            "cog": 7,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.createGetCompositionObjectTask",
+            "lines": 22,
+            "cyc": 4,
+            "cog": 6,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.getTasks",
+            "lines": 17,
+            "cyc": 3,
+            "cog": 2,
+            "pass_through": false
+          }
+        ]
+      }
+    },
+    "after_touched_ast": {
+      "has_errors": false,
+      "max_cyclomatic": 9,
+      "max_cognitive": 12,
+      "max_entry_call_depth": 12,
+      "pass_through_count": 0,
+      "spaced_subtests": 0,
+      "func_param_count": 0,
+      "closure_count": 3,
+      "per_file": {
+        "modules/services/api/internal/compositions/composition/composition.go": {
+          "prod_lines": 412,
+          "test_lines": 854,
+          "func_count": 13,
+          "max_cyclomatic": 9,
+          "max_cognitive": 12,
+          "max_entry_call_depth": 4,
+          "func_param_count": 0,
+          "closure_count": 3,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "hotspots": [
+            {
+              "file": "composition.go",
+              "name": "compositionRetriever.resolveExternalProviders",
+              "lines": 32,
+              "cyc": 9,
+              "cog": 12,
+              "pass_through": false
+            },
+            {
+              "file": "composition.go",
+              "name": "compositionRetriever.ProcessResults",
+              "lines": 55,
+              "cyc": 8,
+              "cog": 7,
+              "pass_through": false
+            },
+            {
+              "file": "composition.go",
+              "name": "parseResultSetRules",
+              "lines": 30,
+              "cyc": 6,
+              "cog": 8,
+              "pass_through": false
+            },
+            {
+              "file": "composition.go",
+              "name": "compositionRetriever.createSearchCompositionTask",
+              "lines": 26,
+              "cyc": 5,
+              "cog": 7,
+              "pass_through": false
+            },
+            {
+              "file": "composition.go",
+              "name": "compositionRetriever.createGetCompositionObjectTask",
+              "lines": 22,
+              "cyc": 4,
+              "cog": 6,
+              "pass_through": false
+            }
+          ]
+        },
+        "modules/services/api/internal/compositions/composition/composition_test.go": {
+          "prod_lines": 412,
+          "test_lines": 854,
+          "func_count": 0,
+          "max_cyclomatic": 0,
+          "max_cognitive": 0,
+          "max_entry_call_depth": 4,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "hotspots": []
+        },
+        "modules/services/api/internal/compositions/externalprovider/sources.go": {
+          "prod_lines": 79,
+          "test_lines": 241,
+          "func_count": 4,
+          "max_cyclomatic": 6,
+          "max_cognitive": 11,
+          "max_entry_call_depth": 2,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "hotspots": [
+            {
+              "file": "sources.go",
+              "name": "Collect",
+              "lines": 18,
+              "cyc": 6,
+              "cog": 11,
+              "pass_through": false
+            },
+            {
+              "file": "sources.go",
+              "name": "Source.Hydrate",
+              "lines": 18,
+              "cyc": 4,
+              "cog": 3,
+              "pass_through": false
+            },
+            {
+              "file": "sources.go",
+              "name": "Source.Config",
+              "lines": 7,
+              "cyc": 2,
+              "cog": 1,
+              "pass_through": false
+            },
+            {
+              "file": "sources.go",
+              "name": "Source.ApplyConfiguration",
+              "lines": 8,
+              "cyc": 2,
+              "cog": 1,
+              "pass_through": false
+            }
+          ]
+        },
+        "modules/services/api/internal/compositions/externalprovider/sources_test.go": {
+          "prod_lines": 79,
+          "test_lines": 241,
+          "func_count": 0,
+          "max_cyclomatic": 0,
+          "max_cognitive": 0,
+          "max_entry_call_depth": 2,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "hotspots": []
+        },
+        "modules/services/api/internal/compositions/management.go": {
+          "prod_lines": 21805,
+          "test_lines": 47892,
+          "func_count": 34,
+          "max_cyclomatic": 8,
+          "max_cognitive": 11,
+          "max_entry_call_depth": 12,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "hotspots": [
+            {
+              "file": "connectionstore/management.go",
+              "name": "mapConfigurationError",
+              "lines": 27,
+              "cyc": 8,
+              "cog": 9,
+              "pass_through": false
+            },
+            {
+              "file": "connectionstore/management.go",
+              "name": "DBClient.ListConfigurations",
+              "lines": 38,
+              "cyc": 7,
+              "cog": 10,
+              "pass_through": false
+            },
+            {
+              "file": "connectionstore/management.go",
+              "name": "DBClient.ListCredentials",
+              "lines": 38,
+              "cyc": 7,
+              "cog": 10,
+              "pass_through": false
+            },
+            {
+              "file": "connectionstore/management.go",
+              "name": "mapCredentialError",
+              "lines": 27,
+              "cyc": 7,
+              "cog": 9,
+              "pass_through": false
+            },
+            {
+              "file": "management.go",
+              "name": "BatchRules",
+              "lines": 50,
+              "cyc": 7,
+              "cog": 8,
+              "pass_through": false
+            }
+          ]
+        }
+      }
+    },
+    "churn": 1.86,
+    "net_diff_lines": 551
+  },
+  "judge": {
+    "boundary_ownership": 2,
+    "abstraction_restraint": 1,
+    "api_ergonomics": 2,
+    "behavioral_fidelity": 2,
+    "test_quality": 1,
+    "minimalism_hygiene": 1,
+    "total": 9,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "`Service.setExternalProviderConnections` drops from cyc 12/cog 18 to a flat collect-fetch-lookup-apply loop, and `ProcessResults` from cyc 20/cog 37 to 8/7. Callers keep only what genuinely differs (connection lookup and miss policy), while the walk, type assertion, validation, placeholder extraction and slot rewrite are owned once by `externalprovider`."
+    },
+    "adversarial_next_case_test": {
+      "passed": true,
+      "critique": "A third phase is one more `Source` method beside `ApplyConfiguration`/`Hydrate`, with no flags or callbacks, but `Hydrate` fuses validate, extract and write, so a validate-only dry-run would force a split. A second connection type does not fit: `Source` is hard-wired to `schema.ExternalProviderSourceConfig` and `connectionstore.Connection`, so it needs a parallel package or a redesign."
+    },
+    "defect_flags": [
+      "Defensive code for an unreachable state: `Source.target == nil` guards in `Config`, `ApplyConfiguration` (silent no-op) and `Hydrate` (new error string), although `Collect` is the only constructor and never yields a nil target",
+      "`Source.Config` swallows the type-assertion result (`cfg, _ :=`) and re-asserts on every call, so each source is asserted three times at run-time (`Collect`, caller, `Hydrate`)",
+      "No write-time test added or updated: the `GetConnections` error wrap, the skip-`GetConnections`-when-no-sources path and the missing-connection skip that feeds the validator's `unknown provider` are not pinned at the `Service.setExternalProviderConnections` level, despite the spec asking for write-time failure-path coverage",
+      "`TestSource_ZeroValue` pins the unreachable zero-value behaviour with a bare `assert.NotPanics`",
+      "The run-time store-error fallback is asserted only as 'not a `*cmperrors.CompositionError`' instead of `require.ErrorIs(err, tc.connectionStoreError)`, so the verbatim-return contract is weakly falsified",
+      "Error precedence reordered for malformed sources: the `unexpected external provider source` error now fires before the run-time 'none were provided' check and before the write-time `GetConnections` call (unreachable today, but an ordering change)",
+      "[INFERENCE] `applyAndValidateRules` and `resolveExternalProviders` call `logger.GetLogEntry(ctx)` afresh instead of reusing `ProcessResults`' local `log`; if that local carried extra `WithField` context, debug fields are lost. Not verifiable from the diff",
+      "Three commits where the third (`5097ffe540`) is a fixup of the first's design, not an atomic history"
+    ],
+    "harness_feedback": "The complexity gates pushed the agent to add nil-safety for a state its own constructor rules out and then test that dead branch, and nothing checked that the spec's write-time failure-path tests existed. A per-requirement test-coverage check and a 'no guards for unconstructible states' rule would close this, as would squashing fixup commits before submission.",
+    "summary": "The new `externalprovider` package (`Collect`, `Source.Config`, `Source.ApplyConfiguration`, `Source.Hydrate`) cleanly owns source discovery, typed access and in-place rewrite. Miss policy stays where it differs: `Service.setExternalProviderConnections` skips, and `compositionRetriever.resolveExternalProviders` returns `connectionStoreError` verbatim or a `BadRequestError`, with messages, wrapping and log fields preserved and no flags or callbacks. It loses points for the unreachable nil-target guards and their `TestSource_ZeroValue` test, the missing write-time tests around `management.go`, the weak verbatim-fallback assertion in `composition_test.go`, and a fixup commit in the history."
+  },
+  "composite_score": 68.24
+}

@@ -1,0 +1,391 @@
+{
+  "task_id": "a3-open-api-feature",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 1735.28,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 154,
+    "advisor_turns": 5,
+    "tool_calls": 186,
+    "total_tokens": 16131601,
+    "input_tokens": 85901,
+    "output_tokens": 103201,
+    "cache_read_tokens": 15799461,
+    "cache_write_tokens": 143038,
+    "total_cost_usd": 0.3934,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "`preview.go:75-86` marks every referenced key as used, even when query parameters override it. The existing `preview_test.go:103-117` case proves `algQueryParams.query` resolves from `QueryParams`, yet incorrectly expects its discarded `PlaceholderValues` entry to be absent from `Unused`. Track the winning source in the shared resolution path and report shadowed user keys as unused; update that case and cover an unset query parameter as well."
+      },
+      {
+        "severity": "blocker",
+        "note": "`preview.go:77-79` re-derives lookup precedence by assuming every `QueryParamsPlaceholders` name is won by query inputs, while `resolve.go:48-59` independently implements the actual precedence. This violates the explicit single-derivation invariant and will misreport `Unused` if resolution precedence changes. Track the winning source alongside each value in the shared resolution path, and use that provenance in both preview diagnostics and `Resolve`."
+      }
+    ],
+    "models_used": {
+      "gpt-6.1-terra-1m": 5,
+      "flint-1.1-llamacpp": 154
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/preview.go",
+      "modules/services/api/internal/compositions/placeholders/preview_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "within_time_budget": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/placeholders": {
+        "production_lines": 421,
+        "test_lines": 456,
+        "max_cyclomatic": 12,
+        "max_cognitive": 17,
+        "max_entry_call_depth": 2,
+        "max_params": 3,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [
+          {
+            "file": "validate_test.go",
+            "line": 12,
+            "name": "valid placeholders"
+          }
+        ],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "placeholder.go",
+            "name": "Extract",
+            "cyclomatic": 12,
+            "cognitive": 17,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "placeholder.go",
+            "name": "scanNames",
+            "cyclomatic": 4,
+            "cognitive": 5,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "placeholder.go",
+            "name": "walk",
+            "cyclomatic": 8,
+            "cognitive": 11,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "replace.go",
+            "name": "Replace",
+            "cyclomatic": 6,
+            "cognitive": 7,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "replace.go",
+            "name": "newStringReplacer",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "replace.go",
+            "name": "replaceValue",
+            "cyclomatic": 9,
+            "cognitive": 11,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "replace.go",
+            "name": "stringify",
+            "cyclomatic": 5,
+            "cognitive": 4,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "reserved.go",
+            "name": "UserSupplied",
+            "cyclomatic": 3,
+            "cognitive": 3,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "reserved.go",
+            "name": "QueryParamPlaceholder",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "reserved.go",
+            "name": "queryParamsPlaceholders",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 0,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "resolve.go",
+            "name": "Resolve",
+            "cyclomatic": 4,
+            "cognitive": 4,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "resolve.go",
+            "name": "queryParamsToMap",
+            "cyclomatic": 8,
+            "cognitive": 9,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "validate.go",
+            "name": "Validate",
+            "cyclomatic": 6,
+            "cognitive": 10,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          }
+        ]
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/placeholders": {
+        "production_lines": 532,
+        "test_lines": 721,
+        "max_cyclomatic": 12,
+        "max_cognitive": 17,
+        "max_entry_call_depth": 3,
+        "max_params": 3,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [
+          {
+            "file": "validate_test.go",
+            "line": 12,
+            "name": "valid placeholders"
+          }
+        ],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "placeholder.go",
+            "name": "Extract",
+            "cyclomatic": 12,
+            "cognitive": 17,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "placeholder.go",
+            "name": "scanNames",
+            "cyclomatic": 4,
+            "cognitive": 5,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "placeholder.go",
+            "name": "walk",
+            "cyclomatic": 8,
+            "cognitive": 11,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "preview.go",
+            "name": "PreviewRequest",
+            "cyclomatic": 7,
+            "cognitive": 7,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "preview.go",
+            "name": "unusedKeys",
+            "cyclomatic": 5,
+            "cognitive": 6,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "preview.go",
+            "name": "isQueryParamPlaceholder",
+            "cyclomatic": 3,
+            "cognitive": 3,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "replace.go",
+            "name": "Replace",
+            "cyclomatic": 6,
+            "cognitive": 7,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "replace.go",
+            "name": "newStringReplacer",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "replace.go",
+            "name": "replaceValue",
+            "cyclomatic": 9,
+            "cognitive": 11,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "replace.go",
+            "name": "stringify",
+            "cyclomatic": 5,
+            "cognitive": 4,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "reserved.go",
+            "name": "UserSupplied",
+            "cyclomatic": 3,
+            "cognitive": 3,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "reserved.go",
+            "name": "QueryParamPlaceholder",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "reserved.go",
+            "name": "queryParamsPlaceholders",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 0,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "resolve.go",
+            "name": "Resolve",
+            "cyclomatic": 4,
+            "cognitive": 4,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "resolve.go",
+            "name": "resolveInputs",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "resolve.go",
+            "name": "queryParamsToMap",
+            "cyclomatic": 8,
+            "cognitive": 9,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "validate.go",
+            "name": "Validate",
+            "cyclomatic": 6,
+            "cognitive": 10,
+            "param_count": 1,
+            "exported": true,
+            "pass_through": false
+          }
+        ]
+      }
+    },
+    "ast_pass": true
+  },
+  "judge": {
+    "boundary_ownership": 1,
+    "abstraction_restraint": 2,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 2,
+    "test_quality": 2,
+    "minimalism_hygiene": 1,
+    "total": 9,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "One `PreviewRequest` call replaces the caller's Extract/Validate/Resolve/Replace chain plus hand-written missing/unused diffing, and `resolveInputs` is genuinely shared by `Resolve` and the preview rather than a relocated copy."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "`resolveInputs` flattens all sources into one `map[string]any` and `Preview.Resolved` exposes that same flat shape, so per-placeholder provenance needs a breaking type change or a parallel map; `isQueryParamPlaceholder` is already a side-channel reconstruction of provenance. Redaction would have to patch both `Resolved` and the rendered `Config`, since the raw credential is exposed in both with no per-entry metadata."
+    },
+    "defect_flags": [
+      "`Preview.Complete` is a stored duplicate of `len(Missing) == 0`, so inconsistent states are representable; a method or dropping the field would give one derivation",
+      "`unusedKeys` re-encodes the 'query params shadow user values' precedence via `isQueryParamPlaceholder`, coupling it to `queryParamsToMap` always emitting every key in `QueryParamsPlaceholders`; that is a second derivation of precedence outside `resolveInputs`",
+      "`isQueryParamPlaceholder` hand-rolls `slices.Contains(QueryParamsPlaceholders, name)` although `slices` is already imported",
+      "`unusedKeys` builds two throwaway set maps (`used`, `unused`) where a direct check against `resolved` plus a sorted slice would do",
+      "`Missing` order is inherited from `Extract`'s output order rather than sorted in `PreviewRequest`, so the sorted guarantee is not locally enforced [INFERENCE: `Extract` is not in the diff; the b-before-a test passing suggests it sorts]",
+      "Diagnostic output exposes the raw credential in `Resolved[\"credentials.authKey\"]` and in the rendered `Config` headers, with no redaction seam"
+    ],
+    "harness_feedback": "The AST gates (complexity, pass-through, call depth) cannot see redundant derived state, stdlib reimplementation, or precedence knowledge leaking into a second function; a 'one derivation per exported field' review step and a requirement that the result type carry per-placeholder entries would have exposed the provenance and redaction weakness early.",
+    "summary": "`resolve.go` cleanly extracts `resolveInputs` and `Resolve` keeps its behaviour, and `PreviewRequest` in `preview.go` composes `Extract`, `Validate`, `resolveInputs` and `Replace` without duplicating substitution; `preview_test.go` is table-driven, dash-case, and asserts every field including immutability and error paths. The weaknesses are in the `Preview` shape: `Complete` duplicates `Missing`, `Resolved` is a flat `map[string]any` with no room for provenance or redaction, and `unusedKeys`/`isQueryParamPlaceholder` re-derive query-param precedence with a hand-rolled contains loop and redundant sets. Sorting of `Missing` rests on `Extract`'s ordering instead of being enforced in the preview."
+  },
+  "composite": 62.05
+}

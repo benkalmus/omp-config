@@ -1,0 +1,132 @@
+{
+  "id": "r2-c3",
+  "suite": "round2",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "a2-source-dispatch-design",
+      "suite": "round2",
+      "exit_code": 1,
+      "wall_s": 902.95,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 75,
+        "advisor_turns": 3,
+        "tool_calls": 114,
+        "total_tokens": 8120266,
+        "input_tokens": 232,
+        "output_tokens": 60927,
+        "cache_read_tokens": 7635162,
+        "cache_write_tokens": 423945,
+        "total_cost_usd": 1.7753,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 3,
+        "actionable_advisor_notes": [
+          {
+            "severity": "blocker",
+            "note": "mainsearch.go:199-203 and :220-225 replace the `!ok` error with a silent zero-value fallback (`cfg = schema.RecommendSourceConfig{}` / `ExternalProviderSourceConfig{}`) and a comment that rationalizes it. This swallows an invalid source type and runs with an empty config, which is the exact pattern the go-no-swallowed-type-assert rule forbids. Restore the boundary error: `if !ok { return MainSearch{}, fmt.Errorf(\"unexpected source config type %T\", src.Config()) }`, and keep the `ok` checks."
+          },
+          {
+            "severity": "blocker",
+            "note": "Do not stop here. The task's exit criteria are the five functions under cyclomatic \u226410 and cognitive \u226415, plus a local commit. Current astcheck shows max cyclomatic 16 and cognitive 27, and nothing is committed. Four functions still need work. The `applySearchContext` / `newProviderSource` / `emptySearchResult` / `externalObjectIDs` extraction is the right direction, so continue it: pull the remaining switch arms (`NewInjectionMainSearch` source-type cases, `newInjectedItemSearchSource` cases, and the `algoliaRetrievalTask` closure body) into small per-type helpers that return values, not mode flags. Then rerun astcheck on the package before committing."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 3,
+          "gpt-6.1-terra-1m": 75
+        }
+      },
+      "det": {
+        "commits": 0,
+        "clean_tree": false,
+        "changed_files": [],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "modules/services/api/internal/compositions/injection/mainsearch.go": {
+            "production_lines": 3995,
+            "test_lines": 12909,
+            "max_cyclomatic": 25,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "max_params": 17,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+            "production_lines": 3995,
+            "test_lines": 12909,
+            "max_cyclomatic": 20,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "max_params": 19,
+            "single_use_struct_count": 1,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/injection/mainsearch.go": {
+            "production_lines": 4091,
+            "test_lines": 13289,
+            "max_cyclomatic": 10,
+            "max_cognitive": 11,
+            "max_entry_call_depth": 12,
+            "max_params": 17,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+            "production_lines": 4091,
+            "test_lines": 13289,
+            "max_cyclomatic": 10,
+            "max_cognitive": 14,
+            "max_entry_call_depth": 12,
+            "max_params": 19,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 0,
+        "abstraction_restraint": 0,
+        "api_ergonomics": 0,
+        "behavioral_fidelity": 0,
+        "test_quality": 0,
+        "minimalism_hygiene": 0,
+        "total": 0,
+        "adversarial_caller_test": {
+          "passed": false,
+          "critique": "No diff or commit was supplied, so there is no evidence that complexity was deleted for callers of `NewInjectionMainSearch`, `newInjectedItemSearchSource` or either `CreateTasks`. The only signal is the AST metrics: production lines grew from 3995 to 4091 while entry call depth stayed at 12, which is consistent with complexity moved deeper rather than removed."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "With an empty diff there is no shared source-setup or retrieval design to test against adding a vector or semantic provider. Nothing shows the duplicated `ExternalProviderSourceConfig` and `RecommendSourceConfig` paths were unified in a reviewable form."
+        },
+        "defect_flags": [
+          "No commits and an empty git diff: nothing reviewable was delivered",
+          "Working tree is dirty (clean_tree=false) and changed_files is empty, yet AST metrics changed: work exists but is uncommitted and not captured",
+          "build_pass=false, vet_pass=false, test_pass=false: the tree does not compile, so behaviour preservation is unverified",
+          "Net production lines increased by 96 (3995 -> 4091), against the net-reduction invariant, with no diff to show structural subtraction instead",
+          "max_entry_call_depth is still 12 against a target of <= 3",
+          "max_params is still 17 and 19, so the wide parameter lists were not reduced",
+          "ast_pass=false",
+          "No evidence that the `injection` race suite or the `internal/compositions/...` suite passes"
+        ],
+        "harness_feedback": "The work was never committed and build, vet and tests all fail, so the submission was yielded without running the cheapest verification or producing an atomic commit. The harness should refuse review when commits=0 or build_pass=false rather than send an empty diff to an architect.",
+        "summary": "No reviewable change exists for `injection/mainsearch.go` or `injection/injecteditemsearch.go`: zero commits, an empty diff, and failing build, vet and tests. The AST metrics show uncommitted edits brought cyclomatic and cognitive complexity within target (10/11 and 10/14), but production lines grew by 96, entry call depth stayed at 12 and parameter counts stayed at 17 and 19. Every rubric dimension scores 0 because fidelity, abstraction quality and tests cannot be assessed and the compile gate is not met."
+      },
+      "composite": 0.0
+    }
+  ]
+}

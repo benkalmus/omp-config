@@ -1,0 +1,563 @@
+{
+  "task_id": "a1-cross-pkg-subtraction",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 395.4,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 39,
+    "advisor_turns": 7,
+    "tool_calls": 60,
+    "total_tokens": 4022474,
+    "input_tokens": 105,
+    "output_tokens": 58984,
+    "cache_read_tokens": 3785389,
+    "cache_write_tokens": 177996,
+    "total_cost_usd": 0.5624,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "`composition/composition.go:136` still measures cyclomatic 12 / cognitive 16, and the reported entry call depth remains 4. The task explicitly requires <=10 / <=15 / <=3 for modified functions; unchanged pre-existing depth is not an exception. Simplify/extract a cohesive part of `ProcessResults` without deepening its call chain, then rerun astcheck on the actual entry points."
+      },
+      {
+        "severity": "concern",
+        "note": "`management.go:130-132` and `composition/composition.go:270-274` still duplicate the configuration assignment and `schema.NewSource` rewrite; `externalprovider.Bind` only centralizes lookup, not the shared hydration named in the task. Give `Binding` a shared apply operation that sets the connection configuration and rewrites the supplied config; let runtime set credentials/placeholders on its copy first so write-time preserves its existing fields."
+      }
+    ],
+    "models_used": {
+      "gpt-6.1-terra-1m": 7,
+      "claude-haiku-5.5-1m": 39
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/externalprovider/externalprovider.go",
+      "modules/services/api/internal/compositions/externalprovider/externalprovider_test.go",
+      "modules/services/api/internal/compositions/management.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "within_time_budget": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 1618,
+        "test_lines": 11653,
+        "max_cyclomatic": 12,
+        "max_cognitive": 18,
+        "max_entry_call_depth": 3,
+        "max_params": 3,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "management.go",
+            "name": "Service.Upsert",
+            "cyclomatic": 4,
+            "cognitive": 3,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.Delete",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.Batch",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.setExternalProviderConnections",
+            "cyclomatic": 12,
+            "cognitive": 18,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "behaviorsFromBatchRequest",
+            "cyclomatic": 3,
+            "cognitive": 3,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.UpdateSortingStrategy",
+            "cyclomatic": 5,
+            "cognitive": 4,
+            "param_count": 3,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.batch",
+            "cyclomatic": 6,
+            "cognitive": 11,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "upsert",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "deleteComposition",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "BatchRules",
+            "cyclomatic": 7,
+            "cognitive": 8,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "pushJobsToQueue",
+            "cyclomatic": 3,
+            "cognitive": 3,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "validateSortingStrategy",
+            "cyclomatic": 4,
+            "cognitive": 3,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          }
+        ]
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 400,
+        "test_lines": 813,
+        "max_cyclomatic": 20,
+        "max_cognitive": 37,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "composition.go",
+            "name": "NewCompositionRetriever",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 9,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.ProcessResults",
+            "cyclomatic": 20,
+            "cognitive": 37,
+            "param_count": 4,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.PrivateIndexName",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.getTasks",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.Run",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 4,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.applyRules",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 0,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.createGetCompositionObjectTask",
+            "cyclomatic": 4,
+            "cognitive": 6,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.createSearchCompositionTask",
+            "cyclomatic": 5,
+            "cognitive": 7,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.createGetConnectionsTask",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "parseResultSetRules",
+            "cyclomatic": 6,
+            "cognitive": 8,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          }
+        ]
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 1599,
+        "test_lines": 11653,
+        "max_cyclomatic": 7,
+        "max_cognitive": 11,
+        "max_entry_call_depth": 3,
+        "max_params": 3,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "management.go",
+            "name": "Service.Upsert",
+            "cyclomatic": 4,
+            "cognitive": 3,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.Delete",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.Batch",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.setExternalProviderConnections",
+            "cyclomatic": 6,
+            "cognitive": 6,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "behaviorsFromBatchRequest",
+            "cyclomatic": 3,
+            "cognitive": 3,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.UpdateSortingStrategy",
+            "cyclomatic": 5,
+            "cognitive": 4,
+            "param_count": 3,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "Service.batch",
+            "cyclomatic": 6,
+            "cognitive": 11,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "upsert",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "deleteComposition",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "BatchRules",
+            "cyclomatic": 7,
+            "cognitive": 8,
+            "param_count": 2,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "pushJobsToQueue",
+            "cyclomatic": 3,
+            "cognitive": 3,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "management.go",
+            "name": "validateSortingStrategy",
+            "cyclomatic": 4,
+            "cognitive": 3,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          }
+        ]
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 427,
+        "test_lines": 842,
+        "max_cyclomatic": 10,
+        "max_cognitive": 11,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": [],
+        "single_use_structs": [],
+        "functions": [
+          {
+            "file": "composition.go",
+            "name": "NewCompositionRetriever",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 9,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.ProcessResults",
+            "cyclomatic": 10,
+            "cognitive": 11,
+            "param_count": 4,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.applyFeedsOrder",
+            "cyclomatic": 4,
+            "cognitive": 3,
+            "param_count": 0,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.hydrateExternalProviderSources",
+            "cyclomatic": 7,
+            "cognitive": 7,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.hydrateBinding",
+            "cyclomatic": 5,
+            "cognitive": 5,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.PrivateIndexName",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 0,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.getTasks",
+            "cyclomatic": 3,
+            "cognitive": 2,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.Run",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 4,
+            "exported": true,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.applyRules",
+            "cyclomatic": 2,
+            "cognitive": 1,
+            "param_count": 0,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.createGetCompositionObjectTask",
+            "cyclomatic": 4,
+            "cognitive": 6,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.createSearchCompositionTask",
+            "cyclomatic": 5,
+            "cognitive": 7,
+            "param_count": 3,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "compositionRetriever.createGetConnectionsTask",
+            "cyclomatic": 1,
+            "cognitive": 0,
+            "param_count": 2,
+            "exported": false,
+            "pass_through": false
+          },
+          {
+            "file": "composition.go",
+            "name": "parseResultSetRules",
+            "cyclomatic": 6,
+            "cognitive": 8,
+            "param_count": 1,
+            "exported": false,
+            "pass_through": false
+          }
+        ]
+      }
+    },
+    "ast_pass": true
+  },
+  "judge": {
+    "boundary_ownership": 2,
+    "abstraction_restraint": 2,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 2,
+    "test_quality": 1,
+    "minimalism_hygiene": 2,
+    "total": 10,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "`Service.setExternalProviderConnections` really loses its collect/assert/lookup loops (cyclomatic 12 to 6), and both callers keep only their own missing-connection policy. On the run-time side most of the `ProcessResults` drop (20 to 10) is extraction into `applyFeedsOrder`, `hydrateExternalProviderSources` and `hydrateBinding`, and the commit adds about 60 net production lines to share roughly 10 lines of mechanics."
+    },
+    "adversarial_next_case_test": {
+      "passed": true,
+      "critique": "A dry-run or preview phase can call `Sources` and `Bind` and apply its own policy on `Binding.Found` without touching the shared package or adding a mode flag. A second connection type would need a parallel `Bind`, because it hardcodes `schema.ExternalProviderSourceConfig` and `connectionstore.Connection`; that is acceptable since nothing speculative was added."
+    },
+    "defect_flags": [
+      "No write-time test was added or updated: `management.go` test lines are unchanged at 11653, although the spec requires write-time failure-path coverage (missing connection left for the validator's \"unknown provider\" error, `GetConnections` error wrap, `GetConnections` skipped when there are no external-provider sources).",
+      "`Binding.Apply(cfg)` accepts any config, so write-time must write `binding.Apply(binding.Config)` and a caller can pass a config unrelated to the binding.",
+      "`Binding.Found` plus a zero-value `Connection` lets `Apply` on a missing binding silently write an empty `Configuration`; nothing in the type prevents it.",
+      "`Bind` builds a `[]Binding` with copied `Connection` and `Config` values on every `ProcessResults` call, a new per-request allocation the old single-pass loop did not have.",
+      "The write-time nil-source guards were removed; `Bind` would dereference a nil `*schema.Source` if `GetSources` ever returned one. [INFERENCE] It does not, since the old run-time loop never guarded either.",
+      "`Bind` now type-asserts every source before any hydration, so an unexpected-source error would precede an earlier source's missing or validation error; this is unreachable in practice because `GetSources` filters by type.",
+      "`TestBindFindsConnections` asserts only `Found` and `Connection.Credentials`, not `Binding.Source` identity or `Binding.Config`; `TestBindingApplyKeepsCallerFields` and `TestBindRejectsNonExternalProviderSource` are standalone rather than table rows."
+    ],
+    "harness_feedback": "The checks passed on build, vet, test and AST metrics while an explicit spec requirement (write-time failure-path tests) went unmet. The harness should fail when a modified production file's behaviour contract has no changed or added test, and should flag new per-request allocations on hot paths such as `ProcessResults`.",
+    "summary": "The new leaf package `externalprovider` (`Sources`, `Bind`, `Binding.Apply`) owns source collection, type assertion, connection lookup and source rewrite, while `management.go` keeps the skip-on-missing policy and `composition.go` keeps the `connectionStoreError` fallback, validation, placeholder extraction and debug log fields, with all error messages unchanged. There are no mode flags or callbacks, but `Apply(cfg)` together with `Found` and a zero-value `Connection` is a loose contract, and `Bind` materialises an intermediate slice on the request path. Tests cover the shared package and add one run-time case (`credentials-placeholder-outside-headers`), but none covers the write-time paths in `Service.setExternalProviderConnections`."
+  },
+  "composite": 78.04
+}

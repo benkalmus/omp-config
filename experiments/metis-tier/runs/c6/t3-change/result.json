@@ -1,0 +1,85 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 276.52,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 23,
+    "advisor_turns": 2,
+    "tool_calls": 43,
+    "total_tokens": 1231154,
+    "input_tokens": 77,
+    "output_tokens": 15594,
+    "cache_read_tokens": 1065527,
+    "cache_write_tokens": 149956,
+    "total_cost_usd": 0.461,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "composition.go:201-203 moved the whole external-provider block (about 40 lines) into applyConfigurationReferences, which the task never asked for. The behavior is equivalent (`log` was `logger.GetLogEntry(ctx)`), but CLAUDE.md requires a surgical diff, and the final summary does not mention this move. Disclose it in the handoff, stating that the extraction was needed only to satisfy the astcheck cyclomatic guard, or drop it and keep only the applyFeedsOrder helper."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 2,
+      "gpt-6.1-terra-1m": 23
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 1,
+    "total": 9,
+    "defect_flags": [
+      "Unrequested scope creep: the external-provider block (~45 lines) was extracted into applyConfigurationReferences, unrelated to feedsOrder and not needed to keep ProcessResults complexity flat",
+      "[INFERENCE] applyConfigurationReferences logs via a fresh logger.GetLogEntry(ctx) instead of ProcessResults' local `log`; if that local carried extra fields, the debug log loses them (not verifiable from the diff)",
+      "Non-multifeed rejection is tested for Injection only; Passthrough is not covered (the spec allows either)"
+    ],
+    "harness_feedback": "The AST gate passed although about half of the composition.go churn is an unrequested refactor, so the harness needs a scope check that flags moved or extracted production code outside the specified change. The astcheck totals (85\u219289 production lines) do not match the 102-line composition.go diff, which suggests the metrics cover only one of the two directories.",
+    "summary": "composition.go adds a flat applyFeedsOrder helper that rejects non-multifeed feedsOrder with the exact BadRequestError message and keeps the multifeed validation and assignment, and ValidateFeedsOrder rejects TrimSpace-empty IDs before the duplicate and existence checks with the old messages verbatim. The dash-case table tests are falsifiable (EqualError plus HTTP 400, nil and non-nil feeds maps keyed by the empty or whitespace ID), but the single commit also carries an unrelated applyConfigurationReferences extraction with a changed logger source."
+  },
+  "composite": 80.51
+}

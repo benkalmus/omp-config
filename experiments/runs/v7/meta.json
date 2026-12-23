@@ -1,0 +1,15 @@
+{
+  "workflow_id": "v7",
+  "wave": 2,
+  "hypothesis": "Cross-family hybrid: Claude Sonnet 5.5 leads Terminal-Bench 4.1 (63.9%) for Go architecture planning, then --prewalk delegates mechanical edits and test execution to 251 tok/s Gemini Helium under the strict depth <= 3 AST gate.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/v7",
+  "worktree": "/tmp/omp-cli-bench/worktrees/v7",
+  "branch": "exp/indices-wf-v7",
+  "wall_seconds": 357.8,
+  "exit_code": 0,
+  "cli_args": [
+    "--prewalk",
+    "--prewalk-into",
+    "github-copilot/gemini-helium"
+  ]
+}

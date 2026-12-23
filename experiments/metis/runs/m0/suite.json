@@ -1,0 +1,228 @@
+{
+  "workflow_id": "m0",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/metis/workflows/m0",
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks_total": 3,
+  "tasks_passed": 2,
+  "avg_judge": 9.67,
+  "total_defects": 2,
+  "total_wall_seconds": 1151.78,
+  "total_cost_usd": 2.2255,
+  "total_tokens": 2386209,
+  "avg_composite": 81.15,
+  "tasks": {
+    "t3-change": {
+      "workflow_id": "m0",
+      "task_id": "t3-change",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m0-t3-change",
+      "exit_code": 0,
+      "wall_seconds": 227.17,
+      "telemetry": {
+        "input_tokens": 110984,
+        "output_tokens": 11794,
+        "cache_read_tokens": 610968,
+        "cache_write_tokens": 0,
+        "total_tokens": 733746,
+        "cost_usd": 0.6015,
+        "assistant_turns": 21,
+        "tool_calls": 33,
+        "written_lines": 363,
+        "repeat_reads": 0,
+        "failed_checks": 2,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 21,
+            "tokens": 733746,
+            "cost_usd": 0.60151
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "2e65c51f16 fix(compositions): reject feedsOrder on non-multifeed compositions and empty feed IDs"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 4,
+        "before_ast": {
+          "prod_lines": 85,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 500,
+          "test_lines": 1580,
+          "max_cyclomatic": 18,
+          "max_cognitive": 32,
+          "max_entry_call_depth": 1,
+          "func_param_count": 0,
+          "closure_count": 3,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.25,
+        "net_diff_lines": 290
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "compositionRetriever.applyFeedsOrder cleanly rejects runtime feedsOrder on non-Multifeed compositions with the exact BadRequestError while preserving multifeed behavior, and validator.ValidateFeedsOrder rejects empty/whitespace feed IDs prior to duplicate and existence checks. Table-driven dash-case tests in composition_test.go and multifeed_test.go verify all required paths, and the change lands in one clean atomic commit passing build, vet, test, and astcheck."
+      },
+      "composite_score": 92.79
+    },
+    "t2-feature": {
+      "workflow_id": "m0",
+      "task_id": "t2-feature",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m0-t2-feature",
+      "exit_code": 0,
+      "wall_seconds": 449.73,
+      "telemetry": {
+        "input_tokens": 119205,
+        "output_tokens": 29654,
+        "cache_read_tokens": 693469,
+        "cache_write_tokens": 0,
+        "total_tokens": 842328,
+        "cost_usd": 0.9064,
+        "assistant_turns": 17,
+        "tool_calls": 34,
+        "written_lines": 973,
+        "repeat_reads": 0,
+        "failed_checks": 1,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 17,
+            "tokens": 842328,
+            "cost_usd": 0.90644
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "a741900e3f feat(placeholders): add default-value syntax for custom placeholders"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": 85,
+        "before_ast": {
+          "prod_lines": 421,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "func_param_count": 1
+        },
+        "after_touched_ast": {
+          "prod_lines": 405,
+          "test_lines": 638,
+          "max_cyclomatic": 8,
+          "max_cognitive": 12,
+          "max_entry_call_depth": 3,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.61,
+        "net_diff_lines": 604
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [],
+        "summary": "Cleanly implements ${name:-default} extraction, default resolution, and type-preserving replacement across placeholder.go, resolve.go, and replace.go while preserving backward compatibility and eliminating the walk callback and Extract closure. All validation rules (empty names, reserved placeholders/prefixes, conflicting defaults), immutability guarantees, table-driven dash-case tests, and AST/build/vet/race checks pass in a single atomic commit."
+      },
+      "composite_score": 80.75
+    },
+    "t1-refactor": {
+      "workflow_id": "m0",
+      "task_id": "t1-refactor",
+      "worktree": "/tmp/omp-metis-bench/worktrees/m0-t1-refactor",
+      "exit_code": 0,
+      "wall_seconds": 474.88,
+      "telemetry": {
+        "input_tokens": 100614,
+        "output_tokens": 20831,
+        "cache_read_tokens": 688690,
+        "cache_write_tokens": 0,
+        "total_tokens": 810135,
+        "cost_usd": 0.7176,
+        "assistant_turns": 20,
+        "tool_calls": 26,
+        "written_lines": 583,
+        "repeat_reads": 0,
+        "failed_checks": 1,
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 20,
+            "tokens": 810135,
+            "cost_usd": 0.71761
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "529e53ee17 refactor(compositions): simplify injection validation"
+        ],
+        "clean_tree": true,
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "ast_pass": true,
+        "line_reduction_pass": true,
+        "prod_line_delta": -4,
+        "before_ast": {
+          "prod_lines": 284,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "func_param_count": 0
+        },
+        "after_touched_ast": {
+          "prod_lines": 280,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 0,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": 0
+        },
+        "churn": 1.66,
+        "net_diff_lines": 352
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 9,
+        "defect_flags": [
+          "validateInjectionSource overloads itemKey == \"\" as a main-source sentinel instead of an explicit bool",
+          "validateFacetsParam uses an isFallback boolean flag that branches three times, including skipping facets.Validate()"
+        ],
+        "summary": "Clean atomic refactor of validator/injection.go reducing max cyclomatic/cognitive complexity from 56/93 to 10/14 with a 4-line net reduction while preserving error messages, types, and check ordering. Minor elegance nits remain in the itemKey == \"\" sentinel in validateInjectionSource and the three-branch isFallback flag in validateFacetsParam."
+      },
+      "composite_score": 69.92
+    }
+  }
+}

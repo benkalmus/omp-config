@@ -1,0 +1,106 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 417.74,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 26,
+    "advisor_turns": 3,
+    "tool_calls": 56,
+    "total_tokens": 1548197,
+    "input_tokens": 88,
+    "output_tokens": 18908,
+    "cache_read_tokens": 1359231,
+    "cache_write_tokens": 169970,
+    "total_cost_usd": 0.5552,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "placeholder.go:97 hardcodes `name == \"pagination.page\"` to reject a default, but that literal is not a reserved name or prefix. Also, the error at :98 is duplicated at :102. Fix: a single `isReservedName(name)` helper with one error, and an explicit named set for the spec's `pagination.page` case. Also disclose this deviation in the final report, which currently omits it."
+      },
+      {
+        "severity": "concern",
+        "note": "Final report omits that the feature is not wired end-to-end. Callers still use Resolve only (connectionservice/test.go:56, injection/mainsearch.go:291, injection/injecteditemsearch.go:190, passthrough/passthrough.go:77). So `${x:-d}` passes Extract and validation, then fails at runtime with \"missing value\" unless the caller supplies x, and Replace leaves the literal token in the outgoing request. Either switch those call sites to ExtractDefaults + ResolveWithDefaults, or state explicitly in the report that defaults are inert outside the package."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 26
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/placeholder.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+      "modules/services/api/internal/compositions/placeholders/replace.go",
+      "modules/services/api/internal/compositions/placeholders/replace_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go",
+      "modules/services/api/internal/compositions/placeholders/resolve_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 492,
+      "test_lines": 629,
+      "max_cyclomatic": 8,
+      "max_cognitive": 11,
+      "max_entry_call_depth": 3,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "prod_line_delta": 71,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 9,
+    "defect_flags": [
+      "placeholder.go: `defaultRestrictedNames = []string{\"pagination.page\"}` hard-codes the spec's example literal as a one-element special case instead of a principled reserved rule; `${pagination.offset:-1}` is accepted while `${pagination.page:-1}` is rejected",
+      "placeholder.go addDefault: hand-rolled `reserved` flag loop with break where `slices.ContainsFunc` over `reservedAlgoliaPrefixes` would be flatter",
+      "replace.go: `placeholderName` re-checks the `${` prefix and inner `}` that `placeholderRegex` already guarantees when called from `replaceString`",
+      "replace.go: switching from `strings.Replacer` to regex tokens changes output for malformed nested input (`${a${b}` used to have `${b}` substituted, now left verbatim); unacknowledged, though Extract rejects such input upstream",
+      "placeholder.go: Extract's doc comment lost the malformed-`${` and credentials-outside-headers notes although both behaviors remain",
+      "[INFERENCE] `PlaceholderTemplate` may now be unused in production code after `newStringReplacer` was removed; not verifiable from the diff"
+    ],
+    "harness_feedback": "The spec lists `${pagination.page:-1}` as a reserved example while the code's reserved name appears to be `algPagination.page`, and the deterministic checks cannot tell a principled rule from a literal special case added to satisfy the example. The diff also omits validate.go and the definitions of `reservedPlaceholders`/`reservedAlgoliaPrefixes`, so reserved-name coverage and interaction with existing validation cannot be judged from the provided context.",
+    "summary": "`extract`/`extraction.add`/`addDefault` in placeholder.go strip `:-default`, reject empty names, reserved names and conflicting defaults, while `Resolve` delegates to `ResolveWithDefaults(\u2026, nil)` and `Replace` uses a regex-based `replaceString` plus shared `placeholderName` to keep body raw-type preservation and immutability. Dash-case table tests cover every required scenario, but the hard-coded `defaultRestrictedNames` list and the flag-loop reserved check cost a point on elegance."
+  },
+  "composite": 73.77
+}

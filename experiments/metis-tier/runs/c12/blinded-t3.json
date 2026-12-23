@@ -1,0 +1,36 @@
+{
+  "suite": "round1",
+  "mid_id": "c12",
+  "frontier_id": "m5",
+  "tally": {
+    "mid": 2,
+    "frontier": 0,
+    "tie": 0,
+    "error": 0
+  },
+  "tasks": [
+    {
+      "task_id": "t3-change",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 8,
+          "frontier_score": 6,
+          "rationale": "The production changes are behaviorally equivalent: both add an `applyFeedsOrder` guard. A keeps the helper returning a plain error and applies `cmperrors.BadRequestError` once at the call site in `ProcessResults`. B wraps inside the helper in two places and also deletes the unrelated `// Check that feeds exist.` comment. A's tests are tighter and more falsifiable. Its `TestValidateFeedsOrder` 'with-feeds' cases put the empty or whitespace key in the `feeds` map, which proves the empty check runs before the existence check. `TestApplyFeedsOrderErrors` covers both Injection and Passthrough plus unknown, duplicate and empty feeds, and `TestApplyFeedsOrder` adds a no-override case. B splits each area into success and error functions with copy-pasted constants and builders, including a single-row table in `TestProcessResultsFeedsOrder`. B tests only Injection and uses mixed-case names like `empty-feedID-with-feeds`, which are not strict dash-case."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 9.5,
+          "frontier_score": 7.8,
+          "rationale": "Candidate A keeps error wrapping DRY at the `ProcessResults` boundary via `cmperrors.BadRequestError(err)` instead of repeating it inside `applyFeedsOrder`, and strictly follows dash-case `t.Run` naming across all test tables whereas Candidate B mixes camelCase (`feedsOrder`, `feedID`) into subtest names and uses a single-case table in `TestProcessResultsFeedsOrder`. Candidate A's tests are also leaner and more falsifiable: `TestApplyFeedsOrderErrors` covers both Injection and Passthrough behaviors plus no-override preservation in `TestApplyFeedsOrder`, and `TestValidateFeedsOrder` populates `feeds` with `\"\"` and `\" \\t\\n\"` keys to prove empty/whitespace rejection runs even if matching map keys exist, without B's extra 87 lines of boilerplate or unrelated comment churn in `ValidateFeedsOrder`."
+        }
+      ]
+    }
+  ]
+}

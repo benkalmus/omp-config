@@ -1,0 +1,73 @@
+{
+  "workflow_id": "m2-r1",
+  "task_id": "t1-refactor",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m2-r1-t1-refactor",
+  "exit_code": 0,
+  "wall_seconds": 519.71,
+  "telemetry": {
+    "input_tokens": 117427,
+    "output_tokens": 30051,
+    "cache_read_tokens": 501236,
+    "cache_write_tokens": 0,
+    "total_tokens": 648714,
+    "cost_usd": 0.8782,
+    "assistant_turns": 14,
+    "tool_calls": 21,
+    "written_lines": 1178,
+    "repeat_reads": 0,
+    "failed_checks": 1,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 14,
+        "tokens": 648714,
+        "cost_usd": 0.87823
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "ca3daabc4b refactor(api): simplify injection validator and subtract duplicate checks"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": -16,
+    "before_ast": {
+      "prod_lines": 284,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 268,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 3.68,
+    "net_diff_lines": 320
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 9,
+    "defect_flags": [
+      "Collapsed multi-line signatures in validateInjection and validateInjectionInjectedItem onto ~150-200 char lines and stripped domain comments rather than subtracting the duplicated source nil-config/validate.Validate check in validateInjection",
+      "Removed parseFacets and duplicated the json.Unmarshal facets block in validateInjectionMain and validateMainFacets"
+    ],
+    "summary": "The refactor of validator/injection.go preserves all validation error messages, types, and ordering while meeting every complexity target (max cyclomatic 10, cognitive 14) and passing all checks in one clean commit. Deduplication of source enablement (validateSourceEnabled) and external-provider index checks is solid, though part of the -16 line reduction comes from collapsing long signatures and removing comments while leaving the duplicated source nil-config validation in validateInjection and duplicating json.Unmarshal for facets."
+  },
+  "composite_score": 66.59
+}

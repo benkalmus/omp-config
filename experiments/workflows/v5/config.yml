@@ -1,0 +1,24 @@
+modelRoles:
+  default: github-copilot/gpt-6.2-sol
+  slow: github-copilot/gpt-6.2-sol
+  smol: github-copilot/gemini-helium
+  advisor: "@smol"
+  task: "@smol"
+  plan: "@default"
+  vision: "@default"
+defaultThinkingLevel: high
+prewalk:
+  enabled: true
+  auto: suggest
+advisor:
+  enabled: false
+task:
+  structured: true
+  enableLsp: true
+astGrep:
+  enabled: true
+compaction:
+  experimentalContextManagement: true
+  thresholdPercent: 75
+bash:
+  gitGuard: true

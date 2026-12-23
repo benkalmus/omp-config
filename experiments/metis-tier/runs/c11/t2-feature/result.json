@@ -1,0 +1,108 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 629.27,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 43,
+    "advisor_turns": 4,
+    "tool_calls": 97,
+    "total_tokens": 3507891,
+    "input_tokens": 135,
+    "output_tokens": 34323,
+    "cache_read_tokens": 3111911,
+    "cache_write_tokens": 361522,
+    "total_cost_usd": 1.2885,
+    "astcheck_guard_hits": 3,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 1,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "The defaults feature is unreachable from real configs, and the final report doesn't say so. Evidence: connectionvalidator/configuration.go:validatePlaceholders runs UserSupplied(names) on the stripped names, so `${currency:-USD}` is rejected with \"no value in defaults\" unless Defaults also has `currency`. If it does, the default is shadowed by that explicit value. At runtime, injection/mainsearch.go:291, injection/injecteditemsearch.go:190, passthrough/passthrough.go:77, connectionservice/test.go:56 and sources/http.go still call Resolve, not ResolveWithDefaults, so an unsupplied name fails with \"missing value\". Minimal fix: have validation skip names that ExtractDefaults covers, switch those Resolve sites to ResolveWithDefaults(names, inputs, defaults), and add one connectionvalidator row. Backward compat holds because configs without `:-` are unaffected. If you intend API-only for this task, say so explicitly in the handoff, since \"callers must opt into ResolveWithDefaults\" currently has zero opt-ins."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 4,
+      "gpt-6.1-terra-1m": 43
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": false,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/placeholder.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+      "modules/services/api/internal/compositions/placeholders/replace.go",
+      "modules/services/api/internal/compositions/placeholders/replace_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go",
+      "modules/services/api/internal/compositions/placeholders/resolve_test.go"
+    ],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 502,
+      "test_lines": 651,
+      "max_cyclomatic": 9,
+      "max_cognitive": 11,
+      "max_entry_call_depth": 4,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "prod_line_delta": 81,
+    "line_reduction_pass": true,
+    "ast_pass": false
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 1,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 0,
+    "total": 3,
+    "defect_flags": [
+      "Deterministic checks report build_pass=false, vet_pass=false and test_pass=false, so the spec's verification gate is not met.",
+      "[INFERENCE] Possible build-failure cause: the diff has no import hunks for placeholder.go (new fmt.Errorf, strings.HasPrefix, strings.Index) or resolve.go (new maps.Copy), and replace.go may leave fmt unused after newStringReplacer was deleted.",
+      "max_entry_call_depth rose from 2 to 4, above the spec limit of 3, so ast_pass=false (likely Extract -> extract -> extraction.add -> addDefault).",
+      "clean_tree=false: git status is not clean after the single commit, violating requirement 4.",
+      "addDefault hard-codes the literal \"pagination.page\" to satisfy the spec example instead of deriving it from reservedPlaceholders or reservedAlgoliaPrefixes.",
+      "ResolveWithDefaults silently drops defaults for PaginationPagePlaceholder, PaginationHitsPerPagePlaceholder and CredentialsPlaceholder via an ad hoc switch.",
+      "ResolveWithDefaults copies all of inputs.PlaceholderValues into a new merged map on every call rather than sharing a lookup core with Resolve.",
+      "extract fills a private extraction struct and then unpacks it into a three-value return, and both Extract and ExtractDefaults discard half of the result.",
+      "replaceText and replaceValue use an unexplained magic length 3 and run the regex twice for exact-match body strings.",
+      "Replace switched from strings.Replacer to regex matching, which changes behaviour for malformed or nested text such as ${a${b}} (inner ${b} is no longer substituted); this is not acknowledged.",
+      "Error tests assert only message substrings via ErrorContains, never the offending placeholder name.",
+      "TestReplacePreservesRequest would pass with the production change reverted, and the new tests use want* field names where the existing tables use expected*."
+    ],
+    "harness_feedback": "The harness reports build, vet and test failures and a dirty tree as bare booleans, with no stderr tail or `git status --short` output, so the reviewer cannot tell a real compile error from a harness working-directory problem. It should attach the failing output and block the commit until the gates and astcheck are green after the last edit.",
+    "summary": "The default-value logic in placeholder.go (splitPlaceholder, addDefault, conflict detection) and the regex-based replaceText/replaceValue in replace.go read as broadly correct, but the submission fails build, vet, test and AST checks (call depth 4 > 3) and leaves a dirty tree. addDefault special-cases a \"pagination.page\" literal, and ResolveWithDefaults merges defaults into a copied PlaceholderValues map with a silent reserved-name filter instead of sharing a lookup core with Resolve."
+  },
+  "composite": 7.5
+}

@@ -1,0 +1,89 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 1,
+  "wall_s": 521.94,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 24,
+    "advisor_turns": 2,
+    "tool_calls": 42,
+    "total_tokens": 1595371,
+    "input_tokens": 78,
+    "output_tokens": 28786,
+    "cache_read_tokens": 1431071,
+    "cache_write_tokens": 135436,
+    "total_cost_usd": 0.5723,
+    "astcheck_guard_hits": 4,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 1,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "Commit 34fef0136a strips domain comments from injection.go: the validateInjection doc and the \"Validator cannot reach kind-specific tags, validate each Source explicitly\" rationale (now only a one-line doc on validateInjectionSourceConfigs), \"Check that the injection has only the filter parameters\" in validateInjectionInjectedItem, and \"Recommend sources can also supply fallback parameters\" on validateInjectionFallbackFacets. Restore the why-comments; they are not ceremony. Also drop the redundant `params` arg: validateInjectionItemConstraints(item, ..., mainParams, params) receives item and params, where params == item.Source.Params(). Have the callee call item.Source.Params() and delete the caller's `params :=` line."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 2,
+      "gpt-6.1-terra-1m": 24
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": false,
+    "changed_files": [
+      "modules/services/api/internal/compositions/validator/injection.go",
+      "modules/services/api/internal/compositions/validator/injection_test.go"
+    ],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 280,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 3,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": -4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 0,
+    "total": 4,
+    "defect_flags": [
+      "Deterministic checks report build_pass=false, vet_pass=false and test_pass=false, so requirement 5 is unmet and behavioural invariance is unproven.",
+      "[INFERENCE] The build-failure cause is not visible in the diff; candidates are the removed package-level `allowedMainSources` and `parseFacets` still being referenced elsewhere in the package, or guessed type names (`schema.RawParameters`, `schema.SourceConfig`, `*pb.Composition`) in the new helper signatures.",
+      "clean_tree=false, so requirement 6 (clean `git status --short`) is unmet.",
+      "The -4 line reduction comes mostly from deleting comments and blank lines and inlining `parseFacets`, which now duplicates the `json.Unmarshal` into `schema.Facets` at two call sites.",
+      "Of the four duplications named in requirement 2, only source enablement was merged (`validateInjectionSourceEnabled`): the external-provider index check still exists for both main and items, and the nil-config checks were moved unchanged into `validateInjectionSourceConfigs`.",
+      "`validateInjectionItemConstraints` takes five parameters and mixes key/position uniqueness with highlight/enableABTest param matching; the split from `validateInjectionItemParams` looks driven by the complexity metric rather than by concern.",
+      "The flat distinct `switch` was replaced by a nested if / else-if chain, `max` shadows the builtin, and the main-index check is a 150+ character line with an unchecked type assertion.",
+      "Explanatory comments were removed without need: the `validateInjection` doc comment, the invariant checklist above the item loop, and the reason `validate.Validate` cannot reach the Source tags.",
+      "[INFERENCE] The new tests use `new(true)` and `new(uint64(0))`, which need Go 1.26; this may be why vet and test fail if the module targets an older version."
+    ],
+    "harness_feedback": "The harness reports build, vet and test as bare booleans with no compiler or test output and does not list the dirty files, so a reviewer cannot tell an agent-caused break from an environment problem. It should include the first lines of stderr and the `git status --short` output, and the line-count gate should exclude comment and blank-line deletions.",
+    "summary": "Read statically, `injection.go` keeps the original check order and error strings while splitting `validateInjection` into helpers (max cyclomatic 56 to 10), and the two new dash-case cases in `injection_test.go` pin the enablement-before-index and main-index-before-limit orderings. However, the deterministic checks show build, vet and tests failing and a dirty tree, and the line reduction relies on comment deletion and inlining `parseFacets` rather than removing the duplications the spec named."
+  },
+  "composite": 10.0
+}

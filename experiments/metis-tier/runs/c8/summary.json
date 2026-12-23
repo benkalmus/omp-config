@@ -1,0 +1,263 @@
+{
+  "id": "c8",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 612.65,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 28,
+        "advisor_turns": 1,
+        "tool_calls": 46,
+        "total_tokens": 2075270,
+        "input_tokens": 172417,
+        "output_tokens": 36349,
+        "cache_read_tokens": 1814145,
+        "cache_write_tokens": 52359,
+        "total_cost_usd": 0.2552,
+        "astcheck_guard_hits": 2,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 1,
+          "mai-code-2": 28
+        }
+      },
+      "det": {
+        "commits": 0,
+        "clean_tree": false,
+        "changed_files": [],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 240,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 13,
+          "max_entry_call_depth": 0,
+          "max_params": 6,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": -44,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 0,
+        "no_silent_fallbacks": 0,
+        "test_quality_falsifiability": 0,
+        "commit_hygiene": 0,
+        "total": 0,
+        "defect_flags": [
+          "No commits landed (spec requires exactly 1 atomic commit)",
+          "Working tree is dirty (clean_tree=false)",
+          "Empty git diff and empty changed_files: no reviewable change to validator/injection.go",
+          "go build failed (build_pass=false)",
+          "go vet failed (vet_pass=false)",
+          "go test failed (test_pass=false)",
+          "Behavioral invariance of error messages, cmperrors.IndexNotFoundError and check ordering cannot be verified without a diff",
+          "after_ast max_params rose from 5 to 6, suggesting a wider helper signature in the uncommitted state",
+          "No test changes visible; falsifiability cannot be assessed"
+        ],
+        "harness_feedback": "The AST metrics report a 44-line reduction while the diff and changed_files are empty and build/vet/test all fail, so the harness measured a working-tree state it never captured as a diff. It should diff the working tree (including untracked files) when there are zero commits, and include build/test failure output so a broken run can be told apart from a broken check environment.",
+        "summary": "Nothing was delivered for review: zero commits, a dirty tree, an empty diff for validator/injection.go, and failing build, vet and test checks. The AST improvements (cyclomatic 56 to 10, cognitive 93 to 13, 284 to 240 lines) are unsupported by any visible code, so every rubric dimension scores 0."
+      },
+      "composite": 0.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 1,
+      "wall_s": 608.42,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 32,
+        "advisor_turns": 1,
+        "tool_calls": 73,
+        "total_tokens": 2007048,
+        "input_tokens": 178219,
+        "output_tokens": 35087,
+        "cache_read_tokens": 1715841,
+        "cache_write_tokens": 77901,
+        "total_cost_usd": 0.2685,
+        "astcheck_guard_hits": 8,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 1,
+          "mai-code-2": 32
+        }
+      },
+      "det": {
+        "commits": 0,
+        "clean_tree": false,
+        "changed_files": [],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 480,
+          "test_lines": 671,
+          "max_cyclomatic": 12,
+          "max_cognitive": 18,
+          "max_entry_call_depth": 4,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 59,
+        "line_reduction_pass": true,
+        "ast_pass": false
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 0,
+        "no_silent_fallbacks": 0,
+        "test_quality_falsifiability": 0,
+        "commit_hygiene": 0,
+        "total": 0,
+        "defect_flags": [
+          "no commits landed; spec requires 1 atomic commit",
+          "dirty working tree (clean_tree=false)",
+          "empty git diff: no reviewable change, so no requirement (Extract default stripping, ExtractDefaults, ResolveWithDefaults, Replace) can be verified",
+          "go build fails",
+          "go vet fails",
+          "go test fails",
+          "ast_pass=false: max_cyclomatic 12 (>10), max_cognitive 18 (>15, up from 17), max_entry_call_depth 4 (>3, up from 2)",
+          "evidence inconsistency: changed_files is empty yet after_ast shows +59 production lines and +215 test lines, so uncommitted work exists but was not captured"
+        ],
+        "harness_feedback": "The harness captured an empty diff and empty changed_files while the AST metrics show uncommitted work (+59 production, +215 test lines), so it should diff the working tree (including untracked files) against the base when there are no commits. It also reports build/vet/test as bare booleans; including the failure output would distinguish a broken implementation from an environment or path error.",
+        "summary": "Nothing was committed and the diff is empty, so none of the required placeholders changes (Extract, ExtractDefaults, ResolveWithDefaults, Replace) can be reviewed, and build, vet and tests all fail. The AST metrics for the uncommitted tree also breach the spec's limits (cyclomatic 12, cognitive 18, entry call depth 4), so every rubric dimension scores 0."
+      },
+      "composite": 0.0
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 470.12,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 55,
+        "advisor_turns": 2,
+        "tool_calls": 113,
+        "total_tokens": 3410224,
+        "input_tokens": 293526,
+        "output_tokens": 22966,
+        "cache_read_tokens": 2968569,
+        "cache_write_tokens": 125163,
+        "total_cost_usd": 0.4724,
+        "astcheck_guard_hits": 10,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 1,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "CLAUDE.md \"Tests\" says `assert` for expectations and `require` only for setup/preconditions, but both new blocks use `require` for the expectation: validator/multifeed_test.go:436 `require.EqualError(t, err, \"feedID cannot be empty\")` and composition/composition_test.go:513 `require.EqualError(t, err, tc.wantErr)`. Switch those to `assert.EqualError` (keep `require` for Run/ProcessResults setup and the `require.ErrorAs`/`require.True` preconditions), then `git commit --amend --no-edit` the local, unpushed commit 4b40767703."
+          }
+        ],
+        "models_used": {
+          "gpt-6.1-terra-1m": 9,
+          "claude-haiku-5.5-1m": 2,
+          "mai-code-2": 46
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 89,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [
+          "composition_test.go: local variable `composition` shadows the imported `composition` package inside the subtest closure",
+          "multifeed_test.go: no case such as [\"\", \"\"] pins the empty-ID check ahead of the duplicate check",
+          "composition_test.go: only Injection is covered for the non-multifeed rejection; Passthrough is untested (the spec allows either)"
+        ],
+        "harness_feedback": "The AST metrics are aggregated with no per-function or per-directory breakdown, so the max_cognitive rise from 8 to 10 (probably the required in-loop check in ValidateFeedsOrder) cannot be attributed, yet ast_pass is true. test_lines is 0 and nothing evidences the `-race` or per-directory astcheck runs, so the test-side checks and requirement 4 rest on trust.",
+        "summary": "ProcessResults now delegates to a flat `applyFeedsOrder` helper that returns the exact non-multifeed error, wrapped once in `BadRequestError`, with the multifeed validate-and-assign path unchanged; `ValidateFeedsOrder` gains the `strings.TrimSpace` guard before the duplicate and existence checks, with the old messages kept verbatim. The dash-case table tests assert the exact error strings and the 400 status, and the rejection and empty-ID cases would fail on revert, all in one in-scope commit."
+      },
+      "composite": 76.84
+    }
+  ]
+}

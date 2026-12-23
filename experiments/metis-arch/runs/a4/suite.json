@@ -1,0 +1,1111 @@
+{
+  "workflow_id": "a4",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/metis-arch/workflows/a4",
+  "implementer_model": "github-copilot/gemini-4-neon-1m:medium",
+  "judge_model": "github-copilot/claude-fable-5.2:high",
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks_total": 3,
+  "tasks_passed": 0,
+  "adv_passed": 2,
+  "avg_judge": 8.33,
+  "total_defects": 24,
+  "total_wall_seconds": 1286.05,
+  "total_cost_usd": 4.4558,
+  "total_tokens": 6021416,
+  "avg_composite": 58.14,
+  "tasks": {
+    "a3-open-api-feature": {
+      "workflow_id": "a4",
+      "task_id": "a3-open-api-feature",
+      "implementer_model": "github-copilot/gemini-4-neon-1m:medium",
+      "judge_model": "github-copilot/claude-fable-5.2:high",
+      "worktree": "/tmp/omp-metis-arch/worktrees/a4-a3-open-api-feature",
+      "exit_code": 0,
+      "wall_seconds": 287.39,
+      "telemetry": {
+        "input_tokens": 166647,
+        "output_tokens": 21769,
+        "cache_read_tokens": 696738,
+        "cache_write_tokens": 0,
+        "total_tokens": 885154,
+        "cost_usd": 0.931,
+        "assistant_turns": 27,
+        "tool_calls": 39,
+        "written_lines": 510,
+        "repeat_reads": 0,
+        "failed_checks": 1,
+        "astcheck_guard_hits": 1,
+        "advisor_notes_count": 1,
+        "advisor_notes": [
+          "No advice needed."
+        ],
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 27,
+            "tokens": 885154,
+            "cost_usd": 0.93101
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "15c23369ce feat(placeholders): add diagnostic Preview API"
+        ],
+        "clean_tree": true,
+        "changed_go_files": [
+          "modules/services/api/internal/compositions/placeholders/preview.go",
+          "modules/services/api/internal/compositions/placeholders/preview_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "gofmt_clean": true,
+        "ast_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/placeholders": {
+            "prod_lines": 421,
+            "test_lines": 456,
+            "func_count": 13,
+            "max_cyclomatic": 12,
+            "max_cognitive": 17,
+            "max_entry_call_depth": 2,
+            "func_param_count": 1,
+            "closure_count": 2,
+            "pass_through_count": 0,
+            "spaced_subtests": 1,
+            "hotspots": [
+              {
+                "file": "placeholder.go",
+                "name": "Extract",
+                "lines": 38,
+                "cyc": 12,
+                "cog": 17,
+                "pass_through": false
+              },
+              {
+                "file": "replace.go",
+                "name": "replaceValue",
+                "lines": 30,
+                "cyc": 9,
+                "cog": 11,
+                "pass_through": false
+              },
+              {
+                "file": "placeholder.go",
+                "name": "walk",
+                "lines": 19,
+                "cyc": 8,
+                "cog": 11,
+                "pass_through": false
+              },
+              {
+                "file": "resolve.go",
+                "name": "queryParamsToMap",
+                "lines": 34,
+                "cyc": 8,
+                "cog": 9,
+                "pass_through": false
+              },
+              {
+                "file": "validate.go",
+                "name": "Validate",
+                "lines": 20,
+                "cyc": 6,
+                "cog": 10,
+                "pass_through": false
+              }
+            ]
+          }
+        },
+        "after_touched_ast": {
+          "has_errors": false,
+          "max_cyclomatic": 8,
+          "max_cognitive": 9,
+          "max_entry_call_depth": 3,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "func_param_count": 0,
+          "closure_count": 0,
+          "per_file": {
+            "modules/services/api/internal/compositions/placeholders/preview.go": {
+              "prod_lines": 535,
+              "test_lines": 776,
+              "func_count": 5,
+              "max_cyclomatic": 7,
+              "max_cognitive": 9,
+              "max_entry_call_depth": 3,
+              "func_param_count": 0,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": [
+                {
+                  "file": "preview.go",
+                  "name": "cloneValue",
+                  "lines": 24,
+                  "cyc": 7,
+                  "cog": 9,
+                  "pass_through": false
+                },
+                {
+                  "file": "preview.go",
+                  "name": "Preview",
+                  "lines": 25,
+                  "cyc": 5,
+                  "cog": 4,
+                  "pass_through": false
+                },
+                {
+                  "file": "preview.go",
+                  "name": "unusedKeys",
+                  "lines": 10,
+                  "cyc": 3,
+                  "cog": 3,
+                  "pass_through": false
+                },
+                {
+                  "file": "preview.go",
+                  "name": "cloneMap",
+                  "lines": 7,
+                  "cyc": 2,
+                  "cog": 1,
+                  "pass_through": false
+                },
+                {
+                  "file": "preview.go",
+                  "name": "PreviewResult.Complete",
+                  "lines": 3,
+                  "cyc": 1,
+                  "cog": 0,
+                  "pass_through": false
+                }
+              ]
+            },
+            "modules/services/api/internal/compositions/placeholders/preview_test.go": {
+              "prod_lines": 535,
+              "test_lines": 776,
+              "func_count": 0,
+              "max_cyclomatic": 0,
+              "max_cognitive": 0,
+              "max_entry_call_depth": 3,
+              "func_param_count": 0,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": []
+            },
+            "modules/services/api/internal/compositions/placeholders/resolve.go": {
+              "prod_lines": 535,
+              "test_lines": 776,
+              "func_count": 3,
+              "max_cyclomatic": 8,
+              "max_cognitive": 9,
+              "max_entry_call_depth": 3,
+              "func_param_count": 0,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": [
+                {
+                  "file": "resolve.go",
+                  "name": "queryParamsToMap",
+                  "lines": 34,
+                  "cyc": 8,
+                  "cog": 9,
+                  "pass_through": false
+                },
+                {
+                  "file": "resolve.go",
+                  "name": "resolveAll",
+                  "lines": 26,
+                  "cyc": 4,
+                  "cog": 4,
+                  "pass_through": false
+                },
+                {
+                  "file": "resolve.go",
+                  "name": "Resolve",
+                  "lines": 10,
+                  "cyc": 3,
+                  "cog": 2,
+                  "pass_through": false
+                }
+              ]
+            }
+          }
+        },
+        "churn": 1.15,
+        "net_diff_lines": 444
+      },
+      "judge": {
+        "boundary_ownership": 2,
+        "abstraction_restraint": 2,
+        "api_ergonomics": 1,
+        "behavioral_fidelity": 2,
+        "test_quality": 2,
+        "minimalism_hygiene": 1,
+        "total": 10,
+        "adversarial_caller_test": {
+          "passed": true,
+          "critique": "One `Preview(config, inputs)` call replaces the caller-side Extract\u2192Validate\u2192Resolve\u2192Replace loop and returns Resolved, Missing, Unused and the rendered Request together. Lookup precedence stays in one place because `Resolve` now delegates to `resolveAll`."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "`resolveAll` flattens every source into one `allValues` map and `PreviewResult.Resolved` is a bare `map[string]any`, so provenance is lost before Preview sees it; adding it means a breaking change to the value type or a parallel map. Redaction has no hook either: the raw credential appears in both `Resolved[\"credentials.authKey\"]` and the rendered `Request.Headers`."
+        },
+        "defect_flags": [
+          "`unusedKeys` uses `slices.BinarySearch` on Extract's output and `PreviewResult.Missing` is documented as sorted, but neither is sorted in `Preview`; both rely on an unstated guarantee that `Extract` returns sorted names, while `resolveAll`'s own comment says 'input order'",
+          "Incompleteness is signalled twice (`Complete()` and `Request == nil`), and exported fields let the two disagree",
+          "`cloneValue` only deep-copies `map[string]any` and `[]any`; other reference types (`[]string`, `map[string]string`, pointers) in `PlaceholderValues` still alias the caller's data, so the isolation is partial",
+          "The resolved map is deep-cloned twice per call (once for `Resolved`, once for `Replace`), and `cloneMap` duplicates the map branch of `cloneValue`; the spec only requires not mutating inputs",
+          "Preview returns the plaintext credential in `Resolved` with no redaction",
+          "`Resolve` now builds the full missing slice only to report `missing[0]` (behaviour-preserving, small extra allocation on the error path)"
+        ],
+        "harness_feedback": "The diff exposes a habit of leaning on an upstream helper's implicit ordering instead of enforcing it locally, and of reading 'never mutate inputs' as 'deep-clone outputs'. That added about 30 lines of partial clone machinery and a test that checks output isolation beyond what the spec asks.",
+        "summary": "`preview.go` adds a compact `Preview`/`PreviewResult` that reuses `Extract`, `Validate`, `Replace` and a new `resolveAll` extracted in `resolve.go`, keeping `Resolve`'s signature and first-missing error message unchanged with all functions well under the complexity limits. Tests in `preview_test.go` are table-driven, dash-case, and assert full observable state including precedence, explicit-nil values and error messages. Weak points are the hidden dependence on `Extract` returning sorted names (for `unusedKeys` and `Missing`), the redundant and partial `cloneMap`/`cloneValue` double clone, and a flattened `map[string]any` result that cannot carry provenance or redaction without a breaking change."
+      },
+      "composite_score": 72.26
+    },
+    "a1-cross-pkg-subtraction": {
+      "workflow_id": "a4",
+      "task_id": "a1-cross-pkg-subtraction",
+      "implementer_model": "github-copilot/gemini-4-neon-1m:medium",
+      "judge_model": "github-copilot/claude-fable-5.2:high",
+      "worktree": "/tmp/omp-metis-arch/worktrees/a4-a1-cross-pkg-subtraction",
+      "exit_code": 0,
+      "wall_seconds": 352.33,
+      "telemetry": {
+        "input_tokens": 231184,
+        "output_tokens": 28504,
+        "cache_read_tokens": 1909483,
+        "cache_write_tokens": 0,
+        "total_tokens": 2169171,
+        "cost_usd": 1.4075,
+        "assistant_turns": 44,
+        "tool_calls": 48,
+        "written_lines": 776,
+        "repeat_reads": 0,
+        "failed_checks": 1,
+        "astcheck_guard_hits": 1,
+        "advisor_notes_count": 20,
+        "advisor_notes": [
+          "I will stay silent while the agent reviews its diff and commits locally.",
+          "I will stay silent while the agent includes `external_provider_test.go` in its commit.",
+          "I will stay silent as the commit is clean and complete.",
+          "No advice needed; the task is complete and all invariants and verification checks were met cleanly."
+        ],
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 44,
+            "tokens": 2169171,
+            "cost_usd": 1.40757
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "717edd62d7 refactor(compositions): unify external-provider source hydration"
+        ],
+        "clean_tree": true,
+        "changed_go_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/composition/external_provider.go",
+          "modules/services/api/internal/compositions/composition/external_provider_test.go",
+          "modules/services/api/internal/compositions/management.go",
+          "modules/services/api/internal/compositions/rules.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "gofmt_clean": true,
+        "ast_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/management.go": {
+            "prod_lines": 21734,
+            "test_lines": 47610,
+            "func_count": 34,
+            "max_cyclomatic": 12,
+            "max_cognitive": 18,
+            "max_entry_call_depth": 12,
+            "func_param_count": 0,
+            "closure_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": 0,
+            "hotspots": [
+              {
+                "file": "management.go",
+                "name": "Service.setExternalProviderConnections",
+                "lines": 47,
+                "cyc": 12,
+                "cog": 18,
+                "pass_through": false
+              },
+              {
+                "file": "connectionstore/management.go",
+                "name": "mapConfigurationError",
+                "lines": 27,
+                "cyc": 8,
+                "cog": 9,
+                "pass_through": false
+              },
+              {
+                "file": "connectionstore/management.go",
+                "name": "DBClient.ListConfigurations",
+                "lines": 38,
+                "cyc": 7,
+                "cog": 10,
+                "pass_through": false
+              },
+              {
+                "file": "connectionstore/management.go",
+                "name": "DBClient.ListCredentials",
+                "lines": 38,
+                "cyc": 7,
+                "cog": 10,
+                "pass_through": false
+              },
+              {
+                "file": "connectionstore/management.go",
+                "name": "mapCredentialError",
+                "lines": 27,
+                "cyc": 7,
+                "cog": 9,
+                "pass_through": false
+              }
+            ]
+          },
+          "modules/services/api/internal/compositions/composition/composition.go": {
+            "prod_lines": 400,
+            "test_lines": 813,
+            "func_count": 10,
+            "max_cyclomatic": 20,
+            "max_cognitive": 37,
+            "max_entry_call_depth": 4,
+            "func_param_count": 0,
+            "closure_count": 3,
+            "pass_through_count": 0,
+            "spaced_subtests": 0,
+            "hotspots": [
+              {
+                "file": "composition.go",
+                "name": "compositionRetriever.ProcessResults",
+                "lines": 114,
+                "cyc": 20,
+                "cog": 37,
+                "pass_through": false
+              },
+              {
+                "file": "composition.go",
+                "name": "parseResultSetRules",
+                "lines": 30,
+                "cyc": 6,
+                "cog": 8,
+                "pass_through": false
+              },
+              {
+                "file": "composition.go",
+                "name": "compositionRetriever.createSearchCompositionTask",
+                "lines": 26,
+                "cyc": 5,
+                "cog": 7,
+                "pass_through": false
+              },
+              {
+                "file": "composition.go",
+                "name": "compositionRetriever.createGetCompositionObjectTask",
+                "lines": 22,
+                "cyc": 4,
+                "cog": 6,
+                "pass_through": false
+              },
+              {
+                "file": "composition.go",
+                "name": "compositionRetriever.getTasks",
+                "lines": 17,
+                "cyc": 3,
+                "cog": 2,
+                "pass_through": false
+              }
+            ]
+          }
+        },
+        "after_touched_ast": {
+          "has_errors": false,
+          "max_cyclomatic": 10,
+          "max_cognitive": 11,
+          "max_entry_call_depth": 12,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "func_param_count": 1,
+          "closure_count": 3,
+          "per_file": {
+            "modules/services/api/internal/compositions/composition/composition.go": {
+              "prod_lines": 504,
+              "test_lines": 1080,
+              "func_count": 11,
+              "max_cyclomatic": 10,
+              "max_cognitive": 11,
+              "max_entry_call_depth": 4,
+              "func_param_count": 0,
+              "closure_count": 3,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": [
+                {
+                  "file": "composition.go",
+                  "name": "compositionRetriever.ProcessResults",
+                  "lines": 73,
+                  "cyc": 10,
+                  "cog": 11,
+                  "pass_through": false
+                },
+                {
+                  "file": "composition.go",
+                  "name": "parseResultSetRules",
+                  "lines": 30,
+                  "cyc": 6,
+                  "cog": 8,
+                  "pass_through": false
+                },
+                {
+                  "file": "composition.go",
+                  "name": "compositionRetriever.createSearchCompositionTask",
+                  "lines": 26,
+                  "cyc": 5,
+                  "cog": 7,
+                  "pass_through": false
+                },
+                {
+                  "file": "composition.go",
+                  "name": "compositionRetriever.createGetCompositionObjectTask",
+                  "lines": 22,
+                  "cyc": 4,
+                  "cog": 6,
+                  "pass_through": false
+                },
+                {
+                  "file": "composition.go",
+                  "name": "compositionRetriever.applyFeedsOrder",
+                  "lines": 14,
+                  "cyc": 4,
+                  "cog": 3,
+                  "pass_through": false
+                }
+              ]
+            },
+            "modules/services/api/internal/compositions/composition/composition_test.go": {
+              "prod_lines": 504,
+              "test_lines": 1080,
+              "func_count": 0,
+              "max_cyclomatic": 0,
+              "max_cognitive": 0,
+              "max_entry_call_depth": 4,
+              "func_param_count": 0,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": []
+            },
+            "modules/services/api/internal/compositions/composition/external_provider.go": {
+              "prod_lines": 504,
+              "test_lines": 1080,
+              "func_count": 5,
+              "max_cyclomatic": 8,
+              "max_cognitive": 11,
+              "max_entry_call_depth": 4,
+              "func_param_count": 0,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": [
+                {
+                  "file": "external_provider.go",
+                  "name": "compositionRetriever.hydrateExternalProviderSources",
+                  "lines": 20,
+                  "cyc": 8,
+                  "cog": 9,
+                  "pass_through": false
+                },
+                {
+                  "file": "external_provider.go",
+                  "name": "collectExternalProviderSources",
+                  "lines": 22,
+                  "cyc": 6,
+                  "cog": 11,
+                  "pass_through": false
+                },
+                {
+                  "file": "external_provider.go",
+                  "name": "HydrateExternalProviderConfigurations",
+                  "lines": 25,
+                  "cyc": 6,
+                  "cog": 6,
+                  "pass_through": false
+                },
+                {
+                  "file": "external_provider.go",
+                  "name": "compositionRetriever.lookupConnection",
+                  "lines": 10,
+                  "cyc": 3,
+                  "cog": 2,
+                  "pass_through": false
+                },
+                {
+                  "file": "external_provider.go",
+                  "name": "hydrateRuntimeExternalProviderSource",
+                  "lines": 25,
+                  "cyc": 3,
+                  "cog": 2,
+                  "pass_through": false
+                }
+              ]
+            },
+            "modules/services/api/internal/compositions/composition/external_provider_test.go": {
+              "prod_lines": 504,
+              "test_lines": 1080,
+              "func_count": 0,
+              "max_cyclomatic": 0,
+              "max_cognitive": 0,
+              "max_entry_call_depth": 4,
+              "func_param_count": 0,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": []
+            },
+            "modules/services/api/internal/compositions/management.go": {
+              "prod_lines": 21789,
+              "test_lines": 47877,
+              "func_count": 33,
+              "max_cyclomatic": 8,
+              "max_cognitive": 11,
+              "max_entry_call_depth": 12,
+              "func_param_count": 0,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": [
+                {
+                  "file": "connectionstore/management.go",
+                  "name": "mapConfigurationError",
+                  "lines": 27,
+                  "cyc": 8,
+                  "cog": 9,
+                  "pass_through": false
+                },
+                {
+                  "file": "connectionstore/management.go",
+                  "name": "DBClient.ListConfigurations",
+                  "lines": 38,
+                  "cyc": 7,
+                  "cog": 10,
+                  "pass_through": false
+                },
+                {
+                  "file": "connectionstore/management.go",
+                  "name": "DBClient.ListCredentials",
+                  "lines": 38,
+                  "cyc": 7,
+                  "cog": 10,
+                  "pass_through": false
+                },
+                {
+                  "file": "connectionstore/management.go",
+                  "name": "mapCredentialError",
+                  "lines": 27,
+                  "cyc": 7,
+                  "cog": 9,
+                  "pass_through": false
+                },
+                {
+                  "file": "management.go",
+                  "name": "BatchRules",
+                  "lines": 50,
+                  "cyc": 7,
+                  "cog": 8,
+                  "pass_through": false
+                }
+              ]
+            },
+            "modules/services/api/internal/compositions/rules.go": {
+              "prod_lines": 21789,
+              "test_lines": 47877,
+              "func_count": 7,
+              "max_cyclomatic": 8,
+              "max_cognitive": 7,
+              "max_entry_call_depth": 12,
+              "func_param_count": 1,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": [
+                {
+                  "file": "rules.go",
+                  "name": "Service.BatchRules",
+                  "lines": 57,
+                  "cyc": 8,
+                  "cog": 7,
+                  "pass_through": false
+                },
+                {
+                  "file": "rules.go",
+                  "name": "Service.GetRule",
+                  "lines": 49,
+                  "cyc": 7,
+                  "cog": 6,
+                  "pass_through": false
+                },
+                {
+                  "file": "rules.go",
+                  "name": "Service.search",
+                  "lines": 23,
+                  "cyc": 5,
+                  "cog": 7,
+                  "pass_through": false
+                },
+                {
+                  "file": "rules.go",
+                  "name": "Service.UpsertRule",
+                  "lines": 53,
+                  "cyc": 5,
+                  "cog": 4,
+                  "pass_through": false
+                },
+                {
+                  "file": "rules.go",
+                  "name": "batchCompositionRuleBehaviors",
+                  "lines": 9,
+                  "cyc": 3,
+                  "cog": 3,
+                  "pass_through": false
+                }
+              ]
+            }
+          }
+        },
+        "churn": 1.45,
+        "net_diff_lines": 534
+      },
+      "judge": {
+        "boundary_ownership": 1,
+        "abstraction_restraint": 2,
+        "api_ergonomics": 1,
+        "behavioral_fidelity": 2,
+        "test_quality": 1,
+        "minimalism_hygiene": 2,
+        "total": 9,
+        "adversarial_caller_test": {
+          "passed": true,
+          "critique": "`ProcessResults` drops from cyc 20/cog 37 to 10/11, and `Service.setExternalProviderConnections` is deleted outright with its four call sites calling `composition.HydrateExternalProviderConfigurations` directly, no wrapper. However, only the walk and type-assert (`collectExternalProviderSources`) are shared; the lookup and `*src.target = schema.NewSource(src.cfg)` rewrite still exist in two hand-written loops, and the hydration logic grew from roughly 97 to 131 production lines."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "A third phase (dry-run or preview) gets only the collector and must hand-write a third loop with its own missing-connection policy and rewrite, again inside the run-time `composition` package. A second connection type would need a parallel struct and collector, because `externalProviderSource` and `collectExternalProviderSources` are hard-wired to `schema.ExternalProviderSourceConfig`."
+        },
+        "defect_flags": [
+          "Layer placement: write-time `HydrateExternalProviderConfigurations` is exported from the run-time retriever package `composition`, and its doc comment encodes knowledge of the write-time validator's unknown-provider behaviour.",
+          "Partial deduplication: connection lookup and source rewrite remain duplicated between `HydrateExternalProviderConfigurations` and `hydrateRuntimeExternalProviderSource`; only collection and type-assertion are shared.",
+          "Error precedence changed: the type-assert now runs before `GetConnections` at write-time and before the 'none were provided' BadRequest at run-time. This is practically unreachable, but the task required it preserved.",
+          "[INFERENCE] `hydrateExternalProviderSources` re-derives `logger.GetLogEntry(ctx)` instead of reusing the `log` from `ProcessResults`; if that entry carried extra fields, the debug line loses them. The diff does not show how `log` was built.",
+          "`TestHydrateExternalProviderConfigurations` asserts only `Configuration.ID`, not the full hydrated configuration or that `Index`/`ConfigurationID` survive.",
+          "No Service-level write-time test pins the `unknown provider %q` validator path end to end, and the run-time unexpected-source path is untested.",
+          "The run-time test body branches on `wantBadRequest`, with an implicit `ErrorIs(tc.connectionStoreError)` fallthrough, instead of using explicit per-case expectations.",
+          "Naming asymmetry: the two modes are distinguished only by 'Configurations' vs 'Sources' (`HydrateExternalProviderConfigurations` vs `hydrateExternalProviderSources`/`hydrateRuntimeExternalProviderSource`)."
+        ],
+        "harness_feedback": "The checks reward splitting functions under complexity thresholds but cannot tell whether duplication was removed or relocated, and they do not check package dependency direction or log-context equivalence. A check for placement (write-time code in a run-time package) and a required Service-level test for the write-time failure path would close the gap.",
+        "summary": "The commit adds `composition/external_provider.go`, sharing `collectExternalProviderSources` between the exported write-time `HydrateExternalProviderConfigurations` and the run-time `compositionRetriever.hydrateExternalProviderSources`. It deletes `Service.setExternalProviderConnections` and brings `ProcessResults` down to cyc 10, with no callbacks, mode flags or pass-through wrappers. Error messages, error types and the `connectionStoreError` fallback are preserved, but the write-time concern now sits in the run-time package, the lookup and rewrite are still written twice, and the tests assert only part of the hydrated state with no Service-level write-time coverage."
+      },
+      "composite_score": 64.53
+    },
+    "a2-source-dispatch-design": {
+      "workflow_id": "a4",
+      "task_id": "a2-source-dispatch-design",
+      "implementer_model": "github-copilot/gemini-4-neon-1m:medium",
+      "judge_model": "github-copilot/claude-fable-5.2:high",
+      "worktree": "/tmp/omp-metis-arch/worktrees/a4-a2-source-dispatch-design",
+      "exit_code": 0,
+      "wall_seconds": 646.33,
+      "telemetry": {
+        "input_tokens": 244908,
+        "output_tokens": 65608,
+        "cache_read_tokens": 2656575,
+        "cache_write_tokens": 0,
+        "total_tokens": 2967091,
+        "cost_usd": 2.1173,
+        "assistant_turns": 39,
+        "tool_calls": 34,
+        "written_lines": 3079,
+        "repeat_reads": 0,
+        "failed_checks": 3,
+        "astcheck_guard_hits": 2,
+        "advisor_notes_count": 19,
+        "advisor_notes": [
+          "No advice needed; all tests passed and the agent is continuing verification.",
+          "No advice needed yet; waiting for agent's reaction to the `astcheck` output (notably the +216 production lines).",
+          "No advice needed; the refactor is clean, well-tested, and committed.",
+          "No advice needed; task is complete and cleanly verified."
+        ],
+        "models_used": {
+          "gemini-4-neon-1m": {
+            "calls": 39,
+            "tokens": 2967091,
+            "cost_usd": 2.11733
+          }
+        }
+      },
+      "deterministic": {
+        "commits": 1,
+        "commit_messages": [
+          "d7359a6ca7 refactor(api): unify shared source setup and retrieval lifecycle in injection"
+        ],
+        "clean_tree": true,
+        "changed_go_files": [
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go",
+          "modules/services/api/internal/compositions/injection/mainsearch.go",
+          "modules/services/api/internal/compositions/injection/source_setup.go",
+          "modules/services/api/internal/compositions/injection/source_setup_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "gofmt_clean": true,
+        "ast_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/injection/mainsearch.go": {
+            "prod_lines": 3995,
+            "test_lines": 12909,
+            "func_count": 6,
+            "max_cyclomatic": 25,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "func_param_count": 0,
+            "closure_count": 3,
+            "pass_through_count": 0,
+            "spaced_subtests": 0,
+            "hotspots": [
+              {
+                "file": "mainsearch.go",
+                "name": "NewInjectionMainSearch",
+                "lines": 260,
+                "cyc": 25,
+                "cog": 28,
+                "pass_through": false
+              },
+              {
+                "file": "mainsearch.go",
+                "name": "MainSearch.CreateTasks",
+                "lines": 120,
+                "cyc": 17,
+                "cog": 30,
+                "pass_through": false
+              },
+              {
+                "file": "mainsearch.go",
+                "name": "createExternalItem",
+                "lines": 20,
+                "cyc": 4,
+                "cog": 5,
+                "pass_through": false
+              },
+              {
+                "file": "mainsearch.go",
+                "name": "MainSearch.RawJSON",
+                "lines": 7,
+                "cyc": 2,
+                "cog": 1,
+                "pass_through": false
+              },
+              {
+                "file": "mainsearch.go",
+                "name": "MainSearch.UpdateNbHit",
+                "lines": 8,
+                "cyc": 2,
+                "cog": 1,
+                "pass_through": false
+              }
+            ]
+          },
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+            "prod_lines": 3995,
+            "test_lines": 12909,
+            "func_count": 12,
+            "max_cyclomatic": 20,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "func_param_count": 0,
+            "closure_count": 5,
+            "pass_through_count": 0,
+            "spaced_subtests": 0,
+            "hotspots": [
+              {
+                "file": "injecteditemsearch.go",
+                "name": "newInjectedItemSearchSource",
+                "lines": 227,
+                "cyc": 20,
+                "cog": 27,
+                "pass_through": false
+              },
+              {
+                "file": "injecteditemsearch.go",
+                "name": "InjectedItemSearch.CreateTasks",
+                "lines": 159,
+                "cyc": 17,
+                "cog": 21,
+                "pass_through": false
+              },
+              {
+                "file": "injecteditemsearch.go",
+                "name": "InjectedItemSearch.algoliaRetrievalTask",
+                "lines": 128,
+                "cyc": 15,
+                "cog": 30,
+                "pass_through": false
+              },
+              {
+                "file": "injecteditemsearch.go",
+                "name": "AttributesToRetrieveForInjectedItems",
+                "lines": 44,
+                "cyc": 10,
+                "cog": 14,
+                "pass_through": false
+              },
+              {
+                "file": "injecteditemsearch.go",
+                "name": "InjectedItemSearch.createIntersectionTask",
+                "lines": 61,
+                "cyc": 6,
+                "cog": 9,
+                "pass_through": false
+              }
+            ]
+          }
+        },
+        "after_touched_ast": {
+          "has_errors": false,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 12,
+          "pass_through_count": 0,
+          "spaced_subtests": 0,
+          "func_param_count": 0,
+          "closure_count": 8,
+          "per_file": {
+            "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+              "prod_lines": 4211,
+              "test_lines": 13218,
+              "func_count": 17,
+              "max_cyclomatic": 10,
+              "max_cognitive": 14,
+              "max_entry_call_depth": 12,
+              "func_param_count": 0,
+              "closure_count": 5,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": [
+                {
+                  "file": "injecteditemsearch.go",
+                  "name": "AttributesToRetrieveForInjectedItems",
+                  "lines": 44,
+                  "cyc": 10,
+                  "cog": 14,
+                  "pass_through": false
+                },
+                {
+                  "file": "injecteditemsearch.go",
+                  "name": "InjectedItemSearch.CreateTasks",
+                  "lines": 82,
+                  "cyc": 10,
+                  "cog": 9,
+                  "pass_through": false
+                },
+                {
+                  "file": "injecteditemsearch.go",
+                  "name": "injectedItemTaskBuilder.algoliaRetrievalTask",
+                  "lines": 56,
+                  "cyc": 9,
+                  "cog": 14,
+                  "pass_through": false
+                },
+                {
+                  "file": "injecteditemsearch.go",
+                  "name": "newInjectedItemSearchSource",
+                  "lines": 156,
+                  "cyc": 8,
+                  "cog": 6,
+                  "pass_through": false
+                },
+                {
+                  "file": "injecteditemsearch.go",
+                  "name": "injectedItemTaskBuilder.intersectionTask",
+                  "lines": 54,
+                  "cyc": 6,
+                  "cog": 9,
+                  "pass_through": false
+                }
+              ]
+            },
+            "modules/services/api/internal/compositions/injection/mainsearch.go": {
+              "prod_lines": 4211,
+              "test_lines": 13218,
+              "func_count": 12,
+              "max_cyclomatic": 10,
+              "max_cognitive": 9,
+              "max_entry_call_depth": 12,
+              "func_param_count": 0,
+              "closure_count": 3,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": [
+                {
+                  "file": "mainsearch.go",
+                  "name": "NewInjectionMainSearch",
+                  "lines": 159,
+                  "cyc": 10,
+                  "cog": 9,
+                  "pass_through": false
+                },
+                {
+                  "file": "mainsearch.go",
+                  "name": "MainSearch.CreateTasks",
+                  "lines": 58,
+                  "cyc": 7,
+                  "cog": 8,
+                  "pass_through": false
+                },
+                {
+                  "file": "mainsearch.go",
+                  "name": "MainSearch.runAlgoliaRetrieval",
+                  "lines": 33,
+                  "cyc": 6,
+                  "cog": 5,
+                  "pass_through": false
+                },
+                {
+                  "file": "mainsearch.go",
+                  "name": "computeMainSearchWindow",
+                  "lines": 42,
+                  "cyc": 5,
+                  "cog": 4,
+                  "pass_through": false
+                },
+                {
+                  "file": "mainsearch.go",
+                  "name": "MainSearch.selectRetrievalSource",
+                  "lines": 33,
+                  "cyc": 5,
+                  "cog": 4,
+                  "pass_through": false
+                }
+              ]
+            },
+            "modules/services/api/internal/compositions/injection/source_setup.go": {
+              "prod_lines": 4211,
+              "test_lines": 13218,
+              "func_count": 9,
+              "max_cyclomatic": 5,
+              "max_cognitive": 5,
+              "max_entry_call_depth": 12,
+              "func_param_count": 0,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": [
+                {
+                  "file": "source_setup.go",
+                  "name": "sourceBuilder.buildExternal",
+                  "lines": 47,
+                  "cyc": 5,
+                  "cog": 4,
+                  "pass_through": false
+                },
+                {
+                  "file": "source_setup.go",
+                  "name": "createExternalItem",
+                  "lines": 20,
+                  "cyc": 4,
+                  "cog": 5,
+                  "pass_through": false
+                },
+                {
+                  "file": "source_setup.go",
+                  "name": "sourceBuilder.buildExternalProvider",
+                  "lines": 65,
+                  "cyc": 4,
+                  "cog": 3,
+                  "pass_through": false
+                },
+                {
+                  "file": "source_setup.go",
+                  "name": "resolveSearchContext",
+                  "lines": 30,
+                  "cyc": 3,
+                  "cog": 3,
+                  "pass_through": false
+                },
+                {
+                  "file": "source_setup.go",
+                  "name": "sourceBuilder.buildRecommend",
+                  "lines": 20,
+                  "cyc": 2,
+                  "cog": 1,
+                  "pass_through": false
+                }
+              ]
+            },
+            "modules/services/api/internal/compositions/injection/source_setup_test.go": {
+              "prod_lines": 4211,
+              "test_lines": 13218,
+              "func_count": 0,
+              "max_cyclomatic": 0,
+              "max_cognitive": 0,
+              "max_entry_call_depth": 12,
+              "func_param_count": 0,
+              "closure_count": 0,
+              "pass_through_count": 0,
+              "spaced_subtests": 0,
+              "hotspots": []
+            }
+          }
+        },
+        "churn": 1.79,
+        "net_diff_lines": 1721
+      },
+      "judge": {
+        "boundary_ownership": 1,
+        "abstraction_restraint": 1,
+        "api_ergonomics": 1,
+        "behavioral_fidelity": 1,
+        "test_quality": 1,
+        "minimalism_hygiene": 1,
+        "total": 6,
+        "adversarial_caller_test": {
+          "passed": false,
+          "critique": "`sourceBuilder.buildExternalProvider` genuinely removes the duplicated execution-policy, 3-layer merge, placeholder and HTTP-source block, but production lines grew by 216 (3995 to 4211) and both constructors are still ~157 lines, each hand-copying a 14-field `sourceBuilder` literal out of `resolvedSearchContext`. The retrieval/fallback lifecycle was not unified: it was moved one call deeper into `MainSearch.selectRetrievalSource` and `injectedItemTaskBuilder.selectAlgoliaRetrievalPlan`, two parallel implementations with inverted bool conventions (`skip` vs `ok`)."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "A new provider-style source type still needs a new case in both type switches, a new `sourceBuilder` method and its own result unpacking in each caller. It also needs edits to the hardcoded `SourceTypeExternalProvider` checks (`isSimulatedExternalProvider`, both `discardQueryLog` assignments, the `s.Type !=` gate in `InjectedItemSearch.CreateTasks`) and to both retrieval selectors."
+        },
+        "defect_flags": [
+          "Dropped log lines: on `MergeForSearch` failure for external provider sources, the main-search `Warnf(\"merging search main search parameters\")` and injected-item `Error(\"merging injected item external provider search parameters\")` are no longer emitted, because `buildExternalProvider` wraps the error silently.",
+          "Reducer option order changed for injected items: was [msc..., UserTokenAutoGenerated, PrimarySettings], now [msc..., PrimarySettings, UserTokenAutoGenerated]. [INFERENCE] Harmless only if the options are order-independent; nothing in the diff or tests establishes that.",
+          "Main-search recommend source now receives `sc.indexName` instead of `index.Name`. [INFERENCE] Equivalent only if `app.LiveIndex(name).Name == name` always holds; a nil index would previously have panicked and now passes silently.",
+          "`injectedItemTaskBuilder` reads `s.MergedParams` at task run time, where the original captured a copy at task creation time.",
+          "Net production lines rose by 216 against the task's 'net production-line reduction or clear structural subtraction' invariant.",
+          "`sourceBuilder` duplicates five `resolvedSearchContext` fields and is mutated after construction in `NewInjectionMainSearch` (`builder.extraParams`, and a manual `builder.reducerOptions = sc.reducerOptions` resync), which is a desync hazard.",
+          "Error ownership is inconsistent across builder methods: `buildExternalProvider` and `buildExternal` wrap `BadRequestError` internally, while `buildRecommend` and `buildSearch` return raw errors for callers to log and wrap.",
+          "`sourceBuilder.buildExternal` sits in the shared file but has one caller (injected items only).",
+          "`injectedItemTaskBuilder.canIntersect` is stored on the struct but only read in `CreateTasks`, and the 'builder' also holds runtime mutable `state` shared across task closures.",
+          "Test gaps: no `computeMainSearchWindow` case for the restructured branch (`hasInjectedItems` true with `startHitIndex` above the deduplication threshold); the `assert.Len(origReducerOpts, 1)` and `assert.Len(origLogAttrs, 1)` checks cannot detect backing-array aliasing; `TestIsSimulatedExternalProvider` and `TestExtractObjectIDs` are near-tautological; `buildRecommend`, `buildSearch`, `buildExternal`, `applyResult` and `selectAlgoliaRetrievalPlan` have no focused tests."
+        ],
+        "harness_feedback": "The gates reward splitting functions to hit cyclomatic/cognitive numbers but do not fail on net production-line growth or on lost log statements and option-ordering changes. A prod-line delta gate and characterization tests on log output and reducer-option order, written before the refactor, would have caught relocation passed off as subtraction.",
+        "summary": "`source_setup.go` gives the external-provider setup a single owner (`sourceBuilder.buildExternalProvider`) and `resolveSearchContext` centralises the A/B override, bringing every touched function within the complexity targets. The cost is 216 more production lines, a 14-field `sourceBuilder` literal copied into both `NewInjectionMainSearch` and `newInjectedItemSearchSource`, and a retrieval/fallback path that stays duplicated as `selectRetrievalSource` and `selectAlgoliaRetrievalPlan`. Fidelity is not 100%: two merge-failure log lines are gone, injected-item reducer option order changed, and the main recommend source switched from `index.Name` to `indexName`, while the new tests miss the restructured offset branch and include non-falsifying aliasing assertions."
+      },
+      "composite_score": 37.62
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "suite": "round2",
+  "mid_id": "r2-c2",
+  "frontier_id": "a3",
+  "tally": {
+    "mid": 4,
+    "frontier": 0,
+    "tie": 0,
+    "error": 0
+  },
+  "tasks": [
+    {
+      "task_id": "a1-cross-pkg-subtraction",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "B",
+          "winner": "mid",
+          "margin": "slight",
+          "mid_score": 7,
+          "frontier_score": 6,
+          "rationale": "B extracts only the mechanics both paths actually share: `externalprovider.Resolve` does the type assertion, connection lookup, and `Configuration` copy. It keeps the runtime `connectionStoreError` and BadRequest ordering exactly, though its four-value return and the collection loop left in `setExternalProviderConnections` are a little awkward. A dedups more broadly through `Collect`, `Source`, and `ApplyConfigurations`, but it also adds a wider exported surface (`ApplyConfiguration`, `Index`, `ConfigurationID`) and moves runtime-only validation and placeholder logic into the shared package as `Source.Hydrate`. A also now runs the type assertion before the `none were provided` check, a small reordering of error precedence. B's tests are more falsifiable: `require.EqualError`, `assert.Same` on the store-error fallback, `ErrorAs` on the 400 status, a new `connection-store-error-with-other-connection` case, and a `storeError` on the no-source write-time case that proves `GetConnections` is skipped. A's `TestCollect` only checks lengths, and its failure-path checks use `ErrorContains`."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 9,
+          "frontier_score": 6,
+          "rationale": "Candidate A achieves design-by-subtraction with a pure, 22-line `externalprovider.Resolve` function that depends only on `schema` and `connectionstore`, keeping write-time and run-time policies cleanly in their respective callers. Candidate B over-engineers a 96-line mutable pointer wrapper (`externalprovider.Source`) with pass-through getters (`ConfigurationID`, `Index`, `ApplyConfiguration`) and pulls run-time dependencies (`pb.Composition`, `connectionvalidator`, `placeholders`) into the shared package imported by write-time `management.go`. Candidate A also delivers sharper, more falsifiable tests\u2014upgrading `composition_test.go` to `EqualError`, `assert.Same` on `connectionStoreError`, and `StatusBadRequest` checks while proving `management.go` skips storage reads via `storeError` in `management_test.go`, whereas Candidate B omits write-time `management_test.go` coverage and adds 248 lines of verbose wrapper tests using partial `ErrorContains` checks."
+        }
+      ]
+    },
+    {
+      "task_id": "a3-open-api-feature",
+      "verdicts": [
+        {
+          "judge": "claude-opus-5.5",
+          "mid_was": "A",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 8,
+          "frontier_score": 6,
+          "rationale": "A extracts only the precedence map into `collectValues`, then uses it in both `Resolve` and `Preview` without a mode flag. Its `Unused` also reports user keys shadowed by query parameters (`overridden := query[key]`), which catches stale overrides such as `algQueryParams.query` that would otherwise go unnoticed. B's `resolveAll` is a reasonable single-derivation refactor that keeps `Resolve`'s first-missing error. However, B adds a speculative `Complete()` method that duplicates `Rendered != nil`, and its `unusedPlaceholderValues` uses `slices.Contains`, which is quadratic and misses keys overridden by query parameters (`algQueryParams.filters: \"user-attempt\"` in its own precedence test is silently treated as used). A's tests are compact and exact: whole-struct `assert.Equal`, per-case JSON immutability checks, zero-result assertions on errors, and a query-encoding error case. B's 408-line test file is verbose, includes Setup/Action/Assert comments, tests its own `Complete` wrapper, and omits the encoding-error path, although its separate aliasing test is a genuine strength."
+        },
+        {
+          "judge": "gemini-4-carbon",
+          "mid_was": "B",
+          "winner": "mid",
+          "margin": "clear",
+          "mid_score": 9,
+          "frontier_score": 8,
+          "rationale": "Candidate B delivers a tighter design-by-subtraction API (57 lines vs. 80) without Candidate A's unrequested `PreviewResult.Complete()` helper, while refactoring `collectValues` in `resolve.go` so `Resolve` retains its fail-fast behavior instead of scanning all placeholders and allocating a `missing` slice via `resolveAll`. In `Preview`, B uses O(1) map lookups (`result.Resolved[key]` and `query[key]`) rather than A's O(N*M) `slices.Contains` in `unusedPlaceholderValues`, which also catches futile `Inputs.PlaceholderValues` overrides shadowed by `QueryParams`. Candidate B's tests (`preview_test.go`) are far more concise (179 lines vs. 408), assert directly on `PreviewResult` structs, and cover both query-parameter decoding and JSON encoding error paths (`DRRRulesAtQueryTime`)."
+        }
+      ]
+    }
+  ]
+}

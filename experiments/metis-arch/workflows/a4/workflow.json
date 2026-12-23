@@ -1,0 +1,5 @@
+{
+  "id": "a4",
+  "name": "a4: Zero-Token TTSR Rules + Fixed astcheck-guard (No Mid-Edit gofmt Churn) + Pre-Verify Trap Check + Drop Zero-Signal Same-Family Advisor",
+  "hypothesis": "Removing the same-family advisor (which produced 0/12 actionable notes across a0-a3), removing the mid-edit gofmt nag from astcheck-guard.ts (eliminating 3+ wasted mid-edit bash round-trips while keeping gofmt -w in Phase 3), keeping the 3 proven zero-token TTSR stream rules, and adding a 3-point pre-verify trap check (>6-param helpers, value-copy/slice aliasing, exact failure assertions) will push architectural quality above a3 (60.7) while cutting wall time, tokens, and USD cost."
+}

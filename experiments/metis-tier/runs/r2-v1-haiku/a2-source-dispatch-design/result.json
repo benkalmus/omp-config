@@ -1,0 +1,131 @@
+{
+  "task_id": "a2-source-dispatch-design",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 760.74,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 45,
+    "advisor_turns": 10,
+    "tool_calls": 75,
+    "total_tokens": 8170172,
+    "input_tokens": 132,
+    "output_tokens": 143274,
+    "cache_read_tokens": 7728061,
+    "cache_write_tokens": 298705,
+    "total_cost_usd": 1.1215,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Blocker: `source_setup.go:35` and `:69` introduce shared A/B override and external-provider setup, but the commit adds no tests despite the explicit requirement for focused, falsifiable tests of newly shared helpers. Add boundary cases proving override/log-attribute isolation, three-layer precedence, execution policy, and placeholder-error propagation for both search roles; rerun the suites and commit them."
+      },
+      {
+        "severity": "concern",
+        "note": "`source_setup_test.go:66-111` tests a new one-caller merge helper and only checks that the HTTP source is non-nil; it never proves the selected values reach the request. `sources.PayloadProvider.Payload` exposes the resolved request (or use `sources.WithRawRequestAtAddress` plus `CreateRequest`). Inline `mergeConfigurationParams` again and assert the emitted payload contains the exact winning values from all three layers, including an override."
+      }
+    ],
+    "models_used": {
+      "gpt-6.1-terra-1m": 10,
+      "claude-haiku-5.5-1m": 45
+    }
+  },
+  "det": {
+    "commits": 3,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go",
+      "modules/services/api/internal/compositions/injection/injection.go",
+      "modules/services/api/internal/compositions/injection/mainsearch.go",
+      "modules/services/api/internal/compositions/injection/source_setup.go",
+      "modules/services/api/internal/compositions/injection/source_setup_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 25,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 20,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 1,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 4256,
+        "test_lines": 13079,
+        "max_cyclomatic": 7,
+        "max_cognitive": 8,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 4256,
+        "test_lines": 13079,
+        "max_cyclomatic": 10,
+        "max_cognitive": 14,
+        "max_entry_call_depth": 12,
+        "max_params": 6,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 1,
+    "abstraction_restraint": 0,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 2,
+    "test_quality": 1,
+    "minimalism_hygiene": 1,
+    "total": 6,
+    "adversarial_caller_test": {
+      "passed": false,
+      "critique": "Only the external-provider setup (`newExternalProviderSource`, `executionOf`) and the msc override (`resolveSearchInputs`) were actually deleted from callers. The rest moved one call deeper into field bags and metric-driven extractions (`mainSourceBuilder`, `injectedItemSetup`, `injectedRetrieval`, `countInnerQueries`, `referenceTasks`, `fallbackSource`), and production lines grew by 261 (3995 to 4256)."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "A new source type still needs edits in two parallel switches (`mainSourceBuilder.build` on `src.Type()`, `injectedItemSetup.buildSource` on config type), two plan structs, and both `CreateTasks` flows. Recommend merging and the Algolia retrieval/fallback pipeline remain separate implementations (`MainSearch.sendRetrieval` vs `injectedRetrieval.send`)."
+    },
+    "defect_flags": [
+      "ast_pass=false: max_entry_call_depth is still 12 against a target of 3, and production lines rose by 261 despite the subtraction mandate",
+      "One-shot parameter bags: `mainSourceBuilder` (16 fields) and `injectedItemSetup` (embeds `*injectedItemBuilder` plus 10 fields) are each built once and consumed once; `injectedRetrieval` is built once only to call `.task()`",
+      "Recommend setup named in the spec is not unified: `mainSourceBuilder.recommend` and `injectedItemSetup.recommend` duplicate `MergeForRecommend` + `NewRecommendSource`",
+      "Retrieval/fallback mechanics and the simulate-mode guard are still duplicated between `MainSearch` and `InjectedItemSearch`; only `emptyResultSet` and `externalObjectIDs` are shared",
+      "Two `reducerOptions` with different contents live side by side (`in.reducerOptions` vs `mainSourceBuilder.reducerOptions` / `injectedItemSetup.reducerOptions`), and callers patch `resolveSearchInputs` output afterwards (`FeatureLogAttrs`, the user-token option)",
+      "New untyped, untested `!ok` error branches in `mainSourceBuilder.build` replace the previous `cfg, _ :=` assertions; this is a new error path if reachable, or dead defensive code if not",
+      "`createIntersectionTask` now captures the whole `MainSearch` by value instead of the narrow `mainParams`, widening coupling",
+      "`extractObjectIDs` always returns nil, and `referenceTasks` returns the slice it mutates in place",
+      "`st` names both `*injectedItemSetup` and `*injectedItemTaskState`",
+      "Misplaced comment in `externalSource` ('The payload has no page...') and an unrelated doc comment added to `getHitsPerPage`",
+      "No focused tests for the new types (`injectedRetrieval`, `injectedItemBuilder`, `mainSourceBuilder`, `resultWindow`, `checkHitsPerPage`); the placeholder-failure test does not assert the `BadRequestError` type; the msc test does not cover the `ReducerOptions` override"
+    ],
+    "harness_feedback": "The diff met the cyclomatic and cognitive targets by splitting functions and adding state structs rather than removing duplication. The harness should gate on net production-line delta and entry call depth before review, and require a duplication inventory mapped to each spec bullet (recommend, retrieval fallback and simulate guard were left unaddressed).",
+    "summary": "`source_setup.go` does unify the A/B override (`resolveSearchInputs`) and external-provider setup (`newExternalProviderSource`, `executionOf`). Reading the diff, I found no change to error messages, metric tags, log attributes, fallback or offset semantics, apart from the new `!ok` branches. The rest of `mainsearch.go` and `injecteditemsearch.go` is decomposition rather than subtraction: seven new structs, parallel `recommend` methods and retrieval pipelines per search kind, +261 production lines, and entry call depth still 12, so `ast_pass` fails. `source_setup_test.go` has one real falsifier for the 3-layer precedence, but leaves the new builder and retrieval types without focused tests."
+  },
+  "composite": 42.93
+}

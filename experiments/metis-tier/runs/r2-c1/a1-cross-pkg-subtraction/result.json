@@ -1,0 +1,125 @@
+{
+  "task_id": "a1-cross-pkg-subtraction",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 308.98,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 32,
+    "advisor_turns": 4,
+    "tool_calls": 71,
+    "total_tokens": 2313800,
+    "input_tokens": 108,
+    "output_tokens": 21299,
+    "cache_read_tokens": 2076951,
+    "cache_write_tokens": 215442,
+    "total_cost_usd": 0.7098,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 1,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "The shared helper's signature is a mode-flag bag: `externalprovider.Resolve` (internal/compositions/externalprovider/resolve.go:12) returns `(cfg, conn, found bool, err)`. Write-time discards `conn` (management.go:131, `cfg, _, found, err :=`) and run-time has to check `found` and `err` together. Fix: return `(schema.ExternalProviderSourceConfig, connectionstore.Connection, error)` and make a missing connection a sentinel, `ErrConnectionNotFound` wrapped with the configuration ID. Write-time becomes `if errors.Is(err, ErrConnectionNotFound) { continue }` and assigns only on success. Run-time's `!found` branch becomes `errors.Is` \u2192 store-error-or-BadRequest, with the same messages. Unexpected-source stays a distinct error. This removes the bool and the unused return, and keeps the same fallback semantics."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 4,
+      "gpt-6.1-terra-1m": 32
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/externalprovider/resolve.go",
+      "modules/services/api/internal/compositions/externalprovider/resolve_test.go",
+      "modules/services/api/internal/compositions/management.go",
+      "modules/services/api/internal/compositions/management_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21734,
+        "test_lines": 47610,
+        "max_cyclomatic": 12,
+        "max_cognitive": 18,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 400,
+        "test_lines": 813,
+        "max_cyclomatic": 20,
+        "max_cognitive": 37,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/management.go": {
+        "production_lines": 21758,
+        "test_lines": 47718,
+        "max_cyclomatic": 10,
+        "max_cognitive": 15,
+        "max_entry_call_depth": 12,
+        "max_params": 5,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/composition/composition.go": {
+        "production_lines": 413,
+        "test_lines": 850,
+        "max_cyclomatic": 10,
+        "max_cognitive": 15,
+        "max_entry_call_depth": 4,
+        "max_params": 9,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 1,
+    "abstraction_restraint": 2,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 2,
+    "test_quality": 1,
+    "minimalism_hygiene": 1,
+    "total": 8,
+    "adversarial_caller_test": {
+      "passed": true,
+      "critique": "Write-time `setExternalProviderConnections` genuinely shrinks, and each phase keeps its own missing-connection policy with no flags or callbacks. The win is thin though: `externalprovider.Resolve` only absorbs the type assertion, map lookup and one field assignment, while both callers still own source collection, the loop, the `found` branch and the `*source = schema.NewSource(cfg)` write-back."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "A third phase (dry-run or preview) must re-implement the loop, the found/missing policy and the write-back a third time, and one needing credentials would copy most of `resolveExternalProviders`. `Resolve` is hard-wired to `schema.ExternalProviderSourceConfig` and `map[string]connectionstore.Connection`, so a second connection type needs a parallel function, and the 4-value return has no room to grow."
+    },
+    "defect_flags": [
+      "Resolve returns a 4-tuple (cfg, conn, found, err); conn.Configuration duplicates cfg.Configuration, and write-time discards conn",
+      "Hydration is split across layers: Resolve sets Configuration, the run-time caller sets Credentials and Placeholders, and both callers duplicate the *source write-back",
+      "resolveExternalProviders sits exactly at the limits by my count (cyclomatic 10, cognitive 15), so the complexity was relocated out of ProcessResults rather than removed",
+      "[INFERENCE] Run-time debug log now uses a fresh logger.GetLogEntry(ctx) per source instead of ProcessResults' `log`; any fields added to that entry earlier in ProcessResults would be dropped, and no test asserts the log fields",
+      "Write-time doc comments lost the documented invariants (skip GetConnections when no sources exist; credentials and placeholders intentionally omitted)",
+      "Unrelated churn in management.go: slice preallocation removed, nil-source guard removed",
+      "No test added in the diff for the write-time missing-connection path that must surface validator's \"unknown provider %q\"; the Resolve reject case asserts only an error prefix via ErrorContains",
+      "ast_pass is false in the deterministic checks (entry call depth 4 in composition.go and 12 in management.go, both unchanged and above 3); resolve.go is absent from the AST report"
+    ],
+    "harness_feedback": "The implementer stopped once the cyclomatic and cognitive numbers reached the threshold by extracting methods, without asking whether the shared primitive owned the full hydrate-and-write-back mechanic. The harness should measure new files such as resolve.go, say which metric fails ast_pass, and require a write-time falsifier for the \"unknown provider\" path plus a log-field assertion.",
+    "summary": "`externalprovider.Resolve` in the new resolve.go is a restrained, flag-free leaf primitive that both `Service.setExternalProviderConnections` and the new `compositionRetriever.resolveExternalProviders` call, and error types, messages and the `connectionStoreError` fallback look preserved, with strong new run-time falsifiers in composition_test.go (EqualError, `assert.Same`, BadRequest status, placeholder extraction). The unification is shallow, however: it covers only type-assert, lookup and the Configuration assignment behind an awkward 4-value return, leaving the loop, missing-connection policy, Credentials/Placeholders hydration and source write-back duplicated in callers. Hygiene slips with dropped invariant comments and incidental churn in management.go, and write-time failure coverage was not extended."
+  },
+  "composite": 64.5
+}

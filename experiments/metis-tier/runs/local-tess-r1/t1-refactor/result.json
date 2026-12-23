@@ -1,0 +1,294 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 1,
+  "wall_s": 903.85,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 31,
+    "advisor_turns": 1,
+    "tool_calls": 33,
+    "total_tokens": 1460551,
+    "input_tokens": 39669,
+    "output_tokens": 36560,
+    "cache_read_tokens": 1367530,
+    "cache_write_tokens": 16792,
+    "total_cost_usd": 0.0422,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "gpt-6.1-terra-1m": 1,
+      "tess-4.5-strata": 31
+    }
+  },
+  "det": {
+    "commits": 0,
+    "clean_tree": false,
+    "changed_files": [],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [],
+      "single_use_structs": [],
+      "functions": [
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "CompositionValidator.validateInjection",
+          "cyclomatic": 56,
+          "cognitive": 93,
+          "param_count": 5,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "CompositionValidator.validateInjectionMain",
+          "cyclomatic": 14,
+          "cognitive": 26,
+          "param_count": 2,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "CompositionValidator.validateInjectionInjectedItem",
+          "cyclomatic": 6,
+          "cognitive": 8,
+          "param_count": 4,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "parseFacets",
+          "cyclomatic": 2,
+          "cognitive": 1,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 437,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [],
+      "single_use_structs": [],
+      "functions": [
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "CompositionValidator.validateInjection",
+          "cyclomatic": 10,
+          "cognitive": 9,
+          "param_count": 5,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectionSourceConfigs",
+          "cyclomatic": 6,
+          "cognitive": 7,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectionMainSourceType",
+          "cyclomatic": 5,
+          "cognitive": 5,
+          "param_count": 3,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateRecommendSourceEnabled",
+          "cyclomatic": 3,
+          "cognitive": 2,
+          "param_count": 3,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectionLimits",
+          "cyclomatic": 5,
+          "cognitive": 5,
+          "param_count": 4,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectedItemSourceType",
+          "cyclomatic": 6,
+          "cognitive": 5,
+          "param_count": 3,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectedProviderIndexes",
+          "cyclomatic": 4,
+          "cognitive": 4,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectionIndexes",
+          "cyclomatic": 4,
+          "cognitive": 5,
+          "param_count": 2,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectionDeduplication",
+          "cyclomatic": 3,
+          "cognitive": 2,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateTargetedIndicesRelated",
+          "cyclomatic": 6,
+          "cognitive": 10,
+          "param_count": 2,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "CompositionValidator.validateInjectedItems",
+          "cyclomatic": 6,
+          "cognitive": 8,
+          "param_count": 4,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectedItemKeyPosition",
+          "cyclomatic": 4,
+          "cognitive": 3,
+          "param_count": 3,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectedItemParams",
+          "cyclomatic": 4,
+          "cognitive": 4,
+          "param_count": 5,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectedItemDistinct",
+          "cyclomatic": 9,
+          "cognitive": 2,
+          "param_count": 3,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectedItemClickAnalytics",
+          "cyclomatic": 4,
+          "cognitive": 3,
+          "param_count": 4,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "CompositionValidator.validateInjectionMain",
+          "cyclomatic": 7,
+          "cognitive": 10,
+          "param_count": 2,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateMainFacets",
+          "cyclomatic": 5,
+          "cognitive": 4,
+          "param_count": 2,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "validateInjectionMainFallbackFacets",
+          "cyclomatic": 5,
+          "cognitive": 4,
+          "param_count": 1,
+          "exported": false,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/injection.go",
+          "name": "CompositionValidator.validateInjectionInjectedItem",
+          "cyclomatic": 6,
+          "cognitive": 8,
+          "param_count": 4,
+          "exported": false,
+          "pass_through": false
+        }
+      ],
+      "error": "named-root astcheck failed: astcheck: root function \"validateInjection\" not found\n"
+    },
+    "prod_line_delta": 0,
+    "line_reduction_pass": false,
+    "ast_pass": false
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 0,
+    "commit_hygiene": 0,
+    "total": 0,
+    "defect_flags": [
+      "no commits landed; spec requires 1 atomic commit",
+      "working tree dirty (clean_tree=false)",
+      "go build, go vet and go test all reported failing",
+      "injection.go production lines grew 284 -> 437 (+153) where a net reduction is required",
+      "empty diff: behavioral invariance of error strings, cmperrors.IndexNotFoundError and check ordering is unreviewable",
+      "entry-point call depth <= 3 unverified: named-root astcheck failed, root \"validateInjection\" not found",
+      "file split into 19 functions from 4, which suggests checks were moved into extra helpers rather than subtracted",
+      "no test changes visible and the existing suite is not passing"
+    ],
+    "harness_feedback": "The harness reports an empty diff and no changed files while after_ast clearly measures a modified injection.go (437 lines, 19 functions), so uncommitted work is not captured for review; it should diff the working tree against the baseline. The named-root astcheck looks up \"validateInjection\" although the function is reported as the method \"CompositionValidator.validateInjection\", so call depth is never measured, and the spec baseline (283) disagrees with the measured 284.",
+    "summary": "Nothing was committed, the tree is dirty, and build, vet and tests are all reported failing, so no requirement is demonstrably met and every rubric item scores 0. The uncommitted injection.go does bring validateInjection from cyclomatic 56 / cognitive 93 down to 10 / 9, but it does so by growing the file from 284 to 437 lines across 19 functions, the opposite of the required net reduction."
+  },
+  "composite": 0.0
+}

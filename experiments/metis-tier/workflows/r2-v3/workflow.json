@@ -1,0 +1,6 @@
+{
+  "id": "r2-v3",
+  "description": "Round 2 v3: + non-clobbering shared updates, preserve log entries, no out-pointer lists, per-helper falsifiable tests, single atomic prod+test commit",
+  "advisor": true,
+  "cli_args": []
+}

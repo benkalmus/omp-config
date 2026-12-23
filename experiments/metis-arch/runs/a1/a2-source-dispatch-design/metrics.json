@@ -1,0 +1,185 @@
+{
+  "workflow_id": "a1",
+  "task_id": "a2-source-dispatch-design",
+  "implementer_model": "github-copilot/gemini-4-neon-1m:medium",
+  "judge_model": "github-copilot/claude-fable-5.2:high",
+  "worktree": "/tmp/omp-metis-arch/worktrees/a1-a2-source-dispatch-design",
+  "exit_code": 0,
+  "wall_seconds": 723.67,
+  "telemetry": {
+    "input_tokens": 220543,
+    "output_tokens": 67787,
+    "cache_read_tokens": 2633326,
+    "cache_write_tokens": 0,
+    "total_tokens": 2921656,
+    "cost_usd": 2.0734,
+    "assistant_turns": 27,
+    "tool_calls": 44,
+    "written_lines": 3725,
+    "repeat_reads": 0,
+    "failed_checks": 6,
+    "astcheck_guard_hits": 9,
+    "advisor_notes_count": 1,
+    "advisor_notes": [
+      ""
+    ],
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 27,
+        "tokens": 2921656,
+        "cost_usd": 2.07344
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 0,
+    "commit_messages": [],
+    "clean_tree": false,
+    "changed_go_files": [],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "gofmt_clean": true,
+    "ast_pass": false,
+    "before_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "prod_lines": 3995,
+        "test_lines": 12909,
+        "func_count": 6,
+        "max_cyclomatic": 25,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "func_param_count": 0,
+        "closure_count": 3,
+        "pass_through_count": 0,
+        "spaced_subtests": 0,
+        "hotspots": [
+          {
+            "file": "mainsearch.go",
+            "name": "NewInjectionMainSearch",
+            "lines": 260,
+            "cyc": 25,
+            "cog": 28,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.CreateTasks",
+            "lines": 120,
+            "cyc": 17,
+            "cog": 30,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "createExternalItem",
+            "lines": 20,
+            "cyc": 4,
+            "cog": 5,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.RawJSON",
+            "lines": 7,
+            "cyc": 2,
+            "cog": 1,
+            "pass_through": false
+          },
+          {
+            "file": "mainsearch.go",
+            "name": "MainSearch.UpdateNbHit",
+            "lines": 8,
+            "cyc": 2,
+            "cog": 1,
+            "pass_through": false
+          }
+        ]
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "prod_lines": 3995,
+        "test_lines": 12909,
+        "func_count": 12,
+        "max_cyclomatic": 20,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "func_param_count": 0,
+        "closure_count": 5,
+        "pass_through_count": 0,
+        "spaced_subtests": 0,
+        "hotspots": [
+          {
+            "file": "injecteditemsearch.go",
+            "name": "newInjectedItemSearchSource",
+            "lines": 227,
+            "cyc": 20,
+            "cog": 27,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.CreateTasks",
+            "lines": 159,
+            "cyc": 17,
+            "cog": 21,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.algoliaRetrievalTask",
+            "lines": 128,
+            "cyc": 15,
+            "cog": 30,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "AttributesToRetrieveForInjectedItems",
+            "lines": 44,
+            "cyc": 10,
+            "cog": 14,
+            "pass_through": false
+          },
+          {
+            "file": "injecteditemsearch.go",
+            "name": "InjectedItemSearch.createIntersectionTask",
+            "lines": 61,
+            "cyc": 6,
+            "cog": 9,
+            "pass_through": false
+          }
+        ]
+      }
+    },
+    "after_touched_ast": {},
+    "churn": 3725.0,
+    "net_diff_lines": 0
+  },
+  "judge": {
+    "boundary_ownership": 0,
+    "abstraction_restraint": 0,
+    "api_ergonomics": 0,
+    "behavioral_fidelity": 0,
+    "test_quality": 0,
+    "minimalism_hygiene": 0,
+    "total": 0,
+    "adversarial_caller_test": {
+      "passed": false,
+      "critique": "No change was delivered: `NewInjectionMainSearch`, `MainSearch.CreateTasks`, `newInjectedItemSearchSource`, `InjectedItemSearch.CreateTasks` and `InjectedItemSearch.algoliaRetrievalTask` are unchanged in the submitted diff. Nothing was deleted or moved, so callers still carry the full duplicated complexity (cyclomatic up to 25, cognitive up to 30)."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "A new source type would still need hand-copied A/B override application, execution-policy extraction, 3-layer parameter merging and task-creation guards in both `mainsearch.go` and `injecteditemsearch.go`. The submission leaves the extension cost exactly as the task describes it."
+    },
+    "defect_flags": [
+      "Empty diff and zero commits: no part of the task was implemented",
+      "ast_pass=false: `after_touched_ast` is empty, so no touched function was measured against the targets (cyclomatic <= 10, cognitive <= 15, entry call depth <= 3)",
+      "clean_tree=false with churn=3725 but net_diff_lines=0 and no changed Go files: the tree is dirty with work that is not in the reviewed diff (uncommitted, untracked, or reverted)",
+      "No shared helper or type introduced, so the required focused, falsifiable unit tests do not exist",
+      "build/vet/test passing is vacuous: it reflects the unmodified baseline, not a refactor"
+    ],
+    "harness_feedback": "The workflow allowed a submission with zero commits and an empty diff while the tree was dirty and churn was 3725, which suggests work was attempted and then reverted, left untracked, or never staged. The harness should refuse review when commits == 0 or the diff is empty, and should surface untracked files so lost work is visible.",
+    "summary": "Nothing was submitted for review: there are no commits and the diff is empty, so `internal/compositions/injection/mainsearch.go` and `injecteditemsearch.go` keep all five hotspot functions at their original complexity. Every rubric dimension scores 0 because there is no design, no tests and no commit to evaluate; behavioral fidelity gets no credit for an untouched baseline. The dirty tree with 3725 churn and zero net diff lines points to refactoring work that never reached a commit."
+  },
+  "composite_score": 0.0
+}

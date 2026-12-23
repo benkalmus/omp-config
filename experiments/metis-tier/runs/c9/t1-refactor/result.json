@@ -1,0 +1,86 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 449.68,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 28,
+    "advisor_turns": 3,
+    "tool_calls": 45,
+    "total_tokens": 1833244,
+    "input_tokens": 94,
+    "output_tokens": 20998,
+    "cache_read_tokens": 1618787,
+    "cache_write_tokens": 193365,
+    "total_cost_usd": 0.6815,
+    "astcheck_guard_hits": 4,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 2,
+    "actionable_advisor_notes": [
+      {
+        "severity": "blocker",
+        "note": "Error strings changed in internal/compositions/validator/injection.go:253-266 (validateInjectionInjectedItem), violating the \"do not alter error strings\" requirement. HEAD returned bare `position must be less than or equal to %d`, `length must be less than or equal to %d`, and bare `err` from schema.ValidateParameter. Now they are prefixed with `injected item %s is not valid: `. Restore the bare messages and bare err. Because the test table uses ErrorContains, the substring checks still pass, which is why this slipped through. Add one exact-match case (require.EqualError or equivalent) for the position error so the prefix cannot come back silently. Then amend the local commit (one commit is required) and rerun the validator and compositions tests."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 28
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/validator/injection.go",
+      "modules/services/api/internal/compositions/validator/injection_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 281,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 2,
+      "max_params": 6,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": -3,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 1,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 8,
+    "defect_flags": [
+      "[INFERENCE] validateInjectionSourceEnabled applies the SourceTypeExternal case to the main source, which the original main switch never checked; if a main `external` source can reach this point, it now fails with \"`external` source is disabled for this application\". The diff neither proves this unreachable nor tests it.",
+      "validateInjectionInjectedItem grew to 6 params (max_params 5 -> 6) and now takes caller-owned keys/positions maps that it reads while validateInjectionItems writes them, splitting the uniqueness state across two functions.",
+      "The \"injected item %s is not valid: %w\" wrap is now repeated three times, twice as a nested fmt.Errorf inside fmt.Errorf, where the original had a single wrap at the call site.",
+      "Removing parseFacets duplicated the json.Unmarshal into schema.Facets in validateInjectionMainFacets and validateInjectionFallbackFacets, adding duplication in a task meant to remove it.",
+      "The -3 line reduction comes largely from deleted explanatory comments and single-line signatures over 150 characters, not from deduplication; the main and injected external-provider index checks remain separate.",
+      "validateInjectionItemParams combines unrelated distinct and clickAnalytics checks behind 5 params, and the `label` string parameter is a message fragment that the external case ignores."
+    ],
+    "harness_feedback": "The line-count gate can be met by deleting comments and joining long signatures, so it should measure gofmt-normalised non-comment lines and cap params and line length. A differential or fuzz check of old against new validateInjection over all source types for main would settle the unified enablement switch, which a diff-only review cannot.",
+    "summary": "injection.go splits validateInjection into seven helpers (max cyclomatic 56 -> 10, cognitive 93 -> 14) with error strings and check order preserved on every path I traced, and three dash-case table cases pin enablement-before-index ordering. The shared validateInjectionSourceEnabled adds an `external` check to the main source that was not there before, and the map-threading 6-param validateInjectionInjectedItem, triplicated wrap and inlined parseFacets make the result a reshuffle more than a subtraction."
+  },
+  "composite": 66.8
+}

@@ -1,0 +1,148 @@
+{
+  "workflow_id": "v1",
+  "wave": 1,
+  "hypothesis": "Folding all 4 @slow subagents into one main Carbon-1m loop with a compact ~35-line prompt map, design-by-subtraction skill, and deterministic CPU AST complexity gate cuts runtime and tokens by >50% while matching or improving AST quality (Anthropic Dec 2026 Unhobbling + OpenAI Harness Engineering).",
+  "wall_seconds": 600.6,
+  "exit_code": 1,
+  "edit_churn_ratio": 0.0,
+  "ast_penalty": 351.8,
+  "telemetry": {
+    "session_files": 1,
+    "subagent_files": 0,
+    "assistant_turns": 18,
+    "input_tokens": 250387,
+    "output_tokens": 30334,
+    "cache_read_tokens": 1236231,
+    "cache_write_tokens": 0,
+    "total_tokens": 1516952,
+    "cost_usd": 1.8472,
+    "tool_calls": 83,
+    "edit_write_calls": 0,
+    "written_lines": 0,
+    "failed_test_or_lint_calls": 0,
+    "tool_error_count": 0,
+    "repeated_file_reads": 4,
+    "models_used": {
+      "gemini-helium": {
+        "calls": 1,
+        "tokens": 1271,
+        "cost_usd": 0.005
+      },
+      "gemini-4-carbon-1m": {
+        "calls": 18,
+        "tokens": 1515681,
+        "cost_usd": 1.8421
+      }
+    },
+    "anomalies": [
+      "repeat_read(6x): git"
+    ]
+  },
+  "git": {
+    "commit_count": 0,
+    "commits": [],
+    "added_lines": 0,
+    "deleted_lines": 0,
+    "net_diff_lines": 0,
+    "files_changed": [],
+    "dirty_tree": false,
+    "diff_stat": "",
+    "indices_diff_preview": ""
+  },
+  "checks": {
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "lint_pass": false,
+    "build_tail": "",
+    "vet_tail": "",
+    "test_tail": "i/pkg/cmd/indices\t[no test files]\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/analyze\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/clear\t2.054s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/config\t[no test files]\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/config/export\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/import\t1.775s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/copy\t2.669s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/delete\t2.376s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/list\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/move\t2.766s\n",
+    "lint_tail": "pkg/cmd/indices/clear/clear.go:134:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(opts.IO.Out, \"%s Cleared index %s\\n\", cs.SuccessIcon(), opts.Index)\n\t\t           ^\npkg/cmd/indices/list/list.go:82:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(opts.IO.ErrOut, \"error starting pager: %v\\n\", err)\n\t\t           ^\npkg/cmd/indices/move/move.go:153:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(\n\t\t           ^\n3 issues:\n* errcheck: 3\n"
+  },
+  "ast": {
+    "root_dir": "/private/tmp/omp-cli-bench/worktrees/v1/pkg/cmd/indices",
+    "production_files": 11,
+    "test_files": 5,
+    "production_lines": 1725,
+    "test_lines": 745,
+    "func_count": 26,
+    "max_cyclomatic": 29,
+    "total_cyclomatic": 193,
+    "max_cognitive": 63,
+    "total_cognitive": 294,
+    "max_rune_call_depth": 4,
+    "func_param_count": 4,
+    "func_field_count": 6,
+    "closure_count": 12,
+    "pass_through_count": 0,
+    "generic_type_count": 0,
+    "interface_count": 0,
+    "sdk_meta_refs": 0,
+    "interactive_refs": 0,
+    "hotspots": [
+      {
+        "file": "delete/delete.go",
+        "name": "runDeleteCmd",
+        "line": 108,
+        "lines": 156,
+        "cyclomatic": 29,
+        "cognitive": 63,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "analyze/analyze.go",
+        "name": "runAnalyzeCmd",
+        "line": 114,
+        "lines": 107,
+        "cyclomatic": 18,
+        "cognitive": 33,
+        "func_params": 0,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "copy/copy.go",
+        "name": "runCopyCmd",
+        "line": 112,
+        "lines": 92,
+        "cyclomatic": 14,
+        "cognitive": 19,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "list/list.go",
+        "name": "runListCmd",
+        "line": 60,
+        "lines": 70,
+        "cyclomatic": 13,
+        "cognitive": 18,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "clear/clear.go",
+        "name": "runClearCmd",
+        "line": 84,
+        "lines": 55,
+        "cyclomatic": 12,
+        "cognitive": 15,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      }
+    ]
+  },
+  "judge": {
+    "readability": 3,
+    "abstraction_hygiene": 4,
+    "trajectory_efficiency": 1,
+    "commit_clarity": 1,
+    "overall": 2,
+    "summary": "Zero commits and empty diff after 600s, $1.85, and 1.5M tokens with failed lint and 6x repeat git reads; high AST complexity and missing interactive/SDK coverage."
+  }
+}

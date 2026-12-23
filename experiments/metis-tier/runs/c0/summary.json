@@ -1,0 +1,267 @@
+{
+  "id": "c0",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": false,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 1,
+      "wall_s": 600.42,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 56,
+        "advisor_turns": 0,
+        "tool_calls": 80,
+        "total_tokens": 4106923,
+        "input_tokens": 165,
+        "output_tokens": 67119,
+        "cache_read_tokens": 3912214,
+        "cache_write_tokens": 127425,
+        "total_cost_usd": 0.1605,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "gpt-6-luna-1m": 56
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": false,
+        "changed_files": [
+          "modules/services/api/internal/compositions/validator/injection.go"
+        ],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 305,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 15,
+          "max_entry_call_depth": 0,
+          "max_params": 6,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 21,
+        "line_reduction_pass": false,
+        "ast_pass": false
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 0,
+        "no_silent_fallbacks": 1,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 0,
+        "total": 2,
+        "defect_flags": [
+          "Requirement 2 failed: production lines grew 284 -> 305 (+21) instead of a net reduction; line_reduction_pass=false",
+          "validateInjectionSourceEnabled as committed has no trailing `return nil` or closing brace, so the diff as shown does not compile; this contradicts build_pass=true and suggests the checks ran on the dirty tree",
+          "validateInjectionSourceEnabled has a hard-coded \"`recommend` main source requires Recommend...\" return ahead of the scoped fmt.Errorf: injected items would get the main-source message, and the second return is dead code",
+          "The \"injected item %s has no position\" nil check was deleted; validateInjectionItemIdentity dereferences *item.Position unguarded, so an error string is lost and a nil-pointer panic is possible unless upstream validation catches it (not shown in the diff)",
+          "The `cfg == nil` / \"source undefined\" guard was removed from validateInjectionMain, which now depends on its caller's ordering and would panic at cfg.IsDisjunctiveFacetable() if called with a nil config",
+          "Main source now also runs the `external` injected-item enablement check, which the original main switch never did; this is harmless only if allowedMainSources excludes external (not shown)",
+          "validateInjectionFacets(raw, cfg, fallback bool) is a mode flag merging two different validation paths, including message concatenation and a conditional Validate skip",
+          "validateInjectionItemConsistency takes 6 parameters (max_params rose 5 -> 6) and merges unrelated distinct and clickAnalytics checks",
+          "validateInjectionItemIdentity reads the positions/keys maps while the caller mutates them later, splitting one invariant across two functions",
+          "Explanatory comments were stripped (unexported SourceConfig rationale, primary/replica rule, disjunctive-facet eligibility) with no replacement",
+          "Dirty working tree (clean_tree=false) violates requirement 6",
+          "No tests were added for the subtle invariants touched (nil position, scoped recommend messages, fallback facets path)"
+        ],
+        "harness_feedback": "build_pass and vet_pass are true although the committed diff shows a function with no closing brace and an unreachable return, so the checks most likely ran against the dirty working tree; they should run on a clean checkout of the commit. A failed line_reduction_pass or clean_tree should also hard-fail before LLM review.",
+        "summary": "injection.go was split into about ten helpers that meet the cyclomatic and cognitive limits, but the file grew by 21 lines, and as committed validateInjectionSourceEnabled is malformed and carries a dead, wrongly scoped `recommend` return. The refactor also drops the \"has no position\" and \"source undefined\" guards, adds a `fallback bool` mode flag in validateInjectionFacets and a 6-parameter validateInjectionItemConsistency, and leaves the tree dirty."
+      },
+      "composite": 5.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 558.5,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 50,
+        "advisor_turns": 0,
+        "tool_calls": 80,
+        "total_tokens": 3229851,
+        "input_tokens": 150,
+        "output_tokens": 48290,
+        "cache_read_tokens": 3074803,
+        "cache_write_tokens": 106608,
+        "total_cost_usd": 0.1244,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "gpt-6-luna-1m": 50
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+          "modules/services/api/internal/compositions/placeholders/replace.go",
+          "modules/services/api/internal/compositions/placeholders/replace_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "modules/services/api/internal/compositions/placeholders/resolve_test.go",
+          "modules/services/api/internal/compositions/placeholders/validate_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 485,
+          "test_lines": 599,
+          "max_cyclomatic": 10,
+          "max_cognitive": 15,
+          "max_entry_call_depth": 3,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 64,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 1,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 1,
+        "total": 6,
+        "defect_flags": [
+          "replace.go replaceValue: the exact-match check only tests HasPrefix \"${\" / HasSuffix \"}\" and no inner \"${\", so a body string like \"${page:-1} tail}\" cuts to name \"page\" and returns the raw value, silently dropping \" tail}\"; Extract parses the same string as an embedded placeholder",
+          "Placeholder content is parsed in three places (scanString, replaceString, replaceValue) instead of one shared parser, which is what lets Extract and Replace disagree",
+          "resolve.go: ResolveWithDefaults is a pure pass-through to the new unexported resolve; Resolve could simply call ResolveWithDefaults(names, inputs, nil), and the spec demands zero pass-through wrappers",
+          "placeholder.go: the recursive walk was replaced by a manual stack in requestStrings that materialises every request string into a slice before scanning, adding allocation and hurting readability to satisfy the complexity gate",
+          "Replace swapped strings.Replacer for a regex scan, so malformed nested input such as \"${a${b}}\" is no longer partially substituted; this change to existing behaviour is unacknowledged and untested",
+          "The explanatory comments on placeholderRegex, scanNames and Replace's immutability guarantee were deleted without being asked for",
+          "Tests: TestExtractDefaults_Validation asserts only require.Error; ResolveWithDefaults has no missing-value error case and no empty-default case; the immutability test is a one-row table that discards the result; no cross-field conflict case (e.g. path vs body); no case for a default containing \"${\"",
+          "The spec example ${pagination.page:-1} was tested as ${algPagination.page:-1}; whether the literal spec example is rejected is unverified"
+        ],
+        "harness_feedback": "astcheck reported zero pass-through wrappers although ResolveWithDefaults just forwards to resolve, and the complexity gates rewarded comment deletion and a manual-stack rewrite over a shared parser. The deterministic checks have no adversarial inputs (trailing '}', cross-field conflicts) that would expose Extract and Replace parsing the same string differently.",
+        "summary": "Extract, ExtractDefaults and ResolveWithDefaults meet the spec through a shared extract/placeholderCollector and resolve core, with reserved, empty-name and conflict errors enforced and mostly table-driven dash-case tests. However, replaceValue's exact-match path in replace.go drops trailing text for strings like \"${a:-x} tail}\", parsing is triplicated, ResolveWithDefaults is a pass-through wrapper, and the commit deletes useful comments and rewrites walk into an allocating manual stack."
+      },
+      "composite": 56.73
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 215.17,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 30,
+        "advisor_turns": 0,
+        "tool_calls": 54,
+        "total_tokens": 1372418,
+        "input_tokens": 90,
+        "output_tokens": 12159,
+        "cache_read_tokens": 1295646,
+        "cache_write_tokens": 64523,
+        "total_cost_usd": 0.0512,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "gpt-6-luna-1m": 30
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 89,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [
+          "nit: TestValidateFeedsOrderRejectsEmptyFeedIDs carries an expectedErr column that is identical in all four rows",
+          "nit: require.Error immediately before require.ErrorContains in TestProcessResultsFeedsOrder is redundant",
+          "nit: only the Injection variant of a non-multifeed composition is exercised (spec allows either); no multi-element case such as a valid ID followed by an empty one"
+        ],
+        "harness_feedback": "The AST check reports only aggregate maxima, so the max_cognitive rise from 8 to 10 cannot be attributed from the report alone. From the diff it looks like the required extra branch in ValidateFeedsOrder rather than a ProcessResults regression, so per-function metrics for the touched functions would make the 'do not regress ProcessResults' requirement mechanically checkable.",
+        "summary": "ProcessResults in composition.go now uses a flat guard that returns the exact BadRequestError for feedsOrder on non-multifeed behaviors, with the multifeed validate-and-assign path unchanged and nesting reduced. ValidateFeedsOrder rejects empty and whitespace-only IDs before the duplicate and existence checks, with messages preserved, and the dash-case table tests cover both changes (nil and non-nil feeds, HTTP 400 via CompositionError) in one atomic four-file commit."
+      },
+      "composite": 89.03
+    }
+  ]
+}

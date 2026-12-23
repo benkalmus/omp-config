@@ -1,0 +1,174 @@
+{
+  "workflow_id": "v7",
+  "wave": 2,
+  "hypothesis": "Cross-family hybrid: Claude Sonnet 5.5 leads Terminal-Bench 4.1 (63.9%) for Go architecture planning, then --prewalk delegates mechanical edits and test execution to 251 tok/s Gemini Helium under the strict depth <= 3 AST gate.",
+  "wall_seconds": 357.8,
+  "exit_code": 0,
+  "edit_churn_ratio": 1.17,
+  "ast_penalty": 180.4,
+  "telemetry": {
+    "session_files": 1,
+    "subagent_files": 0,
+    "assistant_turns": 25,
+    "input_tokens": 128254,
+    "output_tokens": 49715,
+    "cache_read_tokens": 1742896,
+    "cache_write_tokens": 85196,
+    "total_tokens": 2006061,
+    "cost_usd": 0.9624,
+    "tool_calls": 41,
+    "edit_write_calls": 18,
+    "written_lines": 2136,
+    "failed_test_or_lint_calls": 1,
+    "tool_error_count": 1,
+    "repeated_file_reads": 0,
+    "models_used": {
+      "claude-sonnet-5.5-1m": {
+        "calls": 9,
+        "tokens": 547590,
+        "cost_usd": 0.4268
+      },
+      "gemini-helium": {
+        "calls": 16,
+        "tokens": 1458471,
+        "cost_usd": 0.5355
+      }
+    },
+    "anomalies": [
+      "tool_err:bash: --- FAIL: TestAnalyzeCmd_Interactive (0.00s)\n    analyze_test.go:41:\n        \tError Trace:\t/tmp/omp-cli-bench/worktrees/v7/pkg/cmd/indices/a",
+      "check_fail: gofumpt -l pkg/cmd/indices pkg/cmdutil/valid_args*.go; go build ./... && go vet  -> --- FAIL: TestAnalyzeCmd_Interactive (0.00s)\n    analyze_test.go:41:\n        \tError Trace:\t/tmp/omp-cli-bench/worktrees/"
+    ]
+  },
+  "git": {
+    "commit_count": 4,
+    "commits": [
+      "3525594 refactor(indices): flatten delete, analyze, and list commands",
+      "4273604 feat(indices): use interactive resolver and IndexNamesN across subcommands",
+      "f3b6ceb feat(cmdutil): add ListIndexNames and IndexNamesN completion helpers",
+      "b75fbfc feat(indices): add shared catalog, resolver, and IndexNamesN helpers"
+    ],
+    "added_lines": 1352,
+    "deleted_lines": 481,
+    "net_diff_lines": 1833,
+    "files_changed": [
+      "pkg/cmd/indices/analyze/analyze.go",
+      "pkg/cmd/indices/analyze/analyze_test.go",
+      "pkg/cmd/indices/clear/clear.go",
+      "pkg/cmd/indices/clear/clear_test.go",
+      "pkg/cmd/indices/config/export/export.go",
+      "pkg/cmd/indices/config/import/import.go",
+      "pkg/cmd/indices/copy/copy.go",
+      "pkg/cmd/indices/copy/copy_test.go",
+      "pkg/cmd/indices/delete/delete.go",
+      "pkg/cmd/indices/delete/delete_test.go",
+      "pkg/cmd/indices/internal/catalog.go",
+      "pkg/cmd/indices/internal/catalog_test.go",
+      "pkg/cmd/indices/internal/select.go",
+      "pkg/cmd/indices/internal/select_test.go",
+      "pkg/cmd/indices/list/list.go",
+      "pkg/cmd/indices/move/move.go",
+      "pkg/cmd/indices/move/move_test.go",
+      "pkg/cmdutil/valid_args.go",
+      "pkg/cmdutil/valid_args_test.go"
+    ],
+    "dirty_tree": false,
+    "diff_stat": "pkg/cmd/indices/analyze/analyze.go       | 330 ++++++++++++++++++-------------\n pkg/cmd/indices/analyze/analyze_test.go  |  49 +++++\n pkg/cmd/indices/clear/clear.go           |  58 ++++--\n pkg/cmd/indices/clear/clear_test.go      |  42 ++++\n pkg/cmd/indices/config/export/export.go  |  29 +--\n pkg/cmd/indices/config/import/import.go  | 127 ++++++------\n pkg/cmd/indices/copy/copy.go             |  89 +++++----\n pkg/cmd/indices/copy/copy_test.go        |  27 +++\n pkg/cmd/indices/delete/delete.go         | 327 ++++++++++++++++--------------\n pkg/cmd/indices/delete/delete_test.go    |  42 ++++\n pkg/cmd/indices/internal/catalog.go      | 122 ++++++++++++\n pkg/cmd/indices/internal/catalog_test.go |  64 ++++++\n pkg/cmd/indices/internal/select.go       | 136 +++++++++++++\n pkg/cmd/indices/internal/select_test.go  | 147 ++++++++++++++\n pkg/cmd/indices/list/list.go             |  76 +++----\n pkg/cmd/indices/move/move.go             |  59 ++++--\n pkg/cmd/indices/move/move_test.go        |  27 +++\n pkg/cmdutil/valid_args.go                |  42 +++-\n pkg/cmdutil/valid_args_test.go           |  40 ++++\n 19 files changed, 1352 insertions(+), 481 deletions(-)",
+    "indices_diff_preview": "diff --git a/pkg/cmd/indices/analyze/analyze.go b/pkg/cmd/indices/analyze/analyze.go\nindex 3e4275f..60018a7 100644\n--- a/pkg/cmd/indices/analyze/analyze.go\n+++ b/pkg/cmd/indices/analyze/analyze.go\n@@ -4,24 +4,39 @@ import (\n \t\"encoding/json\"\n \t\"fmt\"\n \t\"sort\"\n+\t\"strings\"\n \n \t\"github.com/MakeNowJust/heredoc\"\n \t\"github.com/algolia/algoliasearch-client-go/v4/algolia/search\"\n \t\"github.com/spf13/cobra\"\n \n \t\"github.com/algolia/cli/internal/analyze\"\n+\tidxinternal \"github.com/algolia/cli/pkg/cmd/indices/internal\"\n \t\"github.com/algolia/cli/pkg/cmdutil\"\n \t\"github.com/algolia/cli/pkg/config\"\n+\t\"github.com/algolia/cli/pkg/interactive\"\n \t\"github.com/algolia/cli/pkg/iostreams\"\n \t\"github.com/algolia/cli/pkg/printers\"\n-\t\"github.com/algolia/cli/pkg/validators\"\n )\n \n+var attributeFlags = []string{\n+\t\"only\",\n+\t\"attributesToRetrieve\",\n+\t\"attributesToHighlight\",\n+\t\"attributesToSnippet\",\n+\t\"disableExactOnAttributes\",\n+\t\"disableTypoToleranceOnAttributes\",\n+\t\"facets\",\n+\t\"restrictSearchableAttributes\",\n+}\n+\n+// StatsOptions holds flags and dependencies for the indices analyze command.\n type StatsOptions struct {\n \tConfig config.IConfig\n \tIO     *iostreams.IOStreams\n \n \tSearchClient func() (*search.APIClient, error)\n+\tPrompter     interactive.Prompter\n \n \tIndex        string\n \tBrowseParams search.BrowseParamsObject\n@@ -31,19 +46,28 @@ type StatsOptions struct {\n \tPrintFlags *cmdutil.PrintFlags\n }\n \n-// NewAnalyzeCmd creates and returns an analyze command for index objects\n+func (opts *StatsOptions) resolver() idxinternal.Resolver {\n+\treturn idxinternal.Resolver{\n+\t\tCatalog:   idxinternal.Catalog{Search: opts.SearchClient},\n+\t\tPrompter:  opts.Prompter,\n+\t\tCanPrompt: opts.IO.CanPrompt(),\n+\t}\n+}\n+\n+// NewAnalyzeCmd creates and returns an analyze command for index objects.\n func NewAnalyzeCmd(f *cmdutil.Factory) *cobra.Command {\n \topts := &StatsOptions{\n \t\tIO:           f.IOStreams,\n \t\tConfig:       f.Config,\n \t\tSearchClient: f.SearchClient,\n+\t\tPrompter:     f.Prompter,\n \t\tPrintFlags:   cmdutil.NewPrintFlags(),\n \t}\n \n \tcmd := &cobra.Command{\n-\t\tUse:               \"analyze <index>\",\n-\t\tArgs:              validators.ExactArgs(1),\n-\t\tValidArgsFunction: cmdutil.IndexNames(opts.SearchClient),\n+\t\tUse:               \"analyze [index]\",\n+\t\tArgs:              cobra.MaximumNArgs(1),\n+\t\tValidArgsFunction: cmdutil.IndexNamesN(opts.SearchClient, 1),\n \t\tAnnotations: map[string]string{\n \t\t\t\"acls\": \"browse,settings\",\n \t\t},\n@@ -75,27 +99,17 @@ func NewAnalyzeCmd(f *cmdutil.Factory) *cobra.Command {\n \n \t\t\t# Analyze the \"MOVIES\" index while limiting the response payload\n \t\t\t$ algolia index analyze MOVIES --responseFields hits,cursor --attributesToRetrieve title,actors\n+\n+\t\t\t# Pick an index (and optional attribute) interactively\n+\t\t\t$ algolia index analyze\n \t\t`),\n \t\tRunE: func(cmd *cobra.Command, args []string) error {\n-\t\t\topts.Index = args[0]\n-\n-\t\t\tbrowseParamsMap, err := cmdutil.FlagValuesMap(\n-\t\t\t\tcmd.Flags(),\n-\t\t\t\tcmdutil.BrowseParamsObject...)\n-\t\t\tif err != nil {\n-\t\t\t\treturn err\n-\t\t\t}\n-\n-\t\t\t// Convert map to object\n-\t\t\ttmp, err := json.Marshal(browseParamsMap)\n-\t\t\tif err != nil {\n+\t\t\tif err := resolveAnalyzeTarget(cmd, args, opts); err != nil {\n \t\t\t\treturn err\n \t\t\t}\n-\t\t\terr = json.Unmarsh"
+  },
+  "checks": {
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "lint_pass": false,
+    "build_tail": "",
+    "vet_tail": "",
+    "test_tail": "lgolia/cli/pkg/cmd/indices/analyze\t1.796s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/clear\t1.563s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/config\t[no test files]\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/config/export\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/config/import\t2.010s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/copy\t2.815s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/delete\t2.297s\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/internal\t2.424s\n?   \tgithub.com/algolia/cli/pkg/cmd/indices/list\t[no test files]\nok  \tgithub.com/algolia/cli/pkg/cmd/indices/move\t3.085s\n",
+    "lint_tail": "pkg/cmd/indices/clear/clear.go:151:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(opts.IO.Out, \"%s Cleared index %s\\n\", cs.SuccessIcon(), opts.Index)\n\t\t           ^\npkg/cmd/indices/list/list.go:86:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(opts.IO.ErrOut, \"error starting pager: %v\\n\", err)\n\t\t           ^\npkg/cmd/indices/move/move.go:170:14: Error return value of `fmt.Fprintf` is not checked (errcheck)\n\t\tfmt.Fprintf(\n\t\t           ^\n3 issues:\n* errcheck: 3\n"
+  },
+  "ast": {
+    "root_dir": "/private/tmp/omp-cli-bench/worktrees/v7/pkg/cmd/indices",
+    "production_files": 13,
+    "test_files": 8,
+    "production_lines": 2136,
+    "test_lines": 1146,
+    "func_count": 69,
+    "max_cyclomatic": 11,
+    "total_cyclomatic": 277,
+    "max_cognitive": 13,
+    "total_cognitive": 272,
+    "max_rune_call_depth": 6,
+    "func_param_count": 4,
+    "func_field_count": 7,
+    "closure_count": 14,
+    "pass_through_count": 2,
+    "generic_type_count": 0,
+    "interface_count": 0,
+    "sdk_meta_refs": 2,
+    "interactive_refs": 6,
+    "hotspots": [
+      {
+        "file": "move/move.go",
+        "name": "runMoveCmd",
+        "line": 109,
+        "lines": 72,
+        "cyclomatic": 11,
+        "cognitive": 12,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "config/import/import.go",
+        "name": "NewImportCmd",
+        "line": 18,
+        "lines": 107,
+        "cyclomatic": 7,
+        "cognitive": 13,
+        "func_params": 0,
+        "closures": 1,
+        "pass_through": false
+      },
+      {
+        "file": "config/import/confirm.go",
+        "name": "GetConfirmMessage",
+        "line": 10,
+        "lines": 46,
+        "cyclomatic": 8,
+        "cognitive": 11,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "delete/delete.go",
+        "name": "deleteReplicas",
+        "line": 247,
+        "lines": 25,
+        "cyclomatic": 7,
+        "cognitive": 11,
+        "func_params": 0,
+        "closures": 0,
+        "pass_through": false
+      },
+      {
+        "file": "copy/copy.go",
+        "name": "NewCopyCmd",
+        "line": 45,
+        "lines": 86,
+        "cyclomatic": 6,
+        "cognitive": 11,
+        "func_params": 1,
+        "closures": 1,
+        "pass_through": false
+      }
+    ]
+  },
+  "judge": {
+    "readability": 7,
+    "abstraction_hygiene": 7,
+    "trajectory_efficiency": 7,
+    "commit_clarity": 9,
+    "overall": 7,
+    "summary": "Clean commits, low churn (1.17), and solid interactive/test coverage with low complexity; penalized for failing lint, one test failure, max depth 6, and 14 closures."
+  }
+}

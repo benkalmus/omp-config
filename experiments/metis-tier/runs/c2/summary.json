@@ -1,0 +1,264 @@
+{
+  "id": "c2",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 1,
+      "wall_s": 616.59,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 28,
+        "advisor_turns": 1,
+        "tool_calls": 63,
+        "total_tokens": 2149643,
+        "input_tokens": 85,
+        "output_tokens": 70319,
+        "cache_read_tokens": 1815591,
+        "cache_write_tokens": 263648,
+        "total_cost_usd": 0.1859,
+        "astcheck_guard_hits": 8,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 1,
+          "gpt-6-luna-1m": 28
+        }
+      },
+      "det": {
+        "commits": 0,
+        "clean_tree": false,
+        "changed_files": [],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 348,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 16,
+          "max_entry_call_depth": 0,
+          "max_params": 6,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 64,
+        "line_reduction_pass": false,
+        "ast_pass": false
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 0,
+        "no_silent_fallbacks": 0,
+        "test_quality_falsifiability": 0,
+        "commit_hygiene": 0,
+        "total": 0,
+        "defect_flags": [
+          "no commits landed; spec requires 1 atomic commit",
+          "working tree is dirty (clean_tree=false) while the diff and changed_files are empty, so nothing is reviewable",
+          "go build, go vet and go test all fail",
+          "production lines rose from 284 to 348 (+64) instead of a net reduction",
+          "max cognitive complexity is 16, above the required 15",
+          "max params rose from 5 to 6",
+          "max_entry_call_depth reports 0 before and after, so the depth <= 3 requirement is unverified",
+          "behavioral invariance of error messages, IndexNotFoundError and check ordering cannot be verified without a diff",
+          "no test changes visible (test_lines=0)"
+        ],
+        "harness_feedback": "The AST metrics show a changed working-tree file (284 -> 348 lines), but the diff, diff stat and changed_files are all empty, so the harness is not capturing uncommitted or untracked changes for review. It should also include the failing build/vet/test output and gate on a compiling, committed state before invoking review.",
+        "summary": "No commit or reviewable diff exists for validator/injection.go, and build, vet and tests all fail on a dirty tree. The working-tree AST metrics show the file grew from 284 to 348 production lines with max cognitive complexity 16 and max params 6, missing the spec's line-reduction and complexity requirements."
+      },
+      "composite": 0.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 607.33,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 43,
+        "advisor_turns": 1,
+        "tool_calls": 99,
+        "total_tokens": 3875261,
+        "input_tokens": 133,
+        "output_tokens": 68779,
+        "cache_read_tokens": 3487487,
+        "cache_write_tokens": 318862,
+        "total_cost_usd": 0.2412,
+        "astcheck_guard_hits": 6,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 1,
+          "gpt-6-luna-1m": 43
+        }
+      },
+      "det": {
+        "commits": 0,
+        "clean_tree": false,
+        "changed_files": [],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 527,
+          "test_lines": 651,
+          "max_cyclomatic": 10,
+          "max_cognitive": 12,
+          "max_entry_call_depth": 3,
+          "max_params": 4,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 106,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 0,
+        "no_silent_fallbacks": 0,
+        "test_quality_falsifiability": 0,
+        "commit_hygiene": 0,
+        "total": 0,
+        "defect_flags": [
+          "no commits landed; spec requires 1 clean atomic commit",
+          "working tree is dirty (clean_tree=false)",
+          "go build, go vet and go test all fail in deterministic checks",
+          "git diff and changed_files are empty, so ExtractDefaults, ResolveWithDefaults, default-aware Extract/Replace and the new tests are unreviewable",
+          "AST metrics show +106 production and +195 test lines that appear in no commit or diff"
+        ],
+        "harness_feedback": "The AST snapshot sees uncommitted work (527 vs 421 production lines) while the diff and changed_files are empty, so the harness likely diffs only committed ranges and misses uncommitted or untracked changes. It should capture `git status --short` and a working-tree diff, and surface build/vet/test output so failures can be diagnosed rather than only flagged.",
+        "summary": "No commit or diff was delivered for internal/compositions/placeholders, and build, vet and tests all fail, so none of the required behaviour (ExtractDefaults, ResolveWithDefaults, `${name:-default}` handling in Extract and Replace) can be verified. The passing AST metrics (max cyclomatic 10, cognitive 12, call depth 3) point to uncommitted work in a dirty tree, which earns no credit without reviewable code or green checks."
+      },
+      "composite": 0.0
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 529.37,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 44,
+        "advisor_turns": 3,
+        "tool_calls": 83,
+        "total_tokens": 3516918,
+        "input_tokens": 142,
+        "output_tokens": 44052,
+        "cache_read_tokens": 3141286,
+        "cache_write_tokens": 331438,
+        "total_cost_usd": 0.2335,
+        "astcheck_guard_hits": 6,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 3,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "composition.go:240 `placeholders, err := placeholders.Extract(...)` shadows the imported `placeholders` package, and :219 `sources := ...` shadows the imported `sources` package. It compiles, but it is a readability defect this refactor introduced (the original used `ph`). Fix: restore `ph, err := placeholders.Extract(...)` and `Placeholders = ph`, and rename `sources` to `extSources`."
+          },
+          {
+            "severity": "concern",
+            "note": "The amended HEAD 97c600b0df has only been checked with gofmt, `go test` on the composition and validator packages, and both astcheck runs. The task's required set also includes `go build ./...`, `go vet ./internal/compositions/...`, `go test -race ./internal/compositions/composition/... ./internal/compositions/validator/...`, and `go test ./internal/compositions/...`. None of those appear in this "
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 3,
+          "gpt-6-luna-1m": 44
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 89,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 1,
+        "total": 8,
+        "defect_flags": [
+          "composition.go: unrequested extraction of validateAndApplyRules, applyExternalProviderSources and findConnection (~170 changed lines) when only the feedsOrder helper was needed",
+          "composition.go: explanatory comments dropped during the extraction (why the limit check is ignored, post-rule validation, configuration-reference check)",
+          "multifeed_test.go: no case proves the empty-ID check runs before the duplicate check (e.g. [\"\", \"\"]), and the feeds != nil cases use only an empty map",
+          "composition_test.go: only Injection is covered for the non-multifeed rejection (spec allows either, so minor)"
+        ],
+        "harness_feedback": "The AST metrics (85 to 89 production lines) evidently do not cover composition.go, so the large out-of-scope refactor there went unmeasured, and ast_pass stayed true although max_cognitive rose from 8 to 10. A check on diff size outside the task's hunks would catch this kind of scope creep.",
+        "summary": "applyFeedsOrder in composition.go rejects feedsOrder on non-multifeed behaviors with the exact BadRequestError and keeps the multifeed path intact, and ValidateFeedsOrder rejects blank IDs before the duplicate and existence checks, with falsifiable dash-case table tests for both. The single commit also moves the rule-validation and external-provider logic out of ProcessResults into three single-use helpers and drops comments, which reads as behavior-preserving but is churn beyond the task's scope."
+      },
+      "composite": 66.94
+    }
+  ]
+}

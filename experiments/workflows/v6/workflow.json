@@ -1,0 +1,7 @@
+{
+  "id": "v6",
+  "wave": 2,
+  "name": "Pure Gemini Helium (high) Single-Loop + Strict CPU AST Gate",
+  "hypothesis": "Testing whether 251 tok/s Gemini Helium alone, guided by a strict deterministic CPU AST gate (depth <= 3, cog <= 15, cyc <= 10) and design-by-subtraction skill, matches frontier architectural quality at the lowest wall-clock time and USD cost.",
+  "cli_args": []
+}

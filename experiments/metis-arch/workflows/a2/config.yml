@@ -1,0 +1,169 @@
+modelRoles:
+  default: github-copilot/gpt-6.1-sol-1m
+  slow: github-copilot/gpt-6.2-astra
+  smol: github-copilot/gpt-6-luna-1m
+  advisor: github-copilot/gpt-6.1-terra-1m:xhigh
+  task: "@default"
+  plan: "@slow"
+  vision: github-copilot/gpt-6.1-terra-1m:high
+prewalk:
+  enabled: false
+  auto: suggest
+ask:
+  enabled: false
+  notify: "off"
+tui:
+  screen: fullscreen
+  mouse: true
+task:
+  structured: true
+  enableLsp: true
+  isolation:
+    enabled: true
+astGrep:
+  enabled: true
+advisor:
+  enabled: true
+symbolPreset: nerd
+composer:
+  shape: pi
+  tokenRate: false
+theme:
+  dark: titanium
+  light: light
+setupVersion: 3
+statusLine:
+  preset: default
+  sessionAccent: true
+  transparent: false
+  compactThinkingLevel: false
+  showHookStatus: true
+completion:
+  notify: "off"
+bash:
+  patterns:
+    - match: "*--no-verify*"
+      approval: deny
+    - match: sudo
+      approval: deny
+    - match: sudo *
+      approval: deny
+    - match: env
+      approval: deny
+    - match: env *
+      approval: deny
+    - match: printenv*
+      approval: deny
+    - match: "* .env"
+      approval: deny
+    - match: "* .env.*"
+      approval: deny
+    - match: python -c*
+      approval: deny
+    - match: python3 -c*
+      approval: deny
+    - match: node -e*
+      approval: deny
+    - match: node --eval*
+      approval: deny
+    - match: rm -rf /*
+      approval: deny
+    - match: rm -f
+      approval: deny
+    - match: rm -f *
+      approval: deny
+    - match: rm -rf*
+      approval: deny
+    - match: rm -fr*
+      approval: deny
+  gitGuard: true
+hideThinkingBlock: true
+update:
+  auto: false
+checkpoint:
+  enabled: true
+autolearn:
+  enabled: true
+compaction:
+  experimentalContextManagement: true
+  thresholdPercent: 75
+dev:
+  autoqaConsent: denied
+memory:
+  backend: mnemopi
+mnemopi:
+  llmMode: smol
+  scoping: per-project-tagged
+modelPresets:
+  deepseek:
+    modelRoles:
+      default: openrouter/deepseek/deepseek-v4.1-flash-1214
+      slow: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: openrouter/thinkingmachines/inkling-2-small
+      advisor: "@default"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  gemini4:
+    modelRoles:
+      default: github-copilot/gemini-4-neon-1m
+      slow: github-copilot/gemini-4-carbon-1m
+      smol: github-copilot/gemini-helium
+      advisor: "@default"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: high
+  local-qwen4-strata:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
+      smol: llama-cpp/qwen4-unbound-strata
+      advisor: "@default"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-inkling2mini-strata:
+    modelRoles:
+      default: llama-cpp/inkling2mini-strata
+      slow: llama-cpp/inkling2mini-strata
+      smol: llama-cpp/inkling2mini-strata
+      advisor: "@default"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-tess-strata:
+    modelRoles:
+      default: llama-cpp/tess-4.5-strata
+      slow: llama-cpp/tess-4.5-strata
+      smol: llama-cpp/tess-4.5-strata
+      advisor: "@default"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-qwen4:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
+      smol: llama-cpp/qwen4-unbound-strata
+      advisor: "@default"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  gpt-squad:
+    modelRoles:
+      default: github-copilot/gpt-6.2-sol:xhigh
+      slow: github-copilot/gpt-6.2-astra-1m
+      smol: github-copilot/gpt-6-luna:xhigh
+      advisor: github-copilot/gpt-6.1-terra-1m:xhigh
+      task: "@default"
+      plan: "@slow"
+    defaultThinkingLevel: high
+defaultThinkingLevel: high
+colorBlindMode: false
+modelPreset: gemini4

@@ -1,0 +1,5 @@
+{
+  "id": "a3",
+  "name": "a3 (Research Escape): Zero-Token TTSR Stream Rules + Targeted-Edit Speedup + Lean 3-Line Architecture Check",
+  "hypothesis": "Moving reactive Go anti-pattern checks out of APPEND_SYSTEM.md into zero-token dormant omp TTSR stream rules (rules/*.md with interruptMode:never), replacing whole-file rewrites on >250-line files with targeted edits (eliminating the 326s giant-write timeout on a2), skipping redundant pre-edit race test runs, and keeping the fixed astcheck-guard + includeReasoning:false advisor will complete 3/3 tasks well under budget with higher architectural scores and lower token/USD cost."
+}

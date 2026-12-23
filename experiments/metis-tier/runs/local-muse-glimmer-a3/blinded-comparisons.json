@@ -1,0 +1,44 @@
+{
+  "results": [
+    {
+      "opponent": "frontier-a3",
+      "judge": "claude-opus-5.5",
+      "muse_was": "B",
+      "winner": "frontier-a3",
+      "margin": "clear",
+      "muse_score": 6,
+      "opp_score": 8,
+      "rationale": "Candidate A keeps one derivation path: `Resolve` now delegates to `resolveAll` in resolve.go and returns `missing[0]`, so its error behavior is unchanged, and `Preview` reuses the same precedence and collection logic with no duplication. Candidate B shares only the merge step (`buildAllValues`); the per-placeholder resolve/missing loop is copied in both `Resolve` and `Preview`, which breaks the single-derivation invariant. B also adds speculative machinery for its shadowed-override reporting: the `valueSource` enum, `lookupEntry`, a single-field `lookup` wrapper struct, and an extra `Placeholders` result field. B's `PreviewResult.Complete()` returns true for the zero-value result it returns on error, while A's `Complete()` requires `Rendered != nil`, which is unambiguous. B's whole-struct `require.Equal` assertions are tighter, and its shadowed-key detection is a real usability win, but A's tests cover more cases (explicit nil overrides, nested missing, mutation isolation of the output) with a far smaller production diff."
+    },
+    {
+      "opponent": "frontier-a3",
+      "judge": "gemini-4-carbon",
+      "muse_was": "A",
+      "winner": "frontier-a3",
+      "margin": "slight",
+      "muse_score": 8,
+      "opp_score": 9,
+      "rationale": "Candidate B achieves true single-derivation design-by-subtraction in resolve.go by extracting resolveAll (lines 39-64) so Resolve and Preview share both precedence merging and placeholder filtering with zero extra types, whereas Candidate A introduces three internal types including a redundant single-field lookup struct (resolve.go:44-61) and duplicates the placeholder lookup loop across Resolve (resolve.go:32-39) and Preview (preview.go:54-62). Candidate B also handles the zero-value state safely in PreviewResult.Complete() by checking r.Rendered != nil && len(r.Missing) == 0 (preview.go:27-29, verified on error returns at preview_test.go:355), whereas Candidate A's len(r.Missing) == 0 (preview.go:29-31) spuriously returns true on a zero PreviewResult{} after an error and adds an unrequested Placeholders field. Although Candidate A thoughtfully flags shadowed PlaceholderValues keys as Unused via valueSource tracking, Candidate B's minimal API surface, cleaner internals, and bidirectional aliasing checks in TestPreview_Immutability (preview_test.go:392-407) make it the stronger Go design."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "claude-opus-5.5",
+      "muse_was": "A",
+      "winner": "mid-recipe-r2",
+      "margin": "clear",
+      "muse_score": null,
+      "opp_score": null,
+      "rationale": "Candidate B splits the old `Resolve` body into `layerValues` and `pick`. Both `Resolve` and `Diagnose` call that same filtering loop, so the single-derivation invariant holds, and `Resolve` keeps its first-missing error contract, which the new `reports-first-missing-in-input-order` case pins. Candidate A adds three new types in `resolve.go` (`valueSource`, `lookupEntry`, and `lookup`, a struct wrapping a single map) only to detect shadowing. B gets the same `Unused` result with `_, shadowed := query[key]` in `unusedOverrides`. A also still duplicates the placeholder filter loop in both `Preview` and `Resolve`, and adds a speculative `Placeholders` field and `Complete()` method. A's tests compare the whole `PreviewResult`, so they are stricter, and the error cases also assert a zero result. However, its precedence coverage sits in one dense case, while B tests each precedence rule in its own dash-case entry. B's weak points are the type-assertion chain in `TestDiagnose_DoesNotMutateInputs` and the lack of a zero-result check in `TestDiagnose_Errors`."
+    },
+    {
+      "opponent": "mid-recipe-r2",
+      "judge": "gemini-4-carbon",
+      "muse_was": "A",
+      "winner": "mid-recipe-r2",
+      "margin": "clear",
+      "muse_score": 7,
+      "opp_score": 9,
+      "rationale": "Candidate B exemplifies design-by-subtraction: `Diagnosis` (`diagnose.go:11-21`) exposes only the four required fields, whereas Candidate A bloats `PreviewResult` (`preview.go:14-31`) with an unrequested `Placeholders` slice and a trivial `Complete()` wrapper method. In `resolve.go:26-63`, Candidate B cleanly factors `layerValues` and `pick` so `Resolve` and `Diagnose` share both precedence layering and missing-key partitioning, and `unusedOverrides` (`diagnose.go:52-61`) detects shadowing directly against the `query` map in 9 lines. By contrast, Candidate A introduces three internal provenance types (`valueSource`, `lookupEntry`, `lookup` in `resolve.go:44-87`) that add unnecessary bookkeeping to `Resolve` while still duplicating the placeholder lookup loop across `resolve.go:32-39` and `preview.go:54-62`. Candidate B also pairs focused, orthogonal table cases in `diagnose_test.go:14-134` with an explicit backward-compatibility check on `Resolve`'s input-order error reporting in `resolve_test.go:83-87`."
+    }
+  ]
+}

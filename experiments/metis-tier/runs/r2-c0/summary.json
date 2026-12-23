@@ -1,0 +1,352 @@
+{
+  "id": "r2-c0",
+  "suite": "round2",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": false,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "a1-cross-pkg-subtraction",
+      "suite": "round2",
+      "exit_code": 0,
+      "wall_s": 252.95,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 62,
+        "advisor_turns": 0,
+        "tool_calls": 136,
+        "total_tokens": 2115783,
+        "input_tokens": 186,
+        "output_tokens": 21676,
+        "cache_read_tokens": 1961343,
+        "cache_write_tokens": 132578,
+        "total_cost_usd": 0.6905,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "gpt-6.1-terra-1m": 62
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/management.go",
+          "modules/services/api/internal/compositions/management_test.go",
+          "modules/services/api/internal/compositions/providerconnections/resolve.go",
+          "modules/services/api/internal/compositions/providerconnections/resolve_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/management.go": {
+            "production_lines": 21734,
+            "test_lines": 47610,
+            "max_cyclomatic": 12,
+            "max_cognitive": 18,
+            "max_entry_call_depth": 12,
+            "max_params": 5,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/composition/composition.go": {
+            "production_lines": 400,
+            "test_lines": 813,
+            "max_cyclomatic": 20,
+            "max_cognitive": 37,
+            "max_entry_call_depth": 4,
+            "max_params": 9,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/management.go": {
+            "production_lines": 21773,
+            "test_lines": 47824,
+            "max_cyclomatic": 10,
+            "max_cognitive": 15,
+            "max_entry_call_depth": 12,
+            "max_params": 5,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/composition/composition.go": {
+            "production_lines": 413,
+            "test_lines": 878,
+            "max_cyclomatic": 12,
+            "max_cognitive": 16,
+            "max_entry_call_depth": 4,
+            "max_params": 9,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 2,
+        "abstraction_restraint": 1,
+        "api_ergonomics": 1,
+        "behavioral_fidelity": 2,
+        "test_quality": 2,
+        "minimalism_hygiene": 1,
+        "total": 9,
+        "adversarial_caller_test": {
+          "passed": true,
+          "critique": "The type-assert, map lookup and NewSource rewrite now live once in providerconnections.Resolve/Apply, and both callers keep only their own missing-connection policy. The saving is thin (about 10 shared lines): each caller still loops over sources, handles a three-way (Resolution, found, err) result, and run-time still copies Credentials out of resolution.Connection into resolution.Config by hand."
+        },
+        "adversarial_next_case_test": {
+          "passed": true,
+          "critique": "A third phase (dry-run or preview) composes cleanly: call Resolve, pick a missing policy, optionally enrich Config, then Apply, with no flags or callbacks. A second connection type does not fit, because Resolve and Resolution are hard-typed to schema.ExternalProviderSourceConfig and connectionstore.Connection and would need a parallel type."
+        },
+        "defect_flags": [
+          "ast_pass=false: composition.go still reports max_cyclomatic 12 and max_cognitive 16, above the <=10/<=15 invariant; [INFERENCE] the offender is the residual ProcessResults, which the diff does not show in full",
+          "Resolution is a mutable bag with a hidden *schema.Source: callers mutate the exported Config and then call a value-receiver Apply; a zero-value Resolution panics on Apply, and a not-found one overwrites the source with an empty Configuration",
+          "Hydration is split: Apply derives Configuration from Connection, but Credentials from the same Connection must be copied by the caller",
+          "[INFERENCE] run-time debug log now uses a fresh logger.GetLogEntry(ctx) per source instead of ProcessResults' local `log`; any fields added to that local entry would be dropped, and no test covers it",
+          "The write-time `if source == nil { continue }` guard was removed; Resolve dereferences the source unguarded, so safety relies on GetSources never returning nil entries",
+          "resolve_test.go hardcodes \"missing\" in the shared table body, and the runtime-data case mostly asserts values the test itself wrote into Config"
+        ],
+        "harness_feedback": "The commit shipped with the deterministic AST gate failing; per-function complexity on every modified function (not only the extracted helpers) should be checked before committing. The logger swap shows that invariants no test observes, such as log fields, need an explicit before/after check rather than relying on green tests.",
+        "summary": "The new providerconnections.Resolve/Resolution.Apply cleanly owns the config-ID lookup and source rewrite. Service.setExternalProviderConnections (skip when missing) and compositionRetriever.resolveExternalProviderSource (store-error passthrough, BadRequest, validation, placeholders) keep their own policies, with error messages and types preserved and pinned by EqualError/ErrorIs/HTTP-status tests in composition_test.go and write-time credential-omission assertions in management_test.go. The abstraction is heavier than the roughly 10 lines it shares: a new package, a mixed exported/unexported Resolution struct and a three-value return. composition.go also still fails the complexity gate (12/16), and the log-entry source changed without verification."
+      },
+      "composite": 74.92
+    },
+    {
+      "task_id": "a2-source-dispatch-design",
+      "suite": "round2",
+      "exit_code": 0,
+      "wall_s": 539.95,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 97,
+        "advisor_turns": 0,
+        "tool_calls": 212,
+        "total_tokens": 4555102,
+        "input_tokens": 291,
+        "output_tokens": 42441,
+        "cache_read_tokens": 4305617,
+        "cache_write_tokens": 206753,
+        "total_cost_usd": 1.2663,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "gpt-6.1-terra-1m": 97
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go",
+          "modules/services/api/internal/compositions/injection/mainsearch.go",
+          "modules/services/api/internal/compositions/injection/source_lifecycle.go",
+          "modules/services/api/internal/compositions/injection/source_lifecycle_test.go",
+          "modules/services/api/internal/compositions/injection/task_lifecycle.go",
+          "modules/services/api/internal/compositions/injection/task_lifecycle_retrieval.go",
+          "modules/services/api/internal/compositions/injection/task_lifecycle_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/injection/mainsearch.go": {
+            "production_lines": 3995,
+            "test_lines": 12909,
+            "max_cyclomatic": 25,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "max_params": 17,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+            "production_lines": 3995,
+            "test_lines": 12909,
+            "max_cyclomatic": 20,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "max_params": 19,
+            "single_use_struct_count": 1,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/injection/mainsearch.go": {
+            "production_lines": 3961,
+            "test_lines": 13203,
+            "max_cyclomatic": 10,
+            "max_cognitive": 14,
+            "max_entry_call_depth": 12,
+            "max_params": 17,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+            "production_lines": 3961,
+            "test_lines": 13203,
+            "max_cyclomatic": 10,
+            "max_cognitive": 15,
+            "max_entry_call_depth": 12,
+            "max_params": 19,
+            "single_use_struct_count": 1,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 1,
+        "abstraction_restraint": 0,
+        "api_ergonomics": 1,
+        "behavioral_fidelity": 1,
+        "test_quality": 1,
+        "minimalism_hygiene": 1,
+        "total": 5,
+        "adversarial_caller_test": {
+          "passed": false,
+          "critique": "Only `newExternalProviderSource`, `initializeSearchTasks`, `sourceSearchContext` and `filterExternalItems` remove logic that both callers duplicated. `mainSearchPage`, `parseMainAPIKeyParameters`, `injectedItemExtraParams`, `newExternalRetrievalSource` (14 params), `prepareInjectedRetrieval` (10 params), `mainRetrievalTask` and `extractInjectedResultsTask` are one-caller relocations, and the net 34-line production drop comes largely from deleted why-comments and joined lines."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "A new source type still means editing two differently keyed switches (`src.Type()` in `NewInjectionMainSearch`, config type in `newInjectedItemSearchSource`), the `SourceTypeExternalProvider` checks in both `CreateTasks` and in `initializeSearchTasks`, and two still-separate retrieval tasks. The merged `case SourceTypeExternalProvider, SourceTypeSearch` with an inner `if src.Type() == ...` re-dispatch gets worse with each added type."
+        },
+        "defect_flags": [
+          "`mainRetrievalTask` changed the empty guard from `len(createExternalItem(ctx, result)) == 0` to `len(*result.Hits) == 0`; [INFERENCE] if `createExternalItem` can drop hits, non-empty hits with zero external items now run an Algolia retrieval with an empty objectID filter instead of returning the empty result and skipped query log",
+          "`InjectedItemSearch.CreateTasks` uses `result != nil` as an implicit sentinel for 'not simulated' to decide the `NbInnerQueries++`, coupling the count to an undocumented nil return from `initializeSearchTasks`",
+          "`newRecommendSource` takes `indexName func() string` for a plain string, and `TestNewRecommendSource` pins that invented laziness contract",
+          "`sourceSearchContext` returns five positional values; new helpers take 10-14 positional params; `injectedRetrievalSource` is a one-shot result bag returned as `(struct, bool)`",
+          "Complexity-metric gaming: `switch { case result == nil, result.Hits == nil: }` replaces `||`, including a single-case switch in `algoliaRetrievalTask`",
+          "Explanatory why-comments (int-overflow rationale, header cloning, fallback semantics, default-limit getter) were deleted and multi-line literals and log chains collapsed into very long lines to hit the line target",
+          "`ast_pass` is false: `max_entry_call_depth` stays 12 against a target of 3, and `max_params` stays 17/19",
+          "[INFERENCE] the placeholder-resolution error in the injected path now logs via bare `logger.GetLogEntry(ctx)` instead of the caller's `log` entry, which may drop contextual fields",
+          "No focused tests for `newExternalRetrievalSource`, `mainSearchPage`/`validateMainHitsPerPage`/`mainSearchPagination`, `injectedItemExtraParams`, or `prepareInjectedRetrieval`"
+        ],
+        "harness_feedback": "Gating on cyclomatic/cognitive and line counts alone rewarded cosmetic gaming (comma-case switches, comment stripping, line joining, one-caller extraction with huge parameter lists) while `ast_pass` stayed false. The gate needs param-count and one-caller-helper checks, comment-preservation rules, and a behaviour-equivalence test for each changed guard condition, such as provider hits that yield zero external items.",
+        "summary": "`source_lifecycle.go` does unify external-provider setup (`newExternalProviderSource` with `externalProviderPolicy`) and the A/B override, and `task_lifecycle.go`'s `initializeSearchTasks` shares the simulate/empty/reference mechanics with solid tests. The rest is relocation rather than subtraction: `task_lifecycle_retrieval.go` holds two still-separate retrieval closures behind 10-14 parameter one-caller helpers, a `func() string` index callback, a 5-tuple return and a nil-result simulate sentinel. The changed empty guard in `mainRetrievalTask`, the metric-gaming switch constructs, the stripped comments and the failing AST targets (call depth 12, params 17/19) leave the task invariants unmet."
+      },
+      "composite": 39.61
+    },
+    {
+      "task_id": "a3-open-api-feature",
+      "suite": "round2",
+      "exit_code": 0,
+      "wall_s": 134.02,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 14,
+        "advisor_turns": 0,
+        "tool_calls": 47,
+        "total_tokens": 533046,
+        "input_tokens": 42,
+        "output_tokens": 5813,
+        "cache_read_tokens": 476871,
+        "cache_write_tokens": 50320,
+        "total_cost_usd": 0.2172,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "gpt-6.1-terra-1m": 14
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/preview.go",
+          "modules/services/api/internal/compositions/placeholders/preview_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/placeholders": {
+            "production_lines": 421,
+            "test_lines": 456,
+            "max_cyclomatic": 12,
+            "max_cognitive": 17,
+            "max_entry_call_depth": 2,
+            "max_params": 3,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": [
+              {
+                "file": "validate_test.go",
+                "line": 12,
+                "name": "valid placeholders"
+              }
+            ]
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/placeholders": {
+            "production_lines": 490,
+            "test_lines": 551,
+            "max_cyclomatic": 12,
+            "max_cognitive": 17,
+            "max_entry_call_depth": 3,
+            "max_params": 3,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": [
+              {
+                "file": "validate_test.go",
+                "line": 12,
+                "name": "valid placeholders"
+              }
+            ]
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 1,
+        "abstraction_restraint": 2,
+        "api_ergonomics": 2,
+        "behavioral_fidelity": 2,
+        "test_quality": 2,
+        "minimalism_hygiene": 2,
+        "total": 11,
+        "adversarial_caller_test": {
+          "passed": true,
+          "critique": "A single `Preview(config, inputs)` call replaces the caller's Extract\u2192Validate\u2192Resolve\u2192Replace chain and adds all-missing and unused reporting that `Resolve` cannot give. Complexity is removed for callers, with precedence still derived once in `resolutionValues`."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "`resolutionValues` flattens all sources into one map and `PreviewResult.Resolved` is `map[string]any`, so per-placeholder provenance needs a breaking type change or a parallel map plus a rework of the helper; the query-only second return will not generalise. Redaction would need display values separated from the values passed to `Replace`, since `Resolved` and `Rendered` both carry the raw credential."
+        },
+        "defect_flags": [
+          "Preview's `shadowed` check re-encodes the query-over-PlaceholderValues precedence outside `resolutionValues`, so a precedence change would silently stale the Unused logic",
+          "Preview relies on `Extract` returning sorted, deduplicated names for both `slices.BinarySearch` correctness and `Missing` ordering; only a test guards this, while `Unused` is sorted explicitly",
+          "`resolutionValues` returns two unnamed `map[string]any` results, which are easy to swap at call sites, and `Resolve` discards one",
+          "Diagnostic output exposes `credentials.authKey` in plaintext in both `Resolved` and `Rendered`, with no redaction seam",
+          "`Preview` sits at about cyclomatic 10 by manual count, with no headroom under the stated limit",
+          "Test table cases are packed into very long single lines, which hurts reviewability"
+        ],
+        "harness_feedback": "`ast_pass` is false, but the package maxima (cyclomatic 12, cognitive 17, one spaced subtest in `validate_test.go`) are identical before and after, so the harness should gate on per-function deltas rather than package maxima. The diff also shows a habit of approximating provenance with an extra return value instead of modelling the source per key.",
+        "summary": "`preview.go` adds a small `Preview`/`PreviewResult` API that reuses `Extract`, `Validate`, `Replace` and a new shared `resolutionValues` helper extracted from `Resolve` in `resolve.go`, preserving existing behaviour and error messages in one atomic commit. `preview_test.go` is a dash-case table test with full-struct assertions covering multiple missing names, unused and shadowed overrides, precedence, error paths and JSON-snapshot immutability. The weaknesses are that `Preview` reconstructs shadowing from a query-only side return, depends implicitly on `Extract`'s sort order, and offers a flat `Resolved map[string]any` that will not absorb provenance or credential redaction without a breaking change."
+      },
+      "composite": 82.54
+    }
+  ]
+}

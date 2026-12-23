@@ -1,0 +1,72 @@
+{
+  "workflow_id": "m3",
+  "task_id": "t1-refactor",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m3-t1-refactor",
+  "exit_code": 1,
+  "wall_seconds": 602.78,
+  "telemetry": {
+    "input_tokens": 154811,
+    "output_tokens": 62621,
+    "cache_read_tokens": 545517,
+    "cache_write_tokens": 0,
+    "total_tokens": 762949,
+    "cost_usd": 1.4856,
+    "assistant_turns": 13,
+    "tool_calls": 19,
+    "written_lines": 1362,
+    "repeat_reads": 1,
+    "failed_checks": 0,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 13,
+        "tokens": 762949,
+        "cost_usd": 1.48558
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 0,
+    "commit_messages": [],
+    "clean_tree": false,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": false,
+    "prod_line_delta": 1,
+    "before_ast": {
+      "prod_lines": 284,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 285,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "func_param_count": 0,
+      "closure_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 1362.0,
+    "net_diff_lines": 0
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 0,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 0,
+    "total": 1,
+    "defect_flags": [
+      "no_commits_and_dirty_tree: 0 commits landed and clean_tree is false",
+      "empty_diff: git diff is empty, preventing verification of behavioral invariance and error handling in validator/injection.go",
+      "line_reduction_failed: prod_lines increased from 284 to 285 (prod_line_delta=+1, line_reduction_pass=false)"
+    ],
+    "summary": "The task is incomplete: 0 commits were created with a dirty working tree and an empty git diff, leaving the refactoring of validator/injection.go unreviewable. Although build, vet, tests, and astcheck pass on the working tree (reducing max cyclomatic from 56 to 10 and max cognitive from 93 to 14), the required net production line reduction failed (prod_lines grew from 284 to 285, prod_line_delta=+1)."
+  },
+  "composite_score": 2.5
+}

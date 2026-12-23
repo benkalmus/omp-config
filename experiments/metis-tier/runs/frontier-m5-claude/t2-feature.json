@@ -1,0 +1,75 @@
+{
+  "task_id": "t2-feature",
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "wall_s": 323.04,
+  "cost_usd": 0.8201,
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/placeholder.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+      "modules/services/api/internal/compositions/placeholders/replace.go",
+      "modules/services/api/internal/compositions/placeholders/replace_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go",
+      "modules/services/api/internal/compositions/placeholders/resolve_test.go",
+      "modules/services/api/internal/compositions/placeholders/validate_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 524,
+      "test_lines": 771,
+      "max_cyclomatic": 8,
+      "max_cognitive": 13,
+      "max_entry_call_depth": 3,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 103,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "claude_judge": {
+    "behavioral_fidelity": 1,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 1,
+    "total": 7,
+    "defect_flags": [
+      "placeholder.go extractAll: scan order changed from host/path/headers/urlParams/body to host/path/urlParams/body/headers, so a request with several errors can now report a different first error; unrequested and untested",
+      "resolve.go: Resolve and ResolveWithDefaults duplicate the whole resolution loop and only share buildInputsMap, which misses the spec's 'share core logic cleanly'",
+      "placeholder.go: the lazy early-exit walk was replaced by collectBodyStrings plus a nonHeaderStrings slice, so every Extract and ExtractDefaults call copies all body strings before scanning",
+      "replace.go replaceInString: the len(matches)==0 guard is unreachable after the strings.Contains(s, \"${\") check, and the loop repeats last = m[1] around a continue",
+      "replace.go: singlePlaceholderName re-implements placeholder parsing by hand alongside placeholderRegex, so there are two parsers for one grammar",
+      "replace.go: the precompiled strings.Replacer was swapped for a per-string regex scan, which also changes output on malformed input such as ${a${b}} (inner placeholder no longer replaced)",
+      "placeholder_test.go TestExtract_Malformed: new map entries are aligned wider than the untouched entries in the same literal, which suggests gofmt was not run on the file",
+      "placeholder.go scan: nameStart, nameEnd := m[2], m[3] was split into two lines for no reason, and the scanNames doc comment was dropped without a replacement on scan/recordDefault"
+    ],
+    "harness_feedback": "The deterministic checks have no gofmt -l or duplicate-block check, and the 'zero pass-through wrappers' rule appears to have pushed the author to copy the Resolve loop rather than delegate. A differential test of old versus new Extract error precedence and Replace output would have caught the scan-order and replacer-semantics drift.",
+    "summary": "The spec'd surface is all present and well covered by dash-case table tests: Extract and ExtractDefaults share extractAll/recordDefault, ResolveWithDefaults gives inputs precedence, and Replace preserves raw body types via singlePlaceholderName. It loses points because extractAll reorders scanning and eagerly copies body strings, Resolve and ResolveWithDefaults copy-paste their loop, and replaceInString carries a dead guard, with formatting churn in placeholder.go and placeholder_test.go."
+  },
+  "composite": 66.31,
+  "total_tokens": 578354
+}

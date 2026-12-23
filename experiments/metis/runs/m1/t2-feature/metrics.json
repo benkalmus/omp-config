@@ -1,0 +1,59 @@
+{
+  "workflow_id": "m1",
+  "task_id": "t2-feature",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m1-t2-feature",
+  "exit_code": 1,
+  "wall_seconds": 11.04,
+  "telemetry": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "total_tokens": 0,
+    "cost_usd": 0.0,
+    "assistant_turns": 0,
+    "tool_calls": 0,
+    "written_lines": 0,
+    "repeat_reads": 0,
+    "failed_checks": 0,
+    "models_used": {}
+  },
+  "deterministic": {
+    "commits": 0,
+    "commit_messages": [],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": false,
+    "line_reduction_pass": true,
+    "prod_line_delta": 0,
+    "before_ast": {
+      "prod_lines": 421,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "func_param_count": 1
+    },
+    "after_touched_ast": {
+      "prod_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 4,
+      "func_param_count": 1,
+      "closure_count": 2,
+      "pass_through_count": 1,
+      "spaced_subtests": 1
+    },
+    "churn": 0.0,
+    "net_diff_lines": 0
+  },
+  "judge": {
+    "total": 0,
+    "defect_flags": [
+      "judge_parse_error"
+    ],
+    "summary": "Still starting after 10s \u2014 phase: createAgentSession > resolveModelDiscoveryFallbackNonRuntime\n  logs: /Users/ben.kalmus/.omp/logs/omp.2026-12-21.23755.log \u00b7 re-run with PI_DEBUG_STARTUP=1 for streaming phase markers\nModel \"github-copilot/gemini-4-neon-1m\" not found\n\nRun `omp models find <pattern>` "
+  },
+  "composite_score": 0.0
+}

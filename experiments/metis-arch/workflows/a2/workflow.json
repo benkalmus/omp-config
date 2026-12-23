@@ -1,0 +1,5 @@
+{
+  "id": "a2",
+  "name": "a2: Fix astcheck-guard package-depth false positive + includeReasoning:false Advisor + Tight Subtraction/API Invariants",
+  "hypothesis": "Stopping astcheck-guard.ts from flagging untouched package-wide max_entry_call_depth on single-file and test-file edits eliminates the phantom rework loop that timed out a2 in run a1; setting includeReasoning:false on the agent-end advisor prevents chain-of-thought anchoring; and tightening subtraction/state-invariant/atomic-commit guidance improves architectural quality and efficiency across all 3 tasks."
+}

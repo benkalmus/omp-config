@@ -1,0 +1,11 @@
+{
+  "id": "c12",
+  "description": "Finalized mid-tier harness: Terra:medium + Haiku:high advisor + git-diff-aware single-file astcheck-guard + scoped WATCHDOG + commit-once-green discipline",
+  "advisor": true,
+  "cli_args": [
+    "--model",
+    "github-copilot/gpt-6.1-terra-1m",
+    "--thinking",
+    "medium"
+  ]
+}

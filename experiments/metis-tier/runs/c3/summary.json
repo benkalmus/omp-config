@@ -1,0 +1,317 @@
+{
+  "id": "c3",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 722.33,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 67,
+        "advisor_turns": 3,
+        "tool_calls": 83,
+        "total_tokens": 6047370,
+        "input_tokens": 211,
+        "output_tokens": 55093,
+        "cache_read_tokens": 5658216,
+        "cache_write_tokens": 333850,
+        "total_cost_usd": 0.292,
+        "astcheck_guard_hits": 23,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 2,
+        "actionable_advisor_notes": [
+          {
+            "severity": "blocker",
+            "note": "Requirement 2 is unmet and the commit 33a8601ccd lands it anyway. injection.go went 283 \u2192 368 lines (your last wc -l), and the new prelude/remainder wrappers, validateInjectionMainParams, validateRecommendFallbackFacets, validateInjectionItemIdentity, validateInjectionDistinct and validateInjectionClickAnalytics each add a signature and braces without deleting the duplicated nil-config, enablement, and index checks. Do not stop at \"committed but not met\". Amend the local commit (this session created it) after a real net cut: fold validateInjectionMainSource's and validateInjectionItemSources' per-source nil/enablement checks into one switch on source type; delete the Prelude/Remainder split (it exists only to satisfy cyclomatic and adds ~20 lines); drop the separate external-provider index loop by merging it into the existing per-item pass. Then re-check wc -l < 283 and the per-function call depth in injection.go, since your 7\u21928 depth bump is not shown to be directory-only."
+          },
+          {
+            "severity": "blocker",
+            "note": "Blocker: check ordering regressed, which breaks requirement 3 (\"check ordering verbatim\"). Original order was targeted name/existence \u2192 dedup positioning \u2192 related-index check \u2192 items. Your merge at injection.go:142-149 folds the related-index loop into validateInjectionIndices, which runs before the dedup check at injection.go:~63-65. An input with an invalid dedup positioning and unrelated targeted indices now returns \"too many indices targeted\" instead of the dedup error. Fix: keep validateInjectionIndices as the name/existence loop only, and call validateRelatedInjectionIndices after the dedup check in validateInjectionTargets. Also, the file is still 340 lines against the 283 baseline (requirement 2 unmet). Your last amend only landed partial work. Smaller concern: validateInjectionMain at injection.go:250-251 lost its `cfg == nil` guard. It is unreachable via validateInjectionSourceConfigs today, but a nil cfg would now panic in validateInjectionFacets instead of erroring. Either keep the guard or state explicitly that it is dead."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 3,
+          "gpt-6-luna-1m": 67
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/validator/injection.go",
+          "modules/services/api/internal/compositions/validator/injection_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 351,
+          "test_lines": 0,
+          "max_cyclomatic": 9,
+          "max_cognitive": 15,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 67,
+        "line_reduction_pass": false,
+        "ast_pass": false
+      },
+      "judge": {
+        "behavioral_fidelity": 1,
+        "elegance_subtraction": 0,
+        "no_silent_fallbacks": 1,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 1,
+        "total": 4,
+        "defect_flags": [
+          "Requirement 2 violated: injection.go grew from 284 to 351 production lines (+67) against a mandated net reduction, so line_reduction_pass and ast_pass are false",
+          "validateInjectionSourceEnabled now applies the SourceTypeExternal check ('`external` source is disabled for this application') to the main source, which the original main switch never did; this is only safe if validateInjectionMain always rejects external as main, which the diff does not show",
+          "validateInjectionMainSource replaces the hard type assertion Config().(schema.ExternalProviderSourceConfig) with comma-ok, so a Type()/Config() mismatch that used to panic now silently skips the 'main: index is required' check",
+          "validateInjectionItemSources merges the enablement and index-required loops using a deferred *string sentinel (missingIndexKey) to keep the old error ordering, which is harder to reason about than the two plain loops it replaced",
+          "validateInjectionDistinct takes the error from distinctParam as a parameter, a non-idiomatic way to hide a branch from the complexity count",
+          "validateInjectionLimits and validateInjectionTargets are arbitrary sequencing buckets with misleading names: 'Limits' also does main-source enablement and index checks, 'Targets' also does dedup and the whole item validation",
+          "validateInjectionMainParams also carries the recommend fallbackParameters facet check, which is unrelated to its name, while the duplicated parseFacets/DisjunctiveCount logic remains",
+          "Explanatory comments were deleted without replacement: the unexported SourceConfig rationale, the primary/replica rule, and the injected-item invariant checklist",
+          "validateRelatedInjectionIndices re-reads indexSettings[indexA] on every inner iteration, where the original hoisted it out of the inner loop",
+          "The one new test pins only dedup-before-related-indices ordering; the riskiest rewrites have no coverage: merged-loop ordering (an early item missing its index versus a later item with a disabled source) and ignoreLimits=true still reporting a missing index"
+        ],
+        "harness_feedback": "The agent committed with a deterministic line-count failure, so the harness should gate the commit on astcheck's production-line delta; max_entry_call_depth and test_lines both report 0 before and after, so the depth requirement is effectively unmeasured. A refactor task like this also needs an ordering or mutation check, because merged loops that preserve error precedence are not exercised by the existing suite.",
+        "summary": "The commit brings injection.go down to cyclomatic 9 / cognitive 15 by splitting validateInjection into about 13 helpers, and the error strings and check ordering appear preserved, but the file grew from 284 to 351 lines, failing the explicit net-reduction requirement and astcheck. The split relies on awkward devices (the missingIndexKey deferred sentinel, an error passed as a parameter, misnamed validateInjectionLimits/validateInjectionTargets orchestrators), softens a hard type assertion to comma-ok in validateInjectionMainSource, and adds a single characterization test that misses the merged-loop ordering invariant."
+      },
+      "composite": 10.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 465.88,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 60,
+        "advisor_turns": 2,
+        "tool_calls": 82,
+        "total_tokens": 3230844,
+        "input_tokens": 188,
+        "output_tokens": 28013,
+        "cache_read_tokens": 2992433,
+        "cache_write_tokens": 210210,
+        "total_cost_usd": 0.1802,
+        "astcheck_guard_hits": 23,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 5,
+        "actionable_advisor_notes": [
+          {
+            "severity": "blocker",
+            "note": "Task is not landed. Your own eval shows 6fad88cf04 contains only 4 files; placeholder_test.go and replace_test.go edits are uncommitted, and git status is not clean. Amend or recommit so one commit holds all changes (including the test files), then confirm `git status --short` is empty."
+          },
+          {
+            "severity": "blocker",
+            "note": "Entry-call depth is 4, above the required <=3. Chain: Extract (placeholder.go:33) \u2192 extract (:50) \u2192 collect (:75) \u2192 validatePlaceholder (:89) \u2192 reserved (:109). Fix: inline reserved's two checks into validatePlaceholder (single caller, so it's not a real helper). Re-run astcheck and confirm max_entry_call_depth <= 3."
+          },
+          {
+            "severity": "concern",
+            "note": "Tests violate CLAUDE.md's table-test rule. The new cases in placeholder_test.go:75 (TestExtractDefaultsAndNames) and :98 (TestExtractDefaults_Errors) should be rows in the existing TestExtract and TestExtract_Malformed tables, which already exercise the shared validation. The error rows use bare require.Error, so they assert nothing about the message. Assert the exact messages instead (conflicting defaults / reserved / empty name). Also restore the stripped comment in resolve.go (\"Filter only the requested placeholders...\") since it's still valid."
+          },
+          {
+            "severity": "concern",
+            "note": "placeholder.go:99-101 is dead code. Every entry in reservedPlaceholders (credentials.authKey, algPagination.*, algQueryParams.*) already has a prefix in reservedAlgoliaPrefixes, so the prefix loop at :102-106 subsumes it. Delete the slices.Contains branch. Keep one error site. Right now the same fmt.Errorf is duplicated across two branches, so that's also the place to consolidate."
+          },
+          {
+            "severity": "concern",
+            "note": "Before handing off, run `git status --short` from the repo root and include its output. The commit draft's \"Selected: nothing\" only covers the Main-scope edits, so it doesn't prove the worktree is clean. The task requires a clean status, and the transcript never shows that check."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 2,
+          "gpt-6-luna-1m": 60
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+          "modules/services/api/internal/compositions/placeholders/replace.go",
+          "modules/services/api/internal/compositions/placeholders/replace_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "modules/services/api/internal/compositions/placeholders/resolve_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 483,
+          "test_lines": 503,
+          "max_cyclomatic": 9,
+          "max_cognitive": 11,
+          "max_entry_call_depth": 3,
+          "max_params": 4,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "prod_line_delta": 62,
+        "line_reduction_pass": true,
+        "ast_pass": false
+      },
+      "judge": {
+        "behavioral_fidelity": 1,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 1,
+        "total": 6,
+        "defect_flags": [
+          "replace.go replaceValue: the whole-string check only tests HasPrefix \"${\" and HasSuffix \"}\" and then cuts on the first \":-\", so a body string like \"${page:-1}-${size}\" returns the raw value of page and drops the rest; before this diff such strings fell through to text replacement",
+          "placeholder.go validatePlaceholder: only reservedAlgoliaPrefixes is checked for defaults, never reservedPlaceholders; the spec's `${pagination.page:-1}` case is untested (test uses `algPagination.page` instead), so its rejection is unverified",
+          "resolve.go: Resolve and ResolveWithDefaults both forward to a private resolve; Resolve could call ResolveWithDefaults(names, inputs, nil) directly",
+          "placeholder.go: Extract and ExtractDefaults each run the full parse and discard half the result; collect takes 4 params with two out-param maps (max_params rose 3 to 4, ast_pass=false)",
+          "Tests: TestResolveWithDefaults is a single non-table case with no missing-value error path; no test for multi-placeholder body strings with defaults, defaults in headers/URL params, cross-field conflicts, or ExtractDefaults error paths",
+          "Tests: TestReplaceDoesNotMutateConfig would pass against the pre-change code, so it does not falsify the new behaviour",
+          "Commit subject 'refactor: simplify reserved placeholder validation' misdescribes a feature commit; explanatory comments in scanNames were removed as unrelated churn"
+        ],
+        "harness_feedback": "The deterministic checks have no adversarial case for body strings holding several placeholders where one has a default, and no check that the commit subject matches the task type. ast_pass=false is reported without saying which threshold failed (likely max_params=4 or the pre-existing spaced subtest), which makes it hard to attribute.",
+        "summary": "The commit adds ExtractDefaults, ResolveWithDefaults and regex-based replaceString with validation in validatePlaceholder, but replaceValue's exact-placeholder shortcut now misfires on multi-placeholder body strings and reservedPlaceholders is never consulted directly. Tests cover the happy paths and the listed error cases but miss that regression, and the single commit carries a misleading 'refactor' subject plus a redundant resolve wrapper."
+      },
+      "composite": 60.59
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 351.93,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 51,
+        "advisor_turns": 2,
+        "tool_calls": 72,
+        "total_tokens": 2939579,
+        "input_tokens": 161,
+        "output_tokens": 19065,
+        "cache_read_tokens": 2748222,
+        "cache_write_tokens": 172131,
+        "total_cost_usd": 0.1439,
+        "astcheck_guard_hits": 3,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 3,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "composition.go ProcessResults is still cyclomatic 20 / cognitive 36 after you edited it, and astcheck-guard flagged it FIX. The task also suggested extracting the feedsOrder block. Extract it so the new check doesn't sit inline. Smallest fix: add `func applyFeedsOrder(behavior schema.Behavior, feedsOrder []string) error` that does the `.(*schema.Multifeed)` assertion, returns the BadRequest for non-multifeed, runs ValidateFeedsOrder with the wrapped error, and assigns FeedsOrder. In ProcessResults, call it once and return on error. That removes about 4 branches from the function you touched and keeps depth at 3."
+          },
+          {
+            "severity": "concern",
+            "note": "Two gaps before this is done. (1) The transcript never shows `go build ./...`, `go vet ./internal/compositions/...`, or `go test -race ./internal/compositions/composition/... ./internal/compositions/validator/...` producing output. The only visible test run is the gofmt chain, and it has no -race. The summary still says they passed. Re-run all listed commands on df3fad7fc0 and report the actual output, including the validator astcheck. (2) The task names Injection or Passthrough, but composition_test.go:TestFeedsOrderRuntimeValidation only covers Injection. Add a passthrough row to the same table. If the fix above lands, that amended commit must still be one atomic commit."
+          },
+          {
+            "severity": "concern",
+            "note": "Your rebuttal miscounts. Extracting the feedsOrder block removes the `!ok` and `err` branches from ProcessResults, so its cyclomatic drops from 20 to about 18, not unchanged. The helper has real logic, so it is not a pass-through wrapper. astcheck-guard still marks ProcessResults FIX (cyc 20 > 10 in a function this task modified). Either extract the helper or cite the guard rule you are overriding."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 2,
+          "gpt-6-luna-1m": 51
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 89,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [
+          "nit: TestValidateFeedsOrder_RejectsEmptyFeedIDs carries a wantErrMessage column that is identical in every row",
+          "nit: no case pins empty-ID rejection ahead of the duplicate check (e.g. [\"\", \"\"]); only the ordering against the existence check is proven, via the feeds != nil rows",
+          "nit: applyFeedsOrder has no doc comment, and the removed 'apply it before trimming' comment was the only note on why the call sits before the trim step",
+          "nit: TestFeedsOrderRuntimeValidation hardcodes the input order in the loop body, duplicating wantOrder rather than taking it from the table"
+        ],
+        "harness_feedback": "The before/after AST metrics appear to cover only the validator directory (85 to 89 production lines matches the +4 in multifeed.go), so the complexity and call depth of ProcessResults and the new applyFeedsOrder helper are not actually evidenced. test_lines is 0 in both snapshots, so the spaced_subtests check looks vacuous for the added tests.",
+        "summary": "composition.go moves the feedsOrder handling into a flat applyFeedsOrder helper that returns the exact BadRequestError for non-Multifeed behaviors and keeps the multifeed validate-and-assign path and its wrapped error unchanged; ValidateFeedsOrder rejects TrimSpace-empty IDs before the duplicate and existence checks with both legacy messages untouched. The dash-case table tests in composition_test.go (Injection and Passthrough rejected with HTTP 400, valid Multifeed order applied) and multifeed_test.go (empty and whitespace IDs, nil and non-nil feeds, EqualError) would fail if the production change were reverted, and the work lands as one scoped commit on a clean tree."
+      },
+      "composite": 83.34
+    }
+  ]
+}

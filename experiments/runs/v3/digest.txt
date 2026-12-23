@@ -1,0 +1,91 @@
+Workflow: v3 | Wall: 554.8s | Cost: $1.6187 | Tokens: 6169399
+Checks: build=True vet=True test=True lint=False
+Commits (3):
+  - fa91afc feat(indices): guide config imports and exports
+  - f89b0f9 feat(indices): add guided record analysis and attribute completion
+  - 76ea9a1 feat(indices): select and complete index names interactively
+Churn: written=1823 net_diff=2463 ratio=0.74 failed_checks=1 repeat_reads=5
+AST (pkg/cmd/indices): prod_lines=1900 test_lines=1038 max_cyclo=10 tot_cyclo=261 max_cognit=15 tot_cognit=290 max_depth=3 func_params=3 closures=18 passthrough=0 generics=0 interfaces=0 interactive_refs=8 sdk_meta_refs=6
+Anomalies:
+  - tool_err:read: Path 'pkg/printers/tableprinter.go' not found
+  - tool_err:bash: --- FAIL: TestTransferCompletion (0.00s)
+    --- FAIL: TestTransferCompletion/copy (0.00s)
+panic: runtime error: invalid memory address or n
+  - check_fail: go test -race ./pkg/cmd/indices/... -> --- FAIL: TestTransferCompletion (0.00s)
+    --- FAIL: TestTransferCompletion/copy (0.00s)
+panic: runtime error: invalid
+  - tool_err:eval: Traceback (most recent call last):
+  File "<cell-4>", line 21, in <module>
+    expect(b'Index name (case-sensitive).')
+    ~~~~~~^^^^^^^^^^^
+  - tool_err:eval: Traceback (most recent call last):
+  File "<cell-5>", line 10, in <module>
+    expect(b'Index name (case-sensitive).')
+    ~~~~~~^^^^^^^^^^^
+  - tool_err:eval: Traceback (most recent call last):
+  File "<cell-6>", line 37, in <module>
+    expect(b'different from the source')
+    ~~~~~~^^^^^^^^^^^^^^
+  - tool_err:eval: Traceback (most recent call last):
+  File "<cell-9>", line 35, in <module>
+    expect_terminal(b'interrupt')
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  - tool_err:eval: Traceback (most recent call last):
+  File "<cell-12>", line 44, in <module>
+    assert requests == ['/1/keys/not-a-real-api-key','/1/indexes
+Diff stat:
+pkg/cmd/indices/analyze/analyze.go            | 288 +++++++++------------
+ pkg/cmd/indices/analyze/analyze_test.go       | 112 +++++++++
+ pkg/cmd/indices/analyze/complete.go           |  80 ++++++
+ pkg/cmd/indices/clear/clear.go                |  49 ++--
+ pkg/cmd/indices/clear/clear_test.go           |  28 +++
+ pkg/cmd/indices/config/config.go              |   5 +-
+ pkg/cmd/indices/config/config_test.go         |  78 ++++++
+ pkg/cmd/indices/config/export/export.go       | 103 ++++----
+ pkg/cmd/indices/config/import/import.go       | 193 ++++++++------
+ pkg/cmd/indices/copy/copy.go                  | 110 ++++----
+ pkg/cmd/indices/delete/delete.go              | 350 +++++++++++---------------
+ pkg/cmd/indices/delete/delete_test.go         | 202 ++++++---------
+ pkg/cmd/indices/index.go      
+Diff excerpt:
+diff --git a/pkg/cmd/indices/analyze/analyze.go b/pkg/cmd/indices/analyze/analyze.go
+index 3e4275f..df15ad7 100644
+--- a/pkg/cmd/indices/analyze/analyze.go
++++ b/pkg/cmd/indices/analyze/analyze.go
+@@ -3,18 +3,21 @@ package analyze
+ import (
+ 	"encoding/json"
+ 	"fmt"
+-	"sort"
++	"maps"
++	"slices"
++	"strings"
+ 
+ 	"github.com/MakeNowJust/heredoc"
+ 	"github.com/algolia/algoliasearch-client-go/v4/algolia/search"
+ 	"github.com/spf13/cobra"
+ 
+ 	"github.com/algolia/cli/internal/analyze"
++	indexinput "github.com/algolia/cli/pkg/cmd/indices/internal"
+ 	"github.com/algolia/cli/pkg/cmdutil"
+ 	"github.com/algolia/cli/pkg/config"
++	"github.com/algolia/cli/pkg/interactive"
+ 	"github.com/algolia/cli/pkg/iostreams"
+ 	"github.com/algolia/cli/pkg/printers"
+-	"github.com/algolia/cli/pkg/validators"
+ )
+ 
+ type StatsOptions struct {
+@@ -22,11 +25,13 @@ type StatsOptions struct {
+ 	IO     *iostreams.IOStreams
+ 
+ 	SearchClient func() (*search.APIClient, error)
++	Prompter     interactive.Prompter
+ 
+ 	Index        string
+ 	BrowseParams search.BrowseParamsObject
+ 	NoLimit      bool
+ 	Only         string
++	Interactive  bool
+ 
+ 	PrintFlags 

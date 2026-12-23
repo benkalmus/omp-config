@@ -1,0 +1,70 @@
+{
+  "workflow_id": "m5",
+  "task_id": "t3-change",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m5-t3-change",
+  "exit_code": 0,
+  "wall_seconds": 267.58,
+  "telemetry": {
+    "input_tokens": 108447,
+    "output_tokens": 13694,
+    "cache_read_tokens": 744508,
+    "cache_write_tokens": 0,
+    "total_tokens": 866649,
+    "cost_usd": 0.6424,
+    "assistant_turns": 19,
+    "tool_calls": 30,
+    "written_lines": 497,
+    "repeat_reads": 0,
+    "failed_checks": 2,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 19,
+        "tokens": 866649,
+        "cost_usd": 0.64244
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "d5fca67eb2 fix(compositions): reject feedsOrder on non-multifeed compositions and empty feed IDs"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": 3,
+    "before_ast": {
+      "prod_lines": 85,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 498,
+      "test_lines": 1572,
+      "max_cyclomatic": 18,
+      "max_cognitive": 32,
+      "max_entry_call_depth": 1,
+      "func_param_count": 0,
+      "closure_count": 3,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 1.76,
+    "net_diff_lines": 282
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [],
+    "summary": "compositionRetriever.applyFeedsOrder in composition/composition.go cleanly rejects feedsOrder on non-Multifeed behaviors with the exact BadRequestError while keeping ProcessResults flat, and validator.ValidateFeedsOrder in validator/multifeed.go rejects empty/whitespace feed IDs before duplicate and existence checks without altering existing error messages. Table-driven tests in composition_test.go and multifeed_test.go cover all required success and failure paths with exact assertions in a single clean commit."
+  },
+  "composite_score": 90.74
+}

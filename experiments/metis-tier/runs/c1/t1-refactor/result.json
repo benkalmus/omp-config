@@ -1,0 +1,83 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 610.86,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 28,
+    "advisor_turns": 1,
+    "tool_calls": 49,
+    "total_tokens": 2655775,
+    "input_tokens": 88,
+    "output_tokens": 72767,
+    "cache_read_tokens": 2379632,
+    "cache_write_tokens": 203288,
+    "total_cost_usd": 0.1795,
+    "astcheck_guard_hits": 6,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "claude-haiku-5.5-1m": 1,
+      "gpt-6-luna-1m": 28
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": false,
+    "changed_files": [
+      "modules/services/api/internal/compositions/validator/injection.go"
+    ],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 273,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": -11,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 1,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 1,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 0,
+    "total": 4,
+    "defect_flags": [
+      "Working tree is dirty (clean_tree=false), violating requirement 6",
+      "Main external-provider index check changed from a hard type assertion (panic on mismatch) to comma-ok in hasMissingExternalProviderIndex, so a type mismatch now silently passes validation",
+      "validateInjectionSourceEnabled applies the `external` disabled check to the main source too, which the original main switch never did; safe only if allowedMainSources excludes external (not visible in the diff)",
+      "Removed the `source undefined` nil-config guard from validateInjectionMain; any caller other than validateInjection would now nil-deref at source.Config().IsDisjunctiveFacetable()",
+      "validateInjectionItemsEnabled merges two loops via a `missingIndex *string` sentinel pointing at `&item.Key`; harder to read than the original two loops and reports the wrong key on Go <1.22 loop-variable semantics",
+      "errors.New(fmt.Sprintf(...)) is non-idiomatic (staticcheck S1028); should be fmt.Errorf",
+      "The -11 line reduction comes largely from deleting about 15 lines of explanatory comments and writing long single-line signatures; executable code grew (196 insertions vs 139 deletions)",
+      "validateInjectionSourceConfigs is the nil-config loop moved unchanged, not deduplicated",
+      "No test added for the merged-loop ordering invariant (enablement errors on all items before the first missing-index key) or for main vs item message scoping"
+    ],
+    "harness_feedback": "The line-count gate counts comment deletion as a reduction and the entry-call-depth metric reports 0 before and after, so neither gate actually measures what the spec requires; count code lines only and fix the depth metric. The harness should also say what dirtied the tree and supply the full file (e.g. allowedMainSources) so reachability of the merged enablement switch can be judged.",
+    "summary": "injection.go's validateInjection is split into about 12 helpers that meet the complexity limits (cyclomatic 10, cognitive 14) with error strings and check ordering apparently preserved, but the main-source path gains an `external` case, loses the `source undefined` guard, and softens a hard type assertion into a silent comma-ok pass. The line reduction is mostly comment deletion, the merged enablement/index loop relies on an untested pointer sentinel, no tests were added, and the tree is dirty."
+  },
+  "composite": 10.0
+}

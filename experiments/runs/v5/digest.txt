@@ -1,0 +1,89 @@
+Workflow: v5 | Wall: 565.8s | Cost: $1.5227 | Tokens: 5218671
+Checks: build=True vet=True test=True lint=False
+Commits (3):
+  - 2b73d58 refactor(indices): flatten delete and analyze workflows
+  - 38b70d2 feat(indices): guide clear, transfer, and config commands
+  - be9e160 feat(indices): add shared index selectors and completions
+Churn: written=1663 net_diff=2394 ratio=0.69 failed_checks=4 repeat_reads=4
+AST (pkg/cmd/indices): prod_lines=1907 test_lines=1137 max_cyclo=10 tot_cyclo=287 max_cognit=15 tot_cognit=332 max_depth=3 func_params=4 closures=21 passthrough=0 generics=0 interfaces=0 interactive_refs=9 sdk_meta_refs=9
+Anomalies:
+  - tool_err:bash: {
+  "root_dir": "pkg/cmd/indices",
+  "production_files": 16,
+  "test_files": 11,
+  "production_lines": 1896,
+  "test_lines": 1137,
+  "func_c
+  - tool_err:bash: Traceback (most recent call last):
+  File "<stdin>", line 33, in <module>
+  File "/opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.
+  - check_fail: set -e
+smoke_dir=$(mktemp -d)
+trap 'rm -rf "$smoke_dir"' EXIT
+go build -o "$smok -> Traceback (most recent call last):
+  File "<stdin>", line 33, in <module>
+  File "/opt/homebrew/Cellar/python@3.14/3.14.
+  - tool_err:bash: time="2026-12-21T12:25:37Z" level=fatal msg="chmod /var/folders/l9/mrpzgvcx5zl6qjkpczb1td7c0000gp/T/tmp.sgT0dnM9mV/algolia/config.toml: not 
+  - check_fail: set -e
+smoke_dir=$(mktemp -d)
+trap 'rm -rf "$smoke_dir"' EXIT
+go build -o "$smok -> time="2026-12-21T12:25:37Z" level=fatal msg="chmod /var/folders/l9/mrpzgvcx5zl6qjkpczb1td7c0000gp/T/tmp.sgT0dnM9mV/algol
+  - tool_err:bash: Traceback (most recent call last):
+  File "<stdin>", line 67, in <module>
+  File "<stdin>", line 48, in expect
+AssertionError: (b'alpha', b'
+  - check_fail: set -e
+smoke_dir=$(mktemp -d)
+trap 'rm -rf "$smoke_dir"' EXIT
+mkdir "$smoke_dir/ -> Traceback (most recent call last):
+  File "<stdin>", line 67, in <module>
+  File "<stdin>", line 48, in expect
+Assertion
+  - tool_err:bash: Traceback (most recent call last):
+  File "<stdin>", line 72, in <module>
+  File "/opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.
+Diff stat:
+internal/analyze/analyze.go                   |  41 +---
+ pkg/cmd/indices/analyze/analyze.go            | 274 ++++++++++-------------
+ pkg/cmd/indices/analyze/analyze_test.go       | 118 ++++++++++
+ pkg/cmd/indices/clear/clear.go                |  54 ++---
+ pkg/cmd/indices/config/export/export.go       | 109 ++++-----
+ pkg/cmd/indices/config/export/export_test.go  |  45 ++++
+ pkg/cmd/indices/config/import/import.go       | 188 ++++++++++------
+ pkg/cmd/indices/config/import/import_test.go  |  45 ++++
+ pkg/cmd/indices/copy/copy.go                  | 134 +++--------
+ pkg/cmd/indices/delete/delete.go              | 311 ++++++++++----------------
+ pkg/cmd/indices/delete/delete_test.go         |  34 +--
+ pkg/cmd/indices/delete/interactive_test.go    |  60 +++++
+ pkg/cmd/indices/index.go        
+Diff excerpt:
+diff --git a/pkg/cmd/indices/analyze/analyze.go b/pkg/cmd/indices/analyze/analyze.go
+index 3e4275f..7aed049 100644
+--- a/pkg/cmd/indices/analyze/analyze.go
++++ b/pkg/cmd/indices/analyze/analyze.go
+@@ -3,18 +3,21 @@ package analyze
+ import (
+ 	"encoding/json"
+ 	"fmt"
+-	"sort"
++	"maps"
++	"slices"
++	"strings"
+ 
+ 	"github.com/MakeNowJust/heredoc"
+ 	"github.com/algolia/algoliasearch-client-go/v4/algolia/search"
+ 	"github.com/spf13/cobra"
+ 
+ 	"github.com/algolia/cli/internal/analyze"
++	indexcmd "github.com/algolia/cli/pkg/cmd/indices/internal"
+ 	"github.com/algolia/cli/pkg/cmdutil"
+ 	"github.com/algolia/cli/pkg/config"
++	"github.com/algolia/cli/pkg/interactive"
+ 	"github.com/algolia/cli/pkg/iostreams"
+ 	"github.com/algolia/cli/pkg/printers"
+-	"github.com/algolia/cli/pkg/validators"
+ )
+ 
+ type StatsOptions struct {
+@@ -26,6 +29,7 @@ type StatsOptions struct {
+ 	Ind

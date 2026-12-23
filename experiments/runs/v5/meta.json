@@ -1,0 +1,15 @@
+{
+  "workflow_id": "v5",
+  "wave": 2,
+  "hypothesis": "Combines Wave 1's architectural winner (v3 GPT-6.2 Sol: depth 3, cog 15, cyc 10) with Wave 1's speed/cost winner (v4 --prewalk into Helium: 340s, $0.84) plus an explicit depth <= 3 AST check.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/v5",
+  "worktree": "/tmp/omp-cli-bench/worktrees/v5",
+  "branch": "exp/indices-wf-v5",
+  "wall_seconds": 565.78,
+  "exit_code": 0,
+  "cli_args": [
+    "--prewalk",
+    "--prewalk-into",
+    "github-copilot/gemini-helium"
+  ]
+}

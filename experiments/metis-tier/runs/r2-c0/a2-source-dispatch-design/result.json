@@ -1,0 +1,121 @@
+{
+  "task_id": "a2-source-dispatch-design",
+  "suite": "round2",
+  "exit_code": 0,
+  "wall_s": 539.95,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 97,
+    "advisor_turns": 0,
+    "tool_calls": 212,
+    "total_tokens": 4555102,
+    "input_tokens": 291,
+    "output_tokens": 42441,
+    "cache_read_tokens": 4305617,
+    "cache_write_tokens": 206753,
+    "total_cost_usd": 1.2663,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "gpt-6.1-terra-1m": 97
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go",
+      "modules/services/api/internal/compositions/injection/mainsearch.go",
+      "modules/services/api/internal/compositions/injection/source_lifecycle.go",
+      "modules/services/api/internal/compositions/injection/source_lifecycle_test.go",
+      "modules/services/api/internal/compositions/injection/task_lifecycle.go",
+      "modules/services/api/internal/compositions/injection/task_lifecycle_retrieval.go",
+      "modules/services/api/internal/compositions/injection/task_lifecycle_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 25,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 3995,
+        "test_lines": 12909,
+        "max_cyclomatic": 20,
+        "max_cognitive": 30,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 1,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "after_ast": {
+      "modules/services/api/internal/compositions/injection/mainsearch.go": {
+        "production_lines": 3961,
+        "test_lines": 13203,
+        "max_cyclomatic": 10,
+        "max_cognitive": 14,
+        "max_entry_call_depth": 12,
+        "max_params": 17,
+        "single_use_struct_count": 0,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      },
+      "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+        "production_lines": 3961,
+        "test_lines": 13203,
+        "max_cyclomatic": 10,
+        "max_cognitive": 15,
+        "max_entry_call_depth": 12,
+        "max_params": 19,
+        "single_use_struct_count": 1,
+        "pass_through_count": 0,
+        "spaced_subtests": []
+      }
+    },
+    "ast_pass": false
+  },
+  "judge": {
+    "boundary_ownership": 1,
+    "abstraction_restraint": 0,
+    "api_ergonomics": 1,
+    "behavioral_fidelity": 1,
+    "test_quality": 1,
+    "minimalism_hygiene": 1,
+    "total": 5,
+    "adversarial_caller_test": {
+      "passed": false,
+      "critique": "Only `newExternalProviderSource`, `initializeSearchTasks`, `sourceSearchContext` and `filterExternalItems` remove logic that both callers duplicated. `mainSearchPage`, `parseMainAPIKeyParameters`, `injectedItemExtraParams`, `newExternalRetrievalSource` (14 params), `prepareInjectedRetrieval` (10 params), `mainRetrievalTask` and `extractInjectedResultsTask` are one-caller relocations, and the net 34-line production drop comes largely from deleted why-comments and joined lines."
+    },
+    "adversarial_next_case_test": {
+      "passed": false,
+      "critique": "A new source type still means editing two differently keyed switches (`src.Type()` in `NewInjectionMainSearch`, config type in `newInjectedItemSearchSource`), the `SourceTypeExternalProvider` checks in both `CreateTasks` and in `initializeSearchTasks`, and two still-separate retrieval tasks. The merged `case SourceTypeExternalProvider, SourceTypeSearch` with an inner `if src.Type() == ...` re-dispatch gets worse with each added type."
+    },
+    "defect_flags": [
+      "`mainRetrievalTask` changed the empty guard from `len(createExternalItem(ctx, result)) == 0` to `len(*result.Hits) == 0`; [INFERENCE] if `createExternalItem` can drop hits, non-empty hits with zero external items now run an Algolia retrieval with an empty objectID filter instead of returning the empty result and skipped query log",
+      "`InjectedItemSearch.CreateTasks` uses `result != nil` as an implicit sentinel for 'not simulated' to decide the `NbInnerQueries++`, coupling the count to an undocumented nil return from `initializeSearchTasks`",
+      "`newRecommendSource` takes `indexName func() string` for a plain string, and `TestNewRecommendSource` pins that invented laziness contract",
+      "`sourceSearchContext` returns five positional values; new helpers take 10-14 positional params; `injectedRetrievalSource` is a one-shot result bag returned as `(struct, bool)`",
+      "Complexity-metric gaming: `switch { case result == nil, result.Hits == nil: }` replaces `||`, including a single-case switch in `algoliaRetrievalTask`",
+      "Explanatory why-comments (int-overflow rationale, header cloning, fallback semantics, default-limit getter) were deleted and multi-line literals and log chains collapsed into very long lines to hit the line target",
+      "`ast_pass` is false: `max_entry_call_depth` stays 12 against a target of 3, and `max_params` stays 17/19",
+      "[INFERENCE] the placeholder-resolution error in the injected path now logs via bare `logger.GetLogEntry(ctx)` instead of the caller's `log` entry, which may drop contextual fields",
+      "No focused tests for `newExternalRetrievalSource`, `mainSearchPage`/`validateMainHitsPerPage`/`mainSearchPagination`, `injectedItemExtraParams`, or `prepareInjectedRetrieval`"
+    ],
+    "harness_feedback": "Gating on cyclomatic/cognitive and line counts alone rewarded cosmetic gaming (comma-case switches, comment stripping, line joining, one-caller extraction with huge parameter lists) while `ast_pass` stayed false. The gate needs param-count and one-caller-helper checks, comment-preservation rules, and a behaviour-equivalence test for each changed guard condition, such as provider hits that yield zero external items.",
+    "summary": "`source_lifecycle.go` does unify external-provider setup (`newExternalProviderSource` with `externalProviderPolicy`) and the A/B override, and `task_lifecycle.go`'s `initializeSearchTasks` shares the simulate/empty/reference mechanics with solid tests. The rest is relocation rather than subtraction: `task_lifecycle_retrieval.go` holds two still-separate retrieval closures behind 10-14 parameter one-caller helpers, a `func() string` index callback, a 5-tuple return and a nil-result simulate sentinel. The changed empty guard in `mainRetrievalTask`, the metric-gaming switch constructs, the stripped comments and the failing AST targets (call depth 12, params 17/19) leave the task invariants unmet."
+  },
+  "composite": 39.61
+}

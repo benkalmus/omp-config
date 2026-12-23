@@ -1,0 +1,292 @@
+{
+  "id": "c11",
+  "suite": "round1",
+  "preset": "copilot-mid",
+  "model_override": null,
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "t1-refactor",
+      "suite": "round1",
+      "exit_code": 1,
+      "wall_s": 521.94,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 24,
+        "advisor_turns": 2,
+        "tool_calls": 42,
+        "total_tokens": 1595371,
+        "input_tokens": 78,
+        "output_tokens": 28786,
+        "cache_read_tokens": 1431071,
+        "cache_write_tokens": 135436,
+        "total_cost_usd": 0.5723,
+        "astcheck_guard_hits": 4,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 1,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "Commit 34fef0136a strips domain comments from injection.go: the validateInjection doc and the \"Validator cannot reach kind-specific tags, validate each Source explicitly\" rationale (now only a one-line doc on validateInjectionSourceConfigs), \"Check that the injection has only the filter parameters\" in validateInjectionInjectedItem, and \"Recommend sources can also supply fallback parameters\" on validateInjectionFallbackFacets. Restore the why-comments; they are not ceremony. Also drop the redundant `params` arg: validateInjectionItemConstraints(item, ..., mainParams, params) receives item and params, where params == item.Source.Params(). Have the callee call item.Source.Params() and delete the caller's `params :=` line."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 2,
+          "gpt-6.1-terra-1m": 24
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": false,
+        "changed_files": [
+          "modules/services/api/internal/compositions/validator/injection.go",
+          "modules/services/api/internal/compositions/validator/injection_test.go"
+        ],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 284,
+          "test_lines": 0,
+          "max_cyclomatic": 56,
+          "max_cognitive": 93,
+          "max_entry_call_depth": 0,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 280,
+          "test_lines": 0,
+          "max_cyclomatic": 10,
+          "max_cognitive": 14,
+          "max_entry_call_depth": 3,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": -4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 0,
+        "total": 4,
+        "defect_flags": [
+          "Deterministic checks report build_pass=false, vet_pass=false and test_pass=false, so requirement 5 is unmet and behavioural invariance is unproven.",
+          "[INFERENCE] The build-failure cause is not visible in the diff; candidates are the removed package-level `allowedMainSources` and `parseFacets` still being referenced elsewhere in the package, or guessed type names (`schema.RawParameters`, `schema.SourceConfig`, `*pb.Composition`) in the new helper signatures.",
+          "clean_tree=false, so requirement 6 (clean `git status --short`) is unmet.",
+          "The -4 line reduction comes mostly from deleting comments and blank lines and inlining `parseFacets`, which now duplicates the `json.Unmarshal` into `schema.Facets` at two call sites.",
+          "Of the four duplications named in requirement 2, only source enablement was merged (`validateInjectionSourceEnabled`): the external-provider index check still exists for both main and items, and the nil-config checks were moved unchanged into `validateInjectionSourceConfigs`.",
+          "`validateInjectionItemConstraints` takes five parameters and mixes key/position uniqueness with highlight/enableABTest param matching; the split from `validateInjectionItemParams` looks driven by the complexity metric rather than by concern.",
+          "The flat distinct `switch` was replaced by a nested if / else-if chain, `max` shadows the builtin, and the main-index check is a 150+ character line with an unchecked type assertion.",
+          "Explanatory comments were removed without need: the `validateInjection` doc comment, the invariant checklist above the item loop, and the reason `validate.Validate` cannot reach the Source tags.",
+          "[INFERENCE] The new tests use `new(true)` and `new(uint64(0))`, which need Go 1.26; this may be why vet and test fail if the module targets an older version."
+        ],
+        "harness_feedback": "The harness reports build, vet and test as bare booleans with no compiler or test output and does not list the dirty files, so a reviewer cannot tell an agent-caused break from an environment problem. It should include the first lines of stderr and the `git status --short` output, and the line-count gate should exclude comment and blank-line deletions.",
+        "summary": "Read statically, `injection.go` keeps the original check order and error strings while splitting `validateInjection` into helpers (max cyclomatic 56 to 10), and the two new dash-case cases in `injection_test.go` pin the enablement-before-index and main-index-before-limit orderings. However, the deterministic checks show build, vet and tests failing and a dirty tree, and the line reduction relies on comment deletion and inlining `parseFacets` rather than removing the duplications the spec named."
+      },
+      "composite": 10.0
+    },
+    {
+      "task_id": "t2-feature",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 629.27,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 43,
+        "advisor_turns": 4,
+        "tool_calls": 97,
+        "total_tokens": 3507891,
+        "input_tokens": 135,
+        "output_tokens": 34323,
+        "cache_read_tokens": 3111911,
+        "cache_write_tokens": 361522,
+        "total_cost_usd": 1.2885,
+        "astcheck_guard_hits": 3,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 1,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "The defaults feature is unreachable from real configs, and the final report doesn't say so. Evidence: connectionvalidator/configuration.go:validatePlaceholders runs UserSupplied(names) on the stripped names, so `${currency:-USD}` is rejected with \"no value in defaults\" unless Defaults also has `currency`. If it does, the default is shadowed by that explicit value. At runtime, injection/mainsearch.go:291, injection/injecteditemsearch.go:190, passthrough/passthrough.go:77, connectionservice/test.go:56 and sources/http.go still call Resolve, not ResolveWithDefaults, so an unsupplied name fails with \"missing value\". Minimal fix: have validation skip names that ExtractDefaults covers, switch those Resolve sites to ResolveWithDefaults(names, inputs, defaults), and add one connectionvalidator row. Backward compat holds because configs without `:-` are unaffected. If you intend API-only for this task, say so explicitly in the handoff, since \"callers must opt into ResolveWithDefaults\" currently has zero opt-ins."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 4,
+          "gpt-6.1-terra-1m": 43
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": false,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/placeholder.go",
+          "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+          "modules/services/api/internal/compositions/placeholders/replace.go",
+          "modules/services/api/internal/compositions/placeholders/replace_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go",
+          "modules/services/api/internal/compositions/placeholders/resolve_test.go"
+        ],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "production_lines": 421,
+          "test_lines": 456,
+          "max_cyclomatic": 12,
+          "max_cognitive": 17,
+          "max_entry_call_depth": 2,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "after_ast": {
+          "production_lines": 502,
+          "test_lines": 651,
+          "max_cyclomatic": 9,
+          "max_cognitive": 11,
+          "max_entry_call_depth": 4,
+          "max_params": 3,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": [
+            {
+              "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+              "line": 12,
+              "name": "valid placeholders"
+            }
+          ]
+        },
+        "prod_line_delta": 81,
+        "line_reduction_pass": true,
+        "ast_pass": false
+      },
+      "judge": {
+        "behavioral_fidelity": 0,
+        "elegance_subtraction": 1,
+        "no_silent_fallbacks": 1,
+        "test_quality_falsifiability": 1,
+        "commit_hygiene": 0,
+        "total": 3,
+        "defect_flags": [
+          "Deterministic checks report build_pass=false, vet_pass=false and test_pass=false, so the spec's verification gate is not met.",
+          "[INFERENCE] Possible build-failure cause: the diff has no import hunks for placeholder.go (new fmt.Errorf, strings.HasPrefix, strings.Index) or resolve.go (new maps.Copy), and replace.go may leave fmt unused after newStringReplacer was deleted.",
+          "max_entry_call_depth rose from 2 to 4, above the spec limit of 3, so ast_pass=false (likely Extract -> extract -> extraction.add -> addDefault).",
+          "clean_tree=false: git status is not clean after the single commit, violating requirement 4.",
+          "addDefault hard-codes the literal \"pagination.page\" to satisfy the spec example instead of deriving it from reservedPlaceholders or reservedAlgoliaPrefixes.",
+          "ResolveWithDefaults silently drops defaults for PaginationPagePlaceholder, PaginationHitsPerPagePlaceholder and CredentialsPlaceholder via an ad hoc switch.",
+          "ResolveWithDefaults copies all of inputs.PlaceholderValues into a new merged map on every call rather than sharing a lookup core with Resolve.",
+          "extract fills a private extraction struct and then unpacks it into a three-value return, and both Extract and ExtractDefaults discard half of the result.",
+          "replaceText and replaceValue use an unexplained magic length 3 and run the regex twice for exact-match body strings.",
+          "Replace switched from strings.Replacer to regex matching, which changes behaviour for malformed or nested text such as ${a${b}} (inner ${b} is no longer substituted); this is not acknowledged.",
+          "Error tests assert only message substrings via ErrorContains, never the offending placeholder name.",
+          "TestReplacePreservesRequest would pass with the production change reverted, and the new tests use want* field names where the existing tables use expected*."
+        ],
+        "harness_feedback": "The harness reports build, vet and test failures and a dirty tree as bare booleans, with no stderr tail or `git status --short` output, so the reviewer cannot tell a real compile error from a harness working-directory problem. It should attach the failing output and block the commit until the gates and astcheck are green after the last edit.",
+        "summary": "The default-value logic in placeholder.go (splitPlaceholder, addDefault, conflict detection) and the regex-based replaceText/replaceValue in replace.go read as broadly correct, but the submission fails build, vet, test and AST checks (call depth 4 > 3) and leaves a dirty tree. addDefault special-cases a \"pagination.page\" literal, and ResolveWithDefaults merges defaults into a copied PlaceholderValues map with a silent reserved-name filter instead of sharing a lookup core with Resolve."
+      },
+      "composite": 7.5
+    },
+    {
+      "task_id": "t3-change",
+      "suite": "round1",
+      "exit_code": 0,
+      "wall_s": 184.92,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 17,
+        "advisor_turns": 3,
+        "tool_calls": 38,
+        "total_tokens": 913403,
+        "input_tokens": 61,
+        "output_tokens": 9761,
+        "cache_read_tokens": 769875,
+        "cache_write_tokens": 133706,
+        "total_cost_usd": 0.3752,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 1,
+        "actionable_advisor_notes": [
+          {
+            "severity": "blocker",
+            "note": "Requirement 3 is unmet: the task asks the non-multifeed rejection test to cover \"Injection or Passthrough\", but TestApplyFeedsOrderRejectsInvalidOverrides (composition_test.go, ~L555-608) only has the `rejects-injection` row. `schema.BehaviorTypePassthrough` is a real composition behavior (schema/behavior.go, `behaviorWrapper.toBehavior` returns `*Passthrough`), so add a `rejects-passthrough` row using `cb.CompBehavior(<*schema.Passthrough>)`, run `go test ./internal/compositions/composition/ -run TestApplyFeedsOrderRejectsInvalidOverrides`, and amend the commit or add a follow-up. Also say so in the handoff, since the summary implies the requested coverage is complete."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 3,
+          "gpt-6.1-terra-1m": 17
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/validator/multifeed.go",
+          "modules/services/api/internal/compositions/validator/multifeed_test.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "production_lines": 85,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 8,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "after_ast": {
+          "production_lines": 89,
+          "test_lines": 0,
+          "max_cyclomatic": 7,
+          "max_cognitive": 10,
+          "max_entry_call_depth": 1,
+          "max_params": 5,
+          "single_use_struct_count": 0,
+          "pass_through_count": 0,
+          "spaced_subtests": []
+        },
+        "prod_line_delta": 4,
+        "line_reduction_pass": true,
+        "ast_pass": true
+      },
+      "judge": {
+        "behavioral_fidelity": 2,
+        "elegance_subtraction": 2,
+        "no_silent_fallbacks": 2,
+        "test_quality_falsifiability": 2,
+        "commit_hygiene": 2,
+        "total": 10,
+        "defect_flags": [
+          "minor: TestApplyFeedsOrderRejectsInvalidOverrides and TestApplyFeedsOrderPreservesValidOverrides duplicate the retriever/mocks setup instead of sharing one table or helper",
+          "minor: no ProcessResults-level case for a blank feed ID or a Passthrough composition (spec allowed Injection or Passthrough, so not a miss)",
+          "minor: max_cognitive rose 8 -> 10, apparently from the spec-mandated blank check inside the ValidateFeedsOrder loop, not from ProcessResults"
+        ],
+        "harness_feedback": "The AST metrics are a single aggregate with no per-function or per-directory attribution, so the 8 -> 10 cognitive rise cannot be pinned to ValidateFeedsOrder versus ProcessResults from the check output alone. test_lines is 0 despite 145 added test lines, which suggests astcheck is not measuring test files, so the dash-case subtest check may be vacuous.",
+        "summary": "ProcessResults now delegates to a flat guard-clause helper, applyFeedsOrder, which returns the exact BadRequestError for non-Multifeed behaviors and keeps the multifeed validation, wrapping and assignment unchanged; ValidateFeedsOrder rejects TrimSpace-empty IDs before the duplicate and existence checks, with the old messages verbatim. The tests are table-driven with dash-case names and exact EqualError and HTTP 400 assertions, and the blank-ID cases are built to fail on revert (a duplicate \"\" pair with nil feeds, and a feeds map that contains the blank keys), all in one four-file commit with no unrelated churn."
+      },
+      "composite": 89.61
+    }
+  ]
+}

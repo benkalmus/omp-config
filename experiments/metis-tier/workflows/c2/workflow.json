@@ -1,0 +1,6 @@
+{
+  "id": "c2",
+  "description": "Plan-then-execute mid-tier harness: --plan-yolo (gpt-6.1-terra-1m) -> --plan-yolo-into @default (gpt-6-luna-1m) + scoped astcheck-guard/WATCHDOG + single-parser/clean-tree rules + claude-haiku-5.5-1m:high advisor",
+  "advisor": true,
+  "cli_args": ["--plan-yolo", "--plan-yolo-into", "@default"]
+}

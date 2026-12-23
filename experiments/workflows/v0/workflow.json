@@ -1,0 +1,7 @@
+{
+  "id": "v0",
+  "wave": 0,
+  "name": "Baseline (Current omp-config Author-Critic Loop)",
+  "hypothesis": "Control baseline: exact snapshot of current omp/.omp/agent/ (gemini-4-carbon-1m default/slow, 4 @slow subagents, full APPEND_SYSTEM.md + RULES.md + per-turn WATCHDOG.yml), with an autonomous-run addendum so headless print mode does not stall waiting for human turn-taking.",
+  "cli_args": ["--advisor"]
+}

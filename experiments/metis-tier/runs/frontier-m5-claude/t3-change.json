@@ -1,0 +1,64 @@
+{
+  "task_id": "t3-change",
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "wall_s": 267.58,
+  "cost_usd": 0.6424,
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 88,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 3,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "claude_judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 2,
+    "total": 9,
+    "defect_flags": [
+      "composition_test.go: TestProcessResultsFeedsOrder and TestProcessResultsFeedsOrderErrors copy-paste about 45 lines of identical constants, builders, retriever and mock setup instead of sharing one table or helper",
+      "composition_test.go: TestProcessResultsFeedsOrder is a one-row table, so it is table-driven in form only",
+      "multifeed_test.go: TestValidateFeedsOrder and TestValidateFeedsOrderInvalid duplicate the definedFeeds fixture across two functions",
+      "composition_test.go: only Injection is exercised for the non-multifeed rejection (the spec allows either, but Passthrough would be a cheap extra row)",
+      "validator/multifeed.go: reported max cognitive complexity rose from 8 to 10, most likely from the new check inside the ValidateFeedsOrder loop",
+      "validator/multifeed.go: removal of the '// Check that feeds exist.' comment is unrelated churn"
+    ],
+    "harness_feedback": "The AST gate reports test_lines 0, so duplicated test scaffolding and one-row tables go undetected, and ast_pass stayed true although max_cognitive rose from 8 to 10. A revert or mutation check would prove falsifiability mechanically instead of leaving it to reviewer inference.",
+    "summary": "composition.go moves the feedsOrder handling into a flat applyFeedsOrder helper that returns the exact BadRequestError for non-multifeed behaviors and keeps multifeed validation and assignment intact, and ValidateFeedsOrder rejects TrimSpace-empty IDs before the duplicate and unknown checks with the old messages verbatim. The tests are dash-case, assert the exact error strings and HTTP 400, and should fail if the change is reverted, but the composition tests duplicate heavy setup across two functions and include a single-row table."
+  },
+  "composite": 79.24,
+  "total_tokens": 866649
+}

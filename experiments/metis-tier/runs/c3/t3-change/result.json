@@ -1,0 +1,94 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 351.93,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 51,
+    "advisor_turns": 2,
+    "tool_calls": 72,
+    "total_tokens": 2939579,
+    "input_tokens": 161,
+    "output_tokens": 19065,
+    "cache_read_tokens": 2748222,
+    "cache_write_tokens": 172131,
+    "total_cost_usd": 0.1439,
+    "astcheck_guard_hits": 3,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 3,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "composition.go ProcessResults is still cyclomatic 20 / cognitive 36 after you edited it, and astcheck-guard flagged it FIX. The task also suggested extracting the feedsOrder block. Extract it so the new check doesn't sit inline. Smallest fix: add `func applyFeedsOrder(behavior schema.Behavior, feedsOrder []string) error` that does the `.(*schema.Multifeed)` assertion, returns the BadRequest for non-multifeed, runs ValidateFeedsOrder with the wrapped error, and assigns FeedsOrder. In ProcessResults, call it once and return on error. That removes about 4 branches from the function you touched and keeps depth at 3."
+      },
+      {
+        "severity": "concern",
+        "note": "Two gaps before this is done. (1) The transcript never shows `go build ./...`, `go vet ./internal/compositions/...`, or `go test -race ./internal/compositions/composition/... ./internal/compositions/validator/...` producing output. The only visible test run is the gofmt chain, and it has no -race. The summary still says they passed. Re-run all listed commands on df3fad7fc0 and report the actual output, including the validator astcheck. (2) The task names Injection or Passthrough, but composition_test.go:TestFeedsOrderRuntimeValidation only covers Injection. Add a passthrough row to the same table. If the fix above lands, that amended commit must still be one atomic commit."
+      },
+      {
+        "severity": "concern",
+        "note": "Your rebuttal miscounts. Extracting the feedsOrder block removes the `!ok` and `err` branches from ProcessResults, so its cyclomatic drops from 20 to about 18, not unchanged. The helper has real logic, so it is not a pass-through wrapper. astcheck-guard still marks ProcessResults FIX (cyc 20 > 10 in a function this task modified). Either extract the helper or cite the guard rule you are overriding."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 2,
+      "gpt-6-luna-1m": 51
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [
+      "nit: TestValidateFeedsOrder_RejectsEmptyFeedIDs carries a wantErrMessage column that is identical in every row",
+      "nit: no case pins empty-ID rejection ahead of the duplicate check (e.g. [\"\", \"\"]); only the ordering against the existence check is proven, via the feeds != nil rows",
+      "nit: applyFeedsOrder has no doc comment, and the removed 'apply it before trimming' comment was the only note on why the call sits before the trim step",
+      "nit: TestFeedsOrderRuntimeValidation hardcodes the input order in the loop body, duplicating wantOrder rather than taking it from the table"
+    ],
+    "harness_feedback": "The before/after AST metrics appear to cover only the validator directory (85 to 89 production lines matches the +4 in multifeed.go), so the complexity and call depth of ProcessResults and the new applyFeedsOrder helper are not actually evidenced. test_lines is 0 in both snapshots, so the spaced_subtests check looks vacuous for the added tests.",
+    "summary": "composition.go moves the feedsOrder handling into a flat applyFeedsOrder helper that returns the exact BadRequestError for non-Multifeed behaviors and keeps the multifeed validate-and-assign path and its wrapped error unchanged; ValidateFeedsOrder rejects TrimSpace-empty IDs before the duplicate and existence checks with both legacy messages untouched. The dash-case table tests in composition_test.go (Injection and Passthrough rejected with HTTP 400, valid Multifeed order applied) and multifeed_test.go (empty and whitespace IDs, nil and non-nil feeds, EqualError) would fail if the production change were reverted, and the work lands as one scoped commit on a clean tree."
+  },
+  "composite": 83.34
+}

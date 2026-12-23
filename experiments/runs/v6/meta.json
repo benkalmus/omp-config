@@ -1,0 +1,11 @@
+{
+  "workflow_id": "v6",
+  "wave": 2,
+  "hypothesis": "Testing whether 251 tok/s Gemini Helium alone, guided by a strict deterministic CPU AST gate (depth <= 3, cog <= 15, cyc <= 10) and design-by-subtraction skill, matches frontier architectural quality at the lowest wall-clock time and USD cost.",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/v6",
+  "worktree": "/tmp/omp-cli-bench/worktrees/v6",
+  "branch": "exp/indices-wf-v6",
+  "wall_seconds": 397.08,
+  "exit_code": 0,
+  "cli_args": []
+}

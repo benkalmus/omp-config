@@ -1,0 +1,98 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 1,
+  "wall_s": 603.24,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 27,
+    "advisor_turns": 3,
+    "tool_calls": 54,
+    "total_tokens": 1840361,
+    "input_tokens": 88,
+    "output_tokens": 32146,
+    "cache_read_tokens": 1664813,
+    "cache_write_tokens": 143314,
+    "total_cost_usd": 0.6053,
+    "astcheck_guard_hits": 8,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 3,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "injection.go:203-206: validateInjectionMain's `cfg == nil \u2192 \"source undefined\"` check is dead. validateInjectionSourceConfigs (called first, line ~28) already rejects a nil main config with \"source is required\", and validateInjectionMain has no other caller. This is the duplicated nil-config check the task asked you to subtract. Delete the cfg/nil block. Ordering is unchanged because the earlier check fires first."
+      },
+      {
+        "severity": "concern",
+        "note": "Main and injected provider-index checks are two derivations of one rule. injection.go:39-41 uses errors.New(\"main: index is required\") and validateInjectionSourceLimits uses fmt.Errorf(\"%s: index is required\", item.Key). Extract validateProviderIndex(name string, src schema.Source) error and call it with \"main\" and item.Key. The output is byte-identical. Also, validateInjectionSourceLimits now holds enablement and index checks that run even when ignoreLimits is true, so the name is misleading. Rename it to match what it does. The \"main \" location string at injection.go:36 is the same sentinel-overloading pattern: pass a kind/prefix explicitly, not a string with a trailing space."
+      },
+      {
+        "severity": "concern",
+        "note": "Two explicit requirements are unverified in the transcript. (1) Entry-point call depth \u22643 per function: the only astcheck figure is package-wide max 8, and the per-function output shows no depth field. Either find the per-function depth metric or state the gap in the handoff as unmet, not as passing. (2) CLAUDE.md mandates `golangci-lint run ./internal/compositions/validator/...`. The lint result never appears in the transcript, only a backgrounded header. The \"export data / missing revive\" explanation is unverified. The installed golangci-lint was built with go1.27.0 while `go version` is go1.27.5, so rebuild the linter with the current toolchain and paste its real output before claiming lint failed."
+      }
+    ],
+    "models_used": {
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6.1-terra-1m": 27
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": false,
+    "changed_files": [
+      "modules/services/api/internal/compositions/validator/injection.go",
+      "modules/services/api/internal/compositions/validator/injection_test.go",
+      "modules/services/api/internal/compositions/validator/validator.go"
+    ],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 274,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 14,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": -10,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 0,
+    "total": 4,
+    "defect_flags": [
+      "Deterministic checks report build_pass=false, vet_pass=false and test_pass=false, so requirement 5 is unmet and behavioural invariance is unverified.",
+      "[INFERENCE] Possible compile breakers visible in the diff: the `schema.RawParameters` type in `validateInjectionItemParams`, `indexSettings[indexA].IsRelatedIndex(...)` called on a non-addressable map element (fails if the receiver is a pointer), removed `parseFacets`/`allowedMainSources` still referenced elsewhere in the package, and the guessed `cb.InjectedItemExternalProvider` signature in the tests.",
+      "clean_tree=false: requirement 6 (clean `git status --short`) is violated.",
+      "`validateInjectionSourceEnabled` takes a `location` string fragment (\"main \" or \"\") spliced into format strings; this is a mode flag in disguise and the main-source error messages are no longer greppable as literals.",
+      "Misnamed mixed-responsibility helpers: `validateInjectionSourceLimits` also does enablement and provider-index checks, and `validateInjectionIndices` also validates deduplication positioning.",
+      "The related-index loop drops the hoisted `indexASettings` and now does a map lookup and `settings.Settings` value copy on every inner iteration.",
+      "Part of the -10 line reduction comes from deleting explanatory comments and blank lines, and inlining `parseFacets` duplicates the `json.Unmarshal` block in two places.",
+      "Scope creep into `validator.go`: `paramValuesMatch` was made variadic only to move a three-key loop out of `injection.go`.",
+      "The three new test cases are characterisation tests that would also pass on the pre-refactor code, and they cannot be confirmed green because test_pass=false."
+    ],
+    "harness_feedback": "The checks give only booleans for build, vet, test and clean_tree, with no stderr or dirty-path list, so a real compile error cannot be told apart from an environment fault. The harness should capture failing output and refuse completion until the spec's verification commands pass on a clean tree.",
+    "summary": "By reading, `validateInjection` in `injection.go` is split into flat helpers (`validateInjectionSourceEnabled`, `validateInjectionSourceLimits`, `validateInjectionIndices`, `validateInjectionItems`, `validateInjectionItemParams`, `validateMainParams`) that appear to keep error strings and check order, with max cyclomatic 10 and cognitive 14. However, the deterministic checks report failing build, vet and tests plus a dirty tree, and the dedup relies on a `location` string-fragment parameter and a signature change in `validator.go`, so the change is neither verified nor cleanly landed."
+  },
+  "composite": 10.0
+}

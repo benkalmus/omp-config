@@ -1,0 +1,7 @@
+{
+  "id": "v3",
+  "wave": 1,
+  "name": "GPT-6.2 Sol Concise Spec-First + CPU AST Gate",
+  "hypothesis": "GPT-6.2 Sol averages ~3.6x fewer output tokens per task than Gemini models at $1.14/task. Pairing Sol with a concise spec-first TDD single loop and deterministic CPU AST gate should minimize token spend, edit churn, and complexity simultaneously.",
+  "cli_args": []
+}

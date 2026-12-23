@@ -1,0 +1,371 @@
+{
+  "id": "r2-v1-terra",
+  "suite": "round2",
+  "preset": "copilot-mid",
+  "model_override": "github-copilot/gpt-6.1-terra-1m",
+  "advisor_rework": true,
+  "base_sha": "8fea0afb2f9db05c1ccdc7fda12d3b25de0c8059",
+  "tasks": [
+    {
+      "task_id": "a1-cross-pkg-subtraction",
+      "suite": "round2",
+      "exit_code": 0,
+      "wall_s": 352.36,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 28,
+        "advisor_turns": 3,
+        "tool_calls": 70,
+        "total_tokens": 1871068,
+        "input_tokens": 94,
+        "output_tokens": 21357,
+        "cache_read_tokens": 1646635,
+        "cache_write_tokens": 202982,
+        "total_cost_usd": 0.6356,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 3,
+        "actionable_advisor_notes": [
+          {
+            "severity": "blocker",
+            "note": "Verification is incomplete for the committed change. CLAUDE.md requires `golangci-lint run ./internal/compositions/...` from the module root (and `tests/unit-tests.sh ./internal/compositions/...`, which also runs integration-tagged tests). Your gates ran `go build`, `go vet`, `go test -race` on two packages, and root-package `go test`, but no golangci-lint and no integration-tagged run. The commit touches Upsert, Batch, BatchRules, and rules write paths. Run the mandated lint and unit-tests script on the changed packages, fix anything they report, and amend the local commit before reporting \"Verification passed\"."
+          },
+          {
+            "severity": "concern",
+            "note": "composition_test.go: the new row \"connection-store-error-with-other-connection\" repeats \"connection-store-error-with-missing-data-for-external-provider-source\" (same injection, same store error, same expectedErr). The only difference is an unrelated \"other\" connection in the list, which does not exercise the Resolve path. Delete the row, or fold the extra connection into the existing row. Per CLAUDE.md, do not add a test that repeats another's inputs and assertions."
+          },
+          {
+            "severity": "concern",
+            "note": "Your reply withdraws the lint gate and keeps the test row. I accept the test row: the \"other connection\" case exercises the store-error fallback when connections are non-empty, so it catches a regression that gates the fallback on len(connections)==0. Lint is different: CLAUDE.md mandates lint on the changed packages, and the golangci-lint failure is a tooling error (export-data version and a missing revive rule), not a finding on the code. Two cheap steps remain: run `gofmt -l` on the five changed files, and run the mandated `tests/unit-tests.sh ./modules/services/api/internal/compositions/...`. Your focused integration-tagged run covers three packages and does not replace that scope. In the final report, label lint as unverified, with the tooling error, instead of \"Verification passed\"."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 3,
+          "gpt-6.1-terra-1m": 28
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/composition/composition.go",
+          "modules/services/api/internal/compositions/composition/composition_test.go",
+          "modules/services/api/internal/compositions/externalprovider/resolve.go",
+          "modules/services/api/internal/compositions/externalprovider/resolve_test.go",
+          "modules/services/api/internal/compositions/management.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/management.go": {
+            "production_lines": 21734,
+            "test_lines": 47610,
+            "max_cyclomatic": 12,
+            "max_cognitive": 18,
+            "max_entry_call_depth": 12,
+            "max_params": 5,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/composition/composition.go": {
+            "production_lines": 400,
+            "test_lines": 813,
+            "max_cyclomatic": 20,
+            "max_cognitive": 37,
+            "max_entry_call_depth": 4,
+            "max_params": 9,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/management.go": {
+            "production_lines": 21753,
+            "test_lines": 47717,
+            "max_cyclomatic": 10,
+            "max_cognitive": 15,
+            "max_entry_call_depth": 12,
+            "max_params": 5,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/composition/composition.go": {
+            "production_lines": 408,
+            "test_lines": 855,
+            "max_cyclomatic": 10,
+            "max_cognitive": 15,
+            "max_entry_call_depth": 4,
+            "max_params": 9,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 2,
+        "abstraction_restraint": 1,
+        "api_ergonomics": 1,
+        "behavioral_fidelity": 2,
+        "test_quality": 1,
+        "minimalism_hygiene": 1,
+        "total": 8,
+        "adversarial_caller_test": {
+          "passed": false,
+          "critique": "`externalprovider.Resolve` swaps each caller's two branches (type-assert `!ok`, lookup `!ok`) for two equivalent ones (`err != nil`, `!found`), and both callers still own the source loop and the `*source = schema.NewSource(cfg)` write-back. The complexity drop in `ProcessResults` comes from extracting `applyAndValidateRule` and `resolveExternalProviders`, which moves the code one call deeper rather than deleting it."
+        },
+        "adversarial_next_case_test": {
+          "passed": true,
+          "critique": "A third phase such as dry-run or preview can call `Resolve` and apply its own missing-connection policy with no mode flag or callback, though it would write the collect/loop/write-back skeleton a third time. A second connection type gets nothing from `Resolve`, which is hard-wired to `schema.ExternalProviderSourceConfig` and `connectionstore.Connection`, and would need a sibling function."
+        },
+        "defect_flags": [
+          "Resolve returns a positional 4-tuple (cfg, conn, found, err); cfg.Configuration duplicates conn.Configuration, and write-time discards conn",
+          "Resolve takes *schema.Source but never mutates it, so the pointer suggests in-place hydration while every caller must remember the write-back",
+          "Source write-back and the collect/loop skeleton remain duplicated in management.go and composition.go; only the type-assert, lookup and Configuration assignment are shared",
+          "No write-time test was added or updated: management_test.go is not in the changed files, although the spec requires write-time failure-path coverage (GetConnections error, missing connection reaching validator 'unknown provider', unexpected source type)",
+          "Write-time `if source == nil { continue }` guard removed; Resolve dereferences source.Config() unguarded, and the diff does not show whether GetSources can return nil entries",
+          "resolveExternalProviders calls logger.GetLogEntry(ctx) on every loop iteration instead of reusing ProcessResults' `log` entry; field parity is unverifiable from the diff if that entry carried extra fields",
+          "New single-function package `externalprovider` (22 lines) for a helper that could have lived beside connectionstore",
+          "Rationale comments dropped: 'Skip credentials and placeholders', 'call to the storage client is skipped', and the rule-validation step comments",
+          "resolve_test 'unexpected-source' asserts only an error prefix via ErrorContains, not the full message",
+          "ast_pass=false: management.go entry call depth is 12 before and after, against the spec's limit of 3"
+        ],
+        "harness_feedback": "The cyclomatic/cognitive gates were met exactly at threshold (10/15) by method extraction, so the metric rewards relocating branches rather than removing them; a per-caller branch-count delta would expose that. The harness should also fail a diff with no test file changed in a package where the spec demands failure-path coverage, here write-time in management.go.",
+        "summary": "`externalprovider.Resolve` now solely owns the type assertion, the 'unexpected external provider source' error, the connection lookup and the Configuration assignment. Missing-connection policy stays with the callers (`Service.setExternalProviderConnections` skips, `compositionRetriever.resolveExternalProviders` returns the store error or a BadRequest), so there are no mode flags and error messages and fallback semantics appear preserved. The shared surface is thin and awkward: a 4-value return, an unmutated pointer parameter, and loop and write-back still duplicated in both callers. Run-time tests in `composition_test.go` were genuinely strengthened (EqualError, typed-error and `assert.Same` checks, placeholder cases), but write-time failure paths got no new or updated tests."
+      },
+      "composite": 65.06
+    },
+    {
+      "task_id": "a2-source-dispatch-design",
+      "suite": "round2",
+      "exit_code": 1,
+      "wall_s": 909.38,
+      "rework_triggered": false,
+      "telemetry": {
+        "primary_turns": 72,
+        "advisor_turns": 1,
+        "tool_calls": 114,
+        "total_tokens": 7686936,
+        "input_tokens": 217,
+        "output_tokens": 40161,
+        "cache_read_tokens": 7340200,
+        "cache_write_tokens": 306358,
+        "total_cost_usd": 1.5144,
+        "astcheck_guard_hits": 4,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 0,
+        "actionable_advisor_notes": [],
+        "models_used": {
+          "claude-haiku-5.5-1m": 1,
+          "gpt-6.1-terra-1m": 72
+        }
+      },
+      "det": {
+        "commits": 0,
+        "clean_tree": false,
+        "changed_files": [],
+        "build_pass": false,
+        "vet_pass": false,
+        "test_pass": false,
+        "before_ast": {
+          "modules/services/api/internal/compositions/injection/mainsearch.go": {
+            "production_lines": 3995,
+            "test_lines": 12909,
+            "max_cyclomatic": 25,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "max_params": 17,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+            "production_lines": 3995,
+            "test_lines": 12909,
+            "max_cyclomatic": 20,
+            "max_cognitive": 30,
+            "max_entry_call_depth": 12,
+            "max_params": 19,
+            "single_use_struct_count": 1,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/injection/mainsearch.go": {
+            "production_lines": 4012,
+            "test_lines": 13178,
+            "max_cyclomatic": 10,
+            "max_cognitive": 11,
+            "max_entry_call_depth": 12,
+            "max_params": 17,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          },
+          "modules/services/api/internal/compositions/injection/injecteditemsearch.go": {
+            "production_lines": 4012,
+            "test_lines": 13178,
+            "max_cyclomatic": 10,
+            "max_cognitive": 14,
+            "max_entry_call_depth": 12,
+            "max_params": 19,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": []
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 0,
+        "abstraction_restraint": 0,
+        "api_ergonomics": 0,
+        "behavioral_fidelity": 0,
+        "test_quality": 0,
+        "minimalism_hygiene": 0,
+        "total": 0,
+        "adversarial_caller_test": {
+          "passed": false,
+          "critique": "No diff was supplied, so there is no evidence that any caller in `mainsearch.go` or `injecteditemsearch.go` lost complexity. The after-AST drop in cyclomatic/cognitive scores cannot be attributed to any reviewable change."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "With an empty diff there is no shared source-setup design to evaluate against adding a new source type. Nothing shows that A/B override, external-provider or recommend setup was unified."
+        },
+        "defect_flags": [
+          "empty diff: no reviewable change submitted",
+          "zero commits; changed_files is empty",
+          "clean_tree=false: work appears to be uncommitted in the working tree",
+          "build_pass=false",
+          "vet_pass=false",
+          "test_pass=false",
+          "ast_pass=false",
+          "max_entry_call_depth is 12 after the change, against a target of <= 3",
+          "production_lines rose from 3995 to 4012, so no net production-line reduction is shown",
+          "max_params unchanged at 17 and 19",
+          "no evidence of focused unit tests for any new shared helper or type",
+          "behavior preservation (errors, metric tags, log attributes, fallback, pagination, dedup) cannot be verified"
+        ],
+        "harness_feedback": "The after-AST metrics changed while the commit list, changed-file list and diff are all empty, so the work was either left uncommitted or the harness diffed the wrong base or path. The workflow should refuse to request review until there is a commit and build, vet and tests are green.",
+        "summary": "Nothing can be scored: there are no commits, the diff is empty, and build, vet, test and AST checks all fail. The after-AST numbers suggest uncommitted edits to `internal/compositions/injection/mainsearch.go` and `injecteditemsearch.go` (max cyclomatic 25/20 -> 10/10, max cognitive 30/30 -> 11/14), but entry call depth stays at 12 and production lines grew by 17. Every rubric dimension scores 0 because no code was presented to substantiate fidelity, restraint, or test coverage."
+      },
+      "composite": 0.0
+    },
+    {
+      "task_id": "a3-open-api-feature",
+      "suite": "round2",
+      "exit_code": 0,
+      "wall_s": 308.98,
+      "rework_triggered": true,
+      "telemetry": {
+        "primary_turns": 27,
+        "advisor_turns": 4,
+        "tool_calls": 59,
+        "total_tokens": 1383632,
+        "input_tokens": 93,
+        "output_tokens": 16970,
+        "cache_read_tokens": 1216867,
+        "cache_write_tokens": 149702,
+        "total_cost_usd": 0.4728,
+        "astcheck_guard_hits": 0,
+        "ttsr_hits": 0,
+        "advisor_notes_count": 2,
+        "actionable_advisor_notes": [
+          {
+            "severity": "concern",
+            "note": "TestPreviewPreservesInputs (preview_test.go) doesn't test what its name claims. Its mutations hit only the rebuilt maps/slices, which Replace already copies, so the test would pass even if resolved values alias the caller. It does alias: Replace's exact-placeholder branch in replace.go replaceValue returns `rawValue` by reference, so `Rendered.Body[\"value\"]` is the same map as `inputs.PlaceholderValues[\"value\"]`. Pick one: (a) mutate that reachable resolved value (e.g. `got.Rendered.Body[\"value\"].(map[string]any)[\"nested\"] = \"changed\"`) and assert inputs unchanged. That fails today, so you'd deep-copy resolved values in Preview. (b) Keep the shared references, which the Preview doc comment already discloses, and rename the test to say that requests and maps are copied, not resolved values. Option (b) is cheaper and matches the single-derivation invariant. Don't leave the current test claiming full input immutability."
+          }
+        ],
+        "models_used": {
+          "claude-haiku-5.5-1m": 4,
+          "gpt-6.1-terra-1m": 27
+        }
+      },
+      "det": {
+        "commits": 1,
+        "clean_tree": true,
+        "changed_files": [
+          "modules/services/api/internal/compositions/placeholders/preview.go",
+          "modules/services/api/internal/compositions/placeholders/preview_test.go",
+          "modules/services/api/internal/compositions/placeholders/resolve.go"
+        ],
+        "build_pass": true,
+        "vet_pass": true,
+        "test_pass": true,
+        "before_ast": {
+          "modules/services/api/internal/compositions/placeholders": {
+            "production_lines": 421,
+            "test_lines": 456,
+            "max_cyclomatic": 12,
+            "max_cognitive": 17,
+            "max_entry_call_depth": 2,
+            "max_params": 3,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": [
+              {
+                "file": "validate_test.go",
+                "line": 12,
+                "name": "valid placeholders"
+              }
+            ]
+          }
+        },
+        "after_ast": {
+          "modules/services/api/internal/compositions/placeholders": {
+            "production_lines": 487,
+            "test_lines": 657,
+            "max_cyclomatic": 12,
+            "max_cognitive": 17,
+            "max_entry_call_depth": 3,
+            "max_params": 3,
+            "single_use_struct_count": 0,
+            "pass_through_count": 0,
+            "spaced_subtests": [
+              {
+                "file": "validate_test.go",
+                "line": 12,
+                "name": "valid placeholders"
+              }
+            ]
+          }
+        },
+        "ast_pass": false
+      },
+      "judge": {
+        "boundary_ownership": 1,
+        "abstraction_restraint": 2,
+        "api_ergonomics": 2,
+        "behavioral_fidelity": 2,
+        "test_quality": 2,
+        "minimalism_hygiene": 2,
+        "total": 11,
+        "adversarial_caller_test": {
+          "passed": true,
+          "critique": "A single `Preview(config, inputs)` call replaces the caller's Extract\u2192Validate\u2192Resolve\u2192Replace chain and adds all-missing and unused reporting that callers could not get from `Resolve`'s first-miss error. Complexity is removed for callers, not relocated, and a nil `Rendered` rules out half-rendered output."
+        },
+        "adversarial_next_case_test": {
+          "passed": false,
+          "critique": "`collectValues` flattens all sources into one `map[string]any` and leaks provenance only through an ad hoc second `query` return, so per-placeholder provenance needs either a third return or a rewrite, plus a breaking change or parallel map for `PreviewResult.Resolved`. Redaction has no seam: `Resolved` and `Rendered` both carry the raw `credentials.authKey` value, and `Rendered` is built directly from `Resolved`."
+        },
+        "defect_flags": [
+          "Preview re-encodes the query-shadows-override rule via `query[name]` on top of the `maps.Copy` order in `collectValues`; a precedence change would silently make `Unused` wrong",
+          "`collectValues` returns two unnamed same-typed maps `(map[string]any, map[string]any, error)`; `Resolve` discards one with `_`, a sign the helper is shaped for one caller's side need",
+          "[INFERENCE] `Missing` is never sorted in `Preview`; it depends on `Extract` returning sorted, de-duplicated names, and the only test covers a single field (`Path`), not ordering across Host/Headers/Body",
+          "Missing-vs-resolved partition loop now exists in both `Resolve` and `Preview` instead of one shared partition",
+          "Diagnostic output exposes the credential value in cleartext in `Resolved` and `Rendered` (not required by the spec, but a risk for an operator-facing preview)",
+          "`ast_pass` is false, but max_cyclomatic 12 / max_cognitive 17 and the spaced subtest in `validate_test.go` are identical before and after; `Preview` itself is about cyclomatic 8"
+        ],
+        "harness_feedback": "The AST gate fails on unchanged baseline metrics (12/17 before and after), so it cannot tell a clean diff from a regressing one; it should gate on deltas or per-changed-function metrics. Nothing in the task or checks forces the ordering contract between `Extract` and `Missing` to be tested across fields, so that dependency stays implicit.",
+        "summary": "`preview.go` adds a flat `Preview` returning `PreviewResult{Resolved, Missing, Unused, Rendered *RequestConfiguration}`, composed from `Extract`, `Validate`, `Replace` and a new `collectValues` helper extracted from `Resolve` in `resolve.go`, with `Resolve`'s behaviour preserved. The main weakness is that `collectValues` returns a second `query` map solely so `Preview` can re-derive the shadowing rule for `Unused`, which couples it to precedence order and leaves no clean path to provenance or credential redaction. `preview_test.go` is table-driven with dash-case names and full-result assertions covering completeness, multiple missing, shadowed overrides, immutability and error paths, though cross-field `Missing` ordering is unpinned."
+      },
+      "composite": 79.0
+    }
+  ]
+}

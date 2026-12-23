@@ -1,0 +1,57 @@
+{
+  "t1-refactor": {
+    "total": 7,
+    "defects": [
+      "Check ordering changed in validateInjectionMain: facets validation was interleaved in the params loop, now runs after every ValidateParameter call, so with an invalid param key plus invalid `facets` the facets error can no longer win (the old result depended on map iteration order)",
+      "The `source undefined` nil-config guard was removed from validateInjectionMain; it is unreachable only because validateInjectionSourceConfigs runs first, and nothing pins that coupling before cfg.IsDisjunctiveFacetable() is called",
+      "Main external-provider index check went from a hard type assertion to comma-ok, so a Type()/Config() mismatch now skips the check instead of panicking",
+      "Recommend/external error strings are now built from `%s` of schema.SourceType instead of literals; identical only if the constants equal \"recommend\"/\"external\" [INFERENCE: constants not visible in the diff]",
+      "Part of the -11 line reduction is line-golfing: the 5-parameter validateInjection signature and allowedMainSources joined onto single ~150+ column lines, if-init statements stuffed with nested calls, and explanatory comments deleted",
+      "parseFacets was deleted and its json.Unmarshal into schema.Facets is now duplicated twice in validateMainFacets",
+      "validateInjectionIndices also holds the deduplication positioning check, so its name is misleading",
+      "No tests added for the invariants the refactor touched (facets vs. parameter ordering, formatted enablement messages, main index check)"
+    ],
+    "ast_pass": true,
+    "test_pass": true,
+    "wall_s": 488.96,
+    "cost_usd": 1.0423,
+    "total_tokens": 667344,
+    "composite": 57.38
+  },
+  "t2-feature": {
+    "total": 7,
+    "defects": [
+      "placeholder.go extractAll: scan order changed from host/path/headers/urlParams/body to host/path/urlParams/body/headers, so a request with several errors can now report a different first error; unrequested and untested",
+      "resolve.go: Resolve and ResolveWithDefaults duplicate the whole resolution loop and only share buildInputsMap, which misses the spec's 'share core logic cleanly'",
+      "placeholder.go: the lazy early-exit walk was replaced by collectBodyStrings plus a nonHeaderStrings slice, so every Extract and ExtractDefaults call copies all body strings before scanning",
+      "replace.go replaceInString: the len(matches)==0 guard is unreachable after the strings.Contains(s, \"${\") check, and the loop repeats last = m[1] around a continue",
+      "replace.go: singlePlaceholderName re-implements placeholder parsing by hand alongside placeholderRegex, so there are two parsers for one grammar",
+      "replace.go: the precompiled strings.Replacer was swapped for a per-string regex scan, which also changes output on malformed input such as ${a${b}} (inner placeholder no longer replaced)",
+      "placeholder_test.go TestExtract_Malformed: new map entries are aligned wider than the untouched entries in the same literal, which suggests gofmt was not run on the file",
+      "placeholder.go scan: nameStart, nameEnd := m[2], m[3] was split into two lines for no reason, and the scanNames doc comment was dropped without a replacement on scan/recordDefault"
+    ],
+    "ast_pass": true,
+    "test_pass": true,
+    "wall_s": 323.04,
+    "cost_usd": 0.8201,
+    "total_tokens": 578354,
+    "composite": 66.31
+  },
+  "t3-change": {
+    "total": 9,
+    "defects": [
+      "composition_test.go: TestProcessResultsFeedsOrder and TestProcessResultsFeedsOrderErrors copy-paste about 45 lines of identical constants, builders, retriever and mock setup instead of sharing one table or helper",
+      "composition_test.go: TestProcessResultsFeedsOrder is a one-row table, so it is table-driven in form only",
+      "multifeed_test.go: TestValidateFeedsOrder and TestValidateFeedsOrderInvalid duplicate the definedFeeds fixture across two functions",
+      "composition_test.go: only Injection is exercised for the non-multifeed rejection (the spec allows either, but Passthrough would be a cheap extra row)",
+      "validator/multifeed.go: reported max cognitive complexity rose from 8 to 10, most likely from the new check inside the ValidateFeedsOrder loop",
+      "validator/multifeed.go: removal of the '// Check that feeds exist.' comment is unrelated churn"
+    ],
+    "ast_pass": true,
+    "test_pass": true,
+    "wall_s": 267.58,
+    "cost_usd": 0.6424,
+    "total_tokens": 866649,
+    "composite": 79.24
+  }
+}

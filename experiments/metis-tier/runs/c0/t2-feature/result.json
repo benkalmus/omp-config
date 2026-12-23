@@ -1,0 +1,93 @@
+{
+  "task_id": "t2-feature",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 558.5,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 50,
+    "advisor_turns": 0,
+    "tool_calls": 80,
+    "total_tokens": 3229851,
+    "input_tokens": 150,
+    "output_tokens": 48290,
+    "cache_read_tokens": 3074803,
+    "cache_write_tokens": 106608,
+    "total_cost_usd": 0.1244,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "gpt-6-luna-1m": 50
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/placeholders/placeholder.go",
+      "modules/services/api/internal/compositions/placeholders/placeholder_test.go",
+      "modules/services/api/internal/compositions/placeholders/replace.go",
+      "modules/services/api/internal/compositions/placeholders/replace_test.go",
+      "modules/services/api/internal/compositions/placeholders/resolve.go",
+      "modules/services/api/internal/compositions/placeholders/resolve_test.go",
+      "modules/services/api/internal/compositions/placeholders/validate_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 421,
+      "test_lines": 456,
+      "max_cyclomatic": 12,
+      "max_cognitive": 17,
+      "max_entry_call_depth": 2,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [
+        {
+          "file": "modules/services/api/internal/compositions/placeholders/validate_test.go",
+          "line": 12,
+          "name": "valid placeholders"
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 485,
+      "test_lines": 599,
+      "max_cyclomatic": 10,
+      "max_cognitive": 15,
+      "max_entry_call_depth": 3,
+      "max_params": 3,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 64,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 1,
+    "elegance_subtraction": 1,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 1,
+    "total": 6,
+    "defect_flags": [
+      "replace.go replaceValue: the exact-match check only tests HasPrefix \"${\" / HasSuffix \"}\" and no inner \"${\", so a body string like \"${page:-1} tail}\" cuts to name \"page\" and returns the raw value, silently dropping \" tail}\"; Extract parses the same string as an embedded placeholder",
+      "Placeholder content is parsed in three places (scanString, replaceString, replaceValue) instead of one shared parser, which is what lets Extract and Replace disagree",
+      "resolve.go: ResolveWithDefaults is a pure pass-through to the new unexported resolve; Resolve could simply call ResolveWithDefaults(names, inputs, nil), and the spec demands zero pass-through wrappers",
+      "placeholder.go: the recursive walk was replaced by a manual stack in requestStrings that materialises every request string into a slice before scanning, adding allocation and hurting readability to satisfy the complexity gate",
+      "Replace swapped strings.Replacer for a regex scan, so malformed nested input such as \"${a${b}}\" is no longer partially substituted; this change to existing behaviour is unacknowledged and untested",
+      "The explanatory comments on placeholderRegex, scanNames and Replace's immutability guarantee were deleted without being asked for",
+      "Tests: TestExtractDefaults_Validation asserts only require.Error; ResolveWithDefaults has no missing-value error case and no empty-default case; the immutability test is a one-row table that discards the result; no cross-field conflict case (e.g. path vs body); no case for a default containing \"${\"",
+      "The spec example ${pagination.page:-1} was tested as ${algPagination.page:-1}; whether the literal spec example is rejected is unverified"
+    ],
+    "harness_feedback": "astcheck reported zero pass-through wrappers although ResolveWithDefaults just forwards to resolve, and the complexity gates rewarded comment deletion and a manual-stack rewrite over a shared parser. The deterministic checks have no adversarial inputs (trailing '}', cross-field conflicts) that would expose Extract and Replace parsing the same string differently.",
+    "summary": "Extract, ExtractDefaults and ResolveWithDefaults meet the spec through a shared extract/placeholderCollector and resolve core, with reserved, empty-name and conflict errors enforced and mostly table-driven dash-case tests. However, replaceValue's exact-match path in replace.go drops trailing text for strings like \"${a:-x} tail}\", parsing is triplicated, ResolveWithDefaults is a pass-through wrapper, and the commit deletes useful comments and rewrites walk into an allocating manual stack."
+  },
+  "composite": 56.73
+}

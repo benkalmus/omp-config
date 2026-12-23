@@ -1,0 +1,144 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 355.06,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 38,
+    "advisor_turns": 9,
+    "tool_calls": 64,
+    "total_tokens": 3400289,
+    "input_tokens": 111,
+    "output_tokens": 43077,
+    "cache_read_tokens": 3209039,
+    "cache_write_tokens": 148062,
+    "total_cost_usd": 0.5102,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 1,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "`composition/composition_test.go:309`: the moved multifeed validation error path has no caller-level test. Add table rows for an unknown runtime feed and a duplicate, asserting the exact `BadRequestError` messages; the validator-only tests cannot catch `applyFeedsOrder` accidentally skipping or miswrapping validation."
+      }
+    ],
+    "models_used": {
+      "gpt-6.1-terra-1m": 9,
+      "claude-haiku-5.5-1m": 38
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [],
+      "single_use_structs": [],
+      "functions": [
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "CompositionValidator.ValidateMultifeed",
+          "cyclomatic": 7,
+          "cognitive": 7,
+          "param_count": 5,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "ValidateFeedsOrder",
+          "cyclomatic": 5,
+          "cognitive": 8,
+          "param_count": 2,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "CompositionValidator.ValidateMultifeedSearchParams",
+          "cyclomatic": 4,
+          "cognitive": 5,
+          "param_count": 3,
+          "exported": true,
+          "pass_through": false
+        }
+      ]
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": [],
+      "single_use_structs": [],
+      "functions": [
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "CompositionValidator.ValidateMultifeed",
+          "cyclomatic": 7,
+          "cognitive": 7,
+          "param_count": 5,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "ValidateFeedsOrder",
+          "cyclomatic": 6,
+          "cognitive": 10,
+          "param_count": 2,
+          "exported": true,
+          "pass_through": false
+        },
+        {
+          "file": "modules/services/api/internal/compositions/validator/multifeed.go",
+          "name": "CompositionValidator.ValidateMultifeedSearchParams",
+          "cyclomatic": 4,
+          "cognitive": 5,
+          "param_count": 3,
+          "exported": true,
+          "pass_through": false
+        }
+      ]
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [
+      "minor: TestValidateFeedsOrder has no case such as [\"\", \"\"] pinning the blank check ahead of the duplicate check, so reordering those two branches would go undetected",
+      "minor: TestCompositionGetterFeedsOrder shares one *schema.Multifeed fixture across randomly ordered map subtests while production mutates multifeed.FeedsOrder; safe only if the mock store copies or serializes the composition"
+    ],
+    "harness_feedback": "The before/after AST metrics list only validator/multifeed.go functions, so the spec's constraints on ProcessResults complexity, call depth <= 3 and zero pass-through wrappers in composition.go are not machine-verified. There is also no revert or mutation check, so test falsifiability had to be judged by reading the diff.",
+    "summary": "composition.go moves the feedsOrder handling into a flat guard-clause helper, applyFeedsOrder, which returns the exact BadRequestError for non-Multifeed behaviors and keeps the multifeed validation, wrapping and assignment unchanged; ValidateFeedsOrder gains the strings.TrimSpace blank check ahead of the duplicate and existence checks with both legacy messages verbatim. The dash-case table tests cover Injection and Passthrough rejection with a 400 status and exact message, multifeed success plus unknown and duplicate errors, and blank and whitespace IDs with nil and non-nil feeds, and each new case would fail if the production change were reverted; the work landed as one atomic four-file commit with a clean tree."
+  },
+  "composite": 81.29
+}

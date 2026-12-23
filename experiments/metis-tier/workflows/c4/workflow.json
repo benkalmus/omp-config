@@ -1,0 +1,14 @@
+{
+  "id": "c4",
+  "description": "High-effort Prewalk Terra->Luna: gpt-6.1-terra-1m:high discovers, plans, and makes the keystone structural edit, then hands off via --prewalk to gpt-6-luna-1m:high for tests/verification/commit, reviewed by claude-haiku-5.5-1m:high advisor",
+  "advisor": true,
+  "cli_args": [
+    "--model",
+    "github-copilot/gpt-6.1-terra-1m",
+    "--thinking",
+    "high",
+    "--prewalk",
+    "--prewalk-into",
+    "github-copilot/gpt-6-luna-1m:high"
+  ]
+}

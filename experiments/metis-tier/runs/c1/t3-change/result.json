@@ -1,0 +1,88 @@
+{
+  "task_id": "t3-change",
+  "suite": "round1",
+  "exit_code": 0,
+  "wall_s": 391.52,
+  "rework_triggered": true,
+  "telemetry": {
+    "primary_turns": 58,
+    "advisor_turns": 3,
+    "tool_calls": 124,
+    "total_tokens": 3413310,
+    "input_tokens": 184,
+    "output_tokens": 32532,
+    "cache_read_tokens": 3116655,
+    "cache_write_tokens": 263939,
+    "total_cost_usd": 0.3695,
+    "astcheck_guard_hits": 2,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 1,
+    "actionable_advisor_notes": [
+      {
+        "severity": "concern",
+        "note": "composition.go:135 ProcessResults is still cyclomatic 18 / cognitive 32 (astcheck, above the >10 / >15 modified-function limits), and the astcheck-guard FIX on it was never acknowledged or mentioned in the handoff. The feedsOrder change is correct, so this is not a blocker. Before handoff, either extract the applied-rule validation block (the ValidateComposition + ValidateCompositionRuleConsequenc"
+      }
+    ],
+    "models_used": {
+      "gpt-6.1-terra-1m": 11,
+      "claude-haiku-5.5-1m": 3,
+      "gpt-6-luna-1m": 47
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": true,
+    "changed_files": [
+      "modules/services/api/internal/compositions/composition/composition.go",
+      "modules/services/api/internal/compositions/composition/composition_test.go",
+      "modules/services/api/internal/compositions/validator/multifeed.go",
+      "modules/services/api/internal/compositions/validator/multifeed_test.go"
+    ],
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "before_ast": {
+      "production_lines": 85,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 89,
+      "test_lines": 0,
+      "max_cyclomatic": 7,
+      "max_cognitive": 10,
+      "max_entry_call_depth": 1,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 4,
+    "line_reduction_pass": true,
+    "ast_pass": true
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 1,
+    "total": 9,
+    "defect_flags": [
+      "Unrequested scope creep in composition.go: validateAppliedRule and applyExternalProviderConfigs were extracted from ProcessResults (~100 lines of moved code) although the spec only asked for a feedsOrder helper",
+      "[INFERENCE] Both extracted helpers call logger.GetLogEntry(ctx) instead of reusing ProcessResults' local `log`; if that entry carried extra fields, the debug logs lose them (the definition is not visible in the diff)",
+      "validateAppliedRule is misnamed: it also mutates the composition through c.applyRules",
+      "TestValidateFeedsOrder does not pin that the empty check runs before the duplicate check (e.g. [\"\", \"\"]) and has no regression case for the preserved duplicate/unknown messages",
+      "Non-multifeed rejection is tested for Injection only; Passthrough is not covered (the spec allows either)"
+    ],
+    "harness_feedback": "The AST metrics appear to cover only the validator package (85\u219289 lines matches the multifeed.go delta), so the large composition.go refactor went unmeasured, while ast_pass stayed true despite max_cognitive rising 8\u219210 and line_reduction_pass stayed true on a +4 delta. The harness should report per-directory AST results and flag moved or extracted hunks outside the functions the spec names.",
+    "summary": "applyFeedsOrder in composition.go rejects feedsOrder on non-Multifeed behaviors with the exact BadRequestError message and keeps the multifeed validate-and-assign path, and ValidateFeedsOrder now rejects TrimSpace-empty IDs before the duplicate and existence checks; both are covered by dash-case table tests that fail if the change is reverted. The single commit is clean but also carries an unrequested extraction of validateAppliedRule and applyExternalProviderConfigs from ProcessResults, which adds review surface and a possible logger-context change outside the task scope."
+  },
+  "composite": 76.55
+}

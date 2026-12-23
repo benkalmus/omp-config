@@ -1,0 +1,70 @@
+{
+  "workflow_id": "m3",
+  "task_id": "t3-change",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m3-t3-change",
+  "exit_code": 0,
+  "wall_seconds": 236.03,
+  "telemetry": {
+    "input_tokens": 105230,
+    "output_tokens": 13097,
+    "cache_read_tokens": 639382,
+    "cache_write_tokens": 0,
+    "total_tokens": 757709,
+    "cost_usd": 0.6081,
+    "assistant_turns": 17,
+    "tool_calls": 27,
+    "written_lines": 497,
+    "repeat_reads": 0,
+    "failed_checks": 1,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 17,
+        "tokens": 757709,
+        "cost_usd": 0.60807
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "cc3c2fcdf9 fix(compositions): reject feedsOrder on non-multifeed compositions and empty feed IDs"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": 4,
+    "before_ast": {
+      "prod_lines": 85,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 500,
+      "test_lines": 1519,
+      "max_cyclomatic": 18,
+      "max_cognitive": 32,
+      "max_entry_call_depth": 1,
+      "func_param_count": 0,
+      "closure_count": 3,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 2.17,
+    "net_diff_lines": 229
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [],
+    "summary": "Clean, exact implementation: `compositionRetriever.applyFeedsOrder` rejects non-`*schema.Multifeed` compositions with the exact `BadRequestError` while preserving multifeed validation, and `validator.ValidateFeedsOrder` rejects empty/whitespace feed IDs before duplicate and existence checks. Both packages add thorough, falsifiable table-driven tests with dash-case subtests in a single clean commit passing build, vet, tests, and AST checks."
+  },
+  "composite_score": 92.36
+}

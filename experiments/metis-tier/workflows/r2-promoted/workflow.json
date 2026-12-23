@@ -1,0 +1,6 @@
+{
+  "id": "r2-v8",
+  "description": "Round 2 v8 (lean subtraction from r2-v2): r2-v2 core + non-clobbering/log-preserving fidelity + per-helper falsifiable atomic tests (Haiku:high + Terra:high advisor)",
+  "advisor": true,
+  "cli_args": []
+}

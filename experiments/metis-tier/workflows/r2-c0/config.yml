@@ -1,0 +1,13 @@
+advisor:
+  enabled: false
+modelPresets:
+  copilot-mid:
+    modelRoles:
+      default: github-copilot/gpt-6-luna-1m
+      slow: github-copilot/gpt-6.1-terra-1m
+      smol: github-copilot/mai-code-2-flash
+      advisor: github-copilot/claude-haiku-5.5-1m:high
+      task: "@default"
+      plan: "@slow"
+      vision: github-copilot/gpt-6.1-terra-1m
+    defaultThinkingLevel: medium

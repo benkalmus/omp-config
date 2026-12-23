@@ -1,0 +1,70 @@
+{
+  "workflow_id": "m2-r1",
+  "task_id": "t3-change",
+  "worktree": "/tmp/omp-metis-bench/worktrees/m2-r1-t3-change",
+  "exit_code": 0,
+  "wall_seconds": 226.24,
+  "telemetry": {
+    "input_tokens": 132655,
+    "output_tokens": 12181,
+    "cache_read_tokens": 672266,
+    "cache_write_tokens": 0,
+    "total_tokens": 817102,
+    "cost_usd": 0.6815,
+    "assistant_turns": 20,
+    "tool_calls": 33,
+    "written_lines": 412,
+    "repeat_reads": 0,
+    "failed_checks": 1,
+    "models_used": {
+      "gemini-4-neon-1m": {
+        "calls": 20,
+        "tokens": 817102,
+        "cost_usd": 0.68154
+      }
+    }
+  },
+  "deterministic": {
+    "commits": 1,
+    "commit_messages": [
+      "2977750662 fix(compositions): reject feedsOrder on non-multifeed compositions and empty feed IDs"
+    ],
+    "clean_tree": true,
+    "build_pass": true,
+    "vet_pass": true,
+    "test_pass": true,
+    "ast_pass": true,
+    "line_reduction_pass": true,
+    "prod_line_delta": 3,
+    "before_ast": {
+      "prod_lines": 85,
+      "max_cyclomatic": 7,
+      "max_cognitive": 8,
+      "func_param_count": 0
+    },
+    "after_touched_ast": {
+      "prod_lines": 499,
+      "test_lines": 1504,
+      "max_cyclomatic": 18,
+      "max_cognitive": 32,
+      "max_entry_call_depth": 1,
+      "func_param_count": 0,
+      "closure_count": 3,
+      "pass_through_count": 0,
+      "spaced_subtests": 0
+    },
+    "churn": 1.92,
+    "net_diff_lines": 215
+  },
+  "judge": {
+    "behavioral_fidelity": 2,
+    "elegance_subtraction": 2,
+    "no_silent_fallbacks": 2,
+    "test_quality_falsifiability": 2,
+    "commit_hygiene": 2,
+    "total": 10,
+    "defect_flags": [],
+    "summary": "compositionRetriever.applyFeedsOrder in composition/composition.go cleanly rejects runtime feedsOrder on non-multifeed behaviors with the exact BadRequestError while preserving multifeed validation, and validator.ValidateFeedsOrder in validator/multifeed.go rejects empty/whitespace feed IDs prior to duplicate and existence checks. Both packages include falsifiable, table-driven unit tests with dash-case subtests in a single atomic commit passing all build, vet, test, and AST checks."
+  },
+  "composite_score": 92.11
+}

@@ -1,0 +1,6 @@
+{
+  "id": "recipe-v1",
+  "description": "Committed 1d39537 workflow: 5-step APPEND_SYSTEM recipe, 4-step WATCHDOG checklist, ordered RULES, advisory total_cyclomatic/func_count, tool-loop-guard, updated astcheck",
+  "advisor": true,
+  "cli_args": []
+}

@@ -1,0 +1,6 @@
+{
+  "id": "r2-v1",
+  "description": "Updated c39b33f baseline: hardened git-diff-aware -shallow astcheck-guard + slice-checkpointed APPEND_SYSTEM + scoped WATCHDOG",
+  "advisor": true,
+  "cli_args": []
+}

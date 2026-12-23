@@ -1,0 +1,85 @@
+{
+  "task_id": "t1-refactor",
+  "suite": "round1",
+  "exit_code": 1,
+  "wall_s": 600.42,
+  "rework_triggered": false,
+  "telemetry": {
+    "primary_turns": 56,
+    "advisor_turns": 0,
+    "tool_calls": 80,
+    "total_tokens": 4106923,
+    "input_tokens": 165,
+    "output_tokens": 67119,
+    "cache_read_tokens": 3912214,
+    "cache_write_tokens": 127425,
+    "total_cost_usd": 0.1605,
+    "astcheck_guard_hits": 0,
+    "ttsr_hits": 0,
+    "advisor_notes_count": 0,
+    "actionable_advisor_notes": [],
+    "models_used": {
+      "gpt-6-luna-1m": 56
+    }
+  },
+  "det": {
+    "commits": 1,
+    "clean_tree": false,
+    "changed_files": [
+      "modules/services/api/internal/compositions/validator/injection.go"
+    ],
+    "build_pass": false,
+    "vet_pass": false,
+    "test_pass": false,
+    "before_ast": {
+      "production_lines": 284,
+      "test_lines": 0,
+      "max_cyclomatic": 56,
+      "max_cognitive": 93,
+      "max_entry_call_depth": 0,
+      "max_params": 5,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "after_ast": {
+      "production_lines": 305,
+      "test_lines": 0,
+      "max_cyclomatic": 10,
+      "max_cognitive": 15,
+      "max_entry_call_depth": 0,
+      "max_params": 6,
+      "single_use_struct_count": 0,
+      "pass_through_count": 0,
+      "spaced_subtests": []
+    },
+    "prod_line_delta": 21,
+    "line_reduction_pass": false,
+    "ast_pass": false
+  },
+  "judge": {
+    "behavioral_fidelity": 0,
+    "elegance_subtraction": 0,
+    "no_silent_fallbacks": 1,
+    "test_quality_falsifiability": 1,
+    "commit_hygiene": 0,
+    "total": 2,
+    "defect_flags": [
+      "Requirement 2 failed: production lines grew 284 -> 305 (+21) instead of a net reduction; line_reduction_pass=false",
+      "validateInjectionSourceEnabled as committed has no trailing `return nil` or closing brace, so the diff as shown does not compile; this contradicts build_pass=true and suggests the checks ran on the dirty tree",
+      "validateInjectionSourceEnabled has a hard-coded \"`recommend` main source requires Recommend...\" return ahead of the scoped fmt.Errorf: injected items would get the main-source message, and the second return is dead code",
+      "The \"injected item %s has no position\" nil check was deleted; validateInjectionItemIdentity dereferences *item.Position unguarded, so an error string is lost and a nil-pointer panic is possible unless upstream validation catches it (not shown in the diff)",
+      "The `cfg == nil` / \"source undefined\" guard was removed from validateInjectionMain, which now depends on its caller's ordering and would panic at cfg.IsDisjunctiveFacetable() if called with a nil config",
+      "Main source now also runs the `external` injected-item enablement check, which the original main switch never did; this is harmless only if allowedMainSources excludes external (not shown)",
+      "validateInjectionFacets(raw, cfg, fallback bool) is a mode flag merging two different validation paths, including message concatenation and a conditional Validate skip",
+      "validateInjectionItemConsistency takes 6 parameters (max_params rose 5 -> 6) and merges unrelated distinct and clickAnalytics checks",
+      "validateInjectionItemIdentity reads the positions/keys maps while the caller mutates them later, splitting one invariant across two functions",
+      "Explanatory comments were stripped (unexported SourceConfig rationale, primary/replica rule, disjunctive-facet eligibility) with no replacement",
+      "Dirty working tree (clean_tree=false) violates requirement 6",
+      "No tests were added for the subtle invariants touched (nil position, scoped recommend messages, fallback facets path)"
+    ],
+    "harness_feedback": "build_pass and vet_pass are true although the committed diff shows a function with no closing brace and an unreachable return, so the checks most likely ran against the dirty working tree; they should run on a clean checkout of the commit. A failed line_reduction_pass or clean_tree should also hard-fail before LLM review.",
+    "summary": "injection.go was split into about ten helpers that meet the cyclomatic and cognitive limits, but the file grew by 21 lines, and as committed validateInjectionSourceEnabled is malformed and carries a dead, wrongly scoped `recommend` return. The refactor also drops the \"has no position\" and \"source undefined\" guards, adds a `fallback bool` mode flag in validateInjectionFacets and a 6-parameter validateInjectionItemConsistency, and leaves the tree dirty."
+  },
+  "composite": 5.0
+}

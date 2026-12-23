@@ -1,0 +1,16 @@
+{
+  "workflow_id": "n0",
+  "wave": 3,
+  "hypothesis": "Same-model control baseline: exact omp-config APPEND_SYSTEM.md, RULES.md, WATCHDOG, and 4 subagent roles, with every model role locked to github-copilot/gemini-4-neon-1m (medium thinking).",
+  "workflow_dir": "/Users/ben.kalmus/repos/omp-config/experiments/workflows/n0",
+  "worktree": "/tmp/omp-cli-bench/worktrees/n0",
+  "branch": "exp/indices-wf-n0",
+  "wall_seconds": 900.72,
+  "exit_code": 1,
+  "cli_args": [
+    "--model",
+    "github-copilot/gemini-4-neon-1m",
+    "--thinking",
+    "medium"
+  ]
+}
