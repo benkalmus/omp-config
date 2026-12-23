@@ -1,0 +1,79 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import challengerGate, {
+	isChallengerTaskCall,
+	isMutatingToolCall,
+} from "../omp/.omp/agent/hooks/post/challenger-gate.ts";
+
+test("detects mutating tool calls across edit, write, bash, and eval", () => {
+	assert.equal(isMutatingToolCall("edit", {}), true);
+	assert.equal(isMutatingToolCall("write", {}), true);
+	assert.equal(isMutatingToolCall("ast_edit", {}), true);
+	assert.equal(isMutatingToolCall("bash", { command: "sed -i '' 's/a/b/' foo.go" }), true);
+	assert.equal(isMutatingToolCall("bash", { command: "cat <<'EOF' > file.go" }), true);
+	assert.equal(isMutatingToolCall("bash", { command: "printf 'x' > file.go" }), true);
+	assert.equal(isMutatingToolCall("bash", { command: "python3 -c \"Path('file.go').write_text('x')\"" }), true);
+	assert.equal(isMutatingToolCall("bash", { command: "gofmt -w foo.go" }), true);
+	assert.equal(isMutatingToolCall("bash", { command: "gofumpt -w foo.go" }), true);
+	assert.equal(isMutatingToolCall("eval", { code: "Path('a.go').write_text('x')" }), true);
+	assert.equal(isMutatingToolCall("read", { path: "foo.go" }), false);
+	assert.equal(isMutatingToolCall("bash", { command: "python3 -c \"open('app.go').read()\"" }), false);
+	assert.equal(isMutatingToolCall("bash", { command: "go test -race ./..." }), false);
+	assert.equal(isMutatingToolCall("bash", { command: "echo hi > /dev/null" }), false);
+});
+
+test("detects challenger task calls accurately", () => {
+	assert.equal(isChallengerTaskCall("task", { tasks: [{ agent: "challenger", task: "review" }] }), true);
+	assert.equal(isChallengerTaskCall("task", { tasks: [{ agent: "scout", task: "read" }] }), false);
+	assert.equal(isChallengerTaskCall("read", { path: "a.go" }), false);
+});
+
+test("blocks mutations when enabled via /challenger on and unlocks after challenger completes", async () => {
+	const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+	const notifications: string[] = [];
+
+	const pi = {
+		registerCommand(name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) {
+			commands.set(name, def.handler);
+		},
+		on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
+			handlers.set(event, handler);
+		},
+	} as unknown as ExtensionAPI;
+
+	challengerGate(pi);
+
+	const ctx = {
+		agent: { kind: "main" },
+		sessionManager: { getSessionId: () => "sess-1" },
+		hasUI: true,
+		ui: { notify: (msg: string) => notifications.push(msg) },
+	};
+
+	const toolCall = handlers.get("tool_call");
+	const toolResult = handlers.get("tool_result");
+	const cmd = commands.get("challenger");
+	assert.ok(toolCall && toolResult && cmd);
+
+	// Off by default
+	assert.equal(await toolCall({ toolName: "edit", input: {} }, ctx), undefined);
+
+	// Enable via /challenger on
+	await cmd("on", ctx);
+	const blocked = (await toolCall({ toolName: "edit", input: {} }, ctx)) as { block?: boolean; reason?: string };
+	assert.equal(blocked?.block, true);
+	assert.match(blocked?.reason ?? "", /challenger-gate/);
+
+	// Subagents are never blocked
+	const subCtx = { ...ctx, agent: { kind: "sub" } };
+	assert.equal(await toolCall({ toolName: "edit", input: {} }, subCtx), undefined);
+
+	// Complete challenger task -> unlocks mutations
+	await toolResult(
+		{ toolName: "task", input: { tasks: [{ agent: "challenger", task: "review" }] }, isError: false },
+		ctx,
+	);
+	assert.equal(await toolCall({ toolName: "edit", input: {} }, ctx), undefined);
+});
