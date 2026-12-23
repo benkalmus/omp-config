@@ -1,0 +1,150 @@
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { createHash } from "node:crypto";
+
+export const IDENTICAL_CALL_LIMIT = 4;
+export const UNCHANGED_RESULT_LIMIT = 6;
+const GUARD_TAG = "[tool-loop-guard]";
+
+interface GuardState {
+	sessionId: string;
+	identicalKey: string;
+	identicalCount: number;
+	unchangedKey: string;
+	unchangedCount: number;
+}
+
+interface ToolObservation {
+	toolName: string;
+	input: unknown;
+	content: unknown;
+	isError: boolean;
+}
+
+interface GuardDecision {
+	stop: boolean;
+	notice?: string;
+}
+
+export function createGuardState(): GuardState {
+	return {
+		sessionId: "",
+		identicalKey: "",
+		identicalCount: 0,
+		unchangedKey: "",
+		unchangedCount: 0,
+	};
+}
+
+function resetCounters(state: GuardState): void {
+	state.identicalKey = "";
+	state.identicalCount = 0;
+	state.unchangedKey = "";
+	state.unchangedCount = 0;
+}
+
+export function resetGuardState(state: GuardState, sessionId = ""): void {
+	state.sessionId = sessionId;
+	resetCounters(state);
+}
+
+function stableStringify(value: unknown): string {
+	if (value === null) return "null";
+	if (typeof value !== "object") return JSON.stringify(value) ?? "undefined";
+	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+	const entries = Object.entries(value)
+		.filter(([, entry]) => entry !== undefined)
+		.sort(([left], [right]) => left.localeCompare(right));
+	return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
+}
+
+function isTextChunk(chunk: unknown): chunk is { type: "text"; text?: unknown } {
+	return Boolean(chunk && typeof chunk === "object" && "type" in chunk && chunk.type === "text");
+}
+
+function resultText(content: unknown): string {
+	if (!Array.isArray(content)) return String(content ?? "");
+	return content
+		.map(chunk => (isTextChunk(chunk) ? String(chunk.text ?? "") : JSON.stringify(chunk)))
+		.join("\n");
+}
+
+const SILENT_SUCCESS_OUTPUT = new Set(["", "(no output, exit code 0)"]);
+const READONLY_SEARCH_CMDS = new Set(["find", "fd", "rg", "grep", "ls", "ag", "ack"]);
+
+function isSilentBashSuccess(observation: ToolObservation, normalized: string): boolean {
+	if (observation.isError || observation.toolName !== "bash" || !SILENT_SUCCESS_OUTPUT.has(normalized)) {
+		return false;
+	}
+	const cmd =
+		observation.input && typeof observation.input === "object" && "command" in observation.input
+			? String(observation.input.command ?? "").trim()
+			: "";
+	const firstToken = cmd.split(/\s+/, 1)[0] ?? "";
+	if (!READONLY_SEARCH_CMDS.has(firstToken)) return true;
+	return /(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete)(?:\s|$)|>/.test(cmd);
+}
+
+function resultFingerprint(normalized: string, isError: boolean): string {
+	return createHash("sha256").update(`${isError ? "error" : "ok"}\n${normalized}`).digest("hex");
+}
+
+export function observeToolResult(state: GuardState, observation: ToolObservation): GuardDecision {
+	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
+	const result = resultFingerprint(normalized, observation.isError);
+	const identicalKey = `${observation.toolName}\n${stableStringify(observation.input)}\n${result}`;
+	const unchangedKey = `${observation.toolName}\n${result}`;
+
+	state.identicalCount = identicalKey === state.identicalKey ? state.identicalCount + 1 : 1;
+	state.identicalKey = identicalKey;
+	if (isSilentBashSuccess(observation, normalized)) {
+		state.unchangedKey = "";
+		state.unchangedCount = 0;
+	} else {
+		state.unchangedCount = unchangedKey === state.unchangedKey ? state.unchangedCount + 1 : 1;
+		state.unchangedKey = unchangedKey;
+	}
+
+	if (state.identicalCount >= IDENTICAL_CALL_LIMIT) {
+		const count = state.identicalCount;
+		resetCounters(state);
+		return {
+			stop: true,
+			notice: `${observation.toolName} repeated the same call with the same result ${count} times in a row`,
+		};
+	}
+	if (state.unchangedCount >= UNCHANGED_RESULT_LIMIT) {
+		const count = state.unchangedCount;
+		resetCounters(state);
+		return {
+			stop: true,
+			notice: `${observation.toolName} returned the same result ${count} consecutive times with different arguments`,
+		};
+	}
+	return { stop: false };
+}
+
+export default function toolLoopGuard(pi: ExtensionAPI): void {
+	const state = createGuardState();
+	pi.on("session_start", () => resetGuardState(state));
+	pi.on("session_clear", () => resetGuardState(state));
+
+	pi.on("tool_result", async (event, ctx) => {
+		const sessionId = ctx.sessionManager.getSessionId();
+		if (state.sessionId !== sessionId) resetGuardState(state, sessionId);
+
+		const decision = observeToolResult(state, {
+			toolName: event.toolName,
+			input: event.input,
+			content: event.content,
+			isError: event.isError,
+		});
+		if (!decision.stop || !decision.notice) return;
+
+		const notice = `${GUARD_TAG} Stopped a repeated tool-call loop: ${decision.notice}. End this turn and report what failed instead of repeating the call.`;
+		const noteBlock = { type: "text", text: `\n${notice}` };
+		const content = Array.isArray(event.content) ? [...event.content, noteBlock] : [noteBlock];
+		if (ctx.hasUI) ctx.ui.notify(notice, "warning");
+		ctx.abort();
+		return { content, isError: true, additionalContext: notice };
+	});
+}

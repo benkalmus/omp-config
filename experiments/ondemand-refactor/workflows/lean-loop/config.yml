@@ -1,0 +1,192 @@
+modelRoles:
+  default: openrouter/deepseek/deepseek-v4.1-flash-1214
+  slow: openrouter/deepseek/deepseek-v4.1-flash-1214
+  smol: openrouter/thinkingmachines/inkling-2-small
+  advisor: "@default"
+  task: "@default"
+  plan: "@slow"
+  vision: "@default"
+prewalk:
+  enabled: false
+  auto: suggest
+ask:
+  enabled: false
+  notify: "off"
+tui:
+  screen: fullscreen
+  mouse: true
+task:
+  structured: true
+  enableLsp: true
+  isolation:
+    enabled: true
+astGrep:
+  enabled: true
+advisor:
+  enabled: true
+symbolPreset: nerd
+composer:
+  shape: pi
+  tokenRate: false
+theme:
+  dark: titanium
+  light: light
+setupVersion: 3
+statusLine:
+  preset: default
+  sessionAccent: true
+  transparent: false
+  compactThinkingLevel: false
+  showHookStatus: true
+completion:
+  notify: "off"
+bash:
+  patterns:
+    - match: "*--no-verify*"
+      approval: deny
+    - match: sudo
+      approval: deny
+    - match: sudo *
+      approval: deny
+    - match: env
+      approval: deny
+    - match: env *
+      approval: deny
+    - match: printenv*
+      approval: deny
+    - match: "* .env"
+      approval: deny
+    - match: "* .env.*"
+      approval: deny
+    - match: python -c*
+      approval: deny
+    - match: python3 -c*
+      approval: deny
+    - match: node -e*
+      approval: deny
+    - match: node --eval*
+      approval: deny
+    - match: rm -rf /*
+      approval: deny
+    - match: rm -f
+      approval: deny
+    - match: rm -f *
+      approval: deny
+    - match: rm -rf*
+      approval: deny
+    - match: rm -fr*
+      approval: deny
+  gitGuard: false
+hideThinkingBlock: true
+update:
+  auto: false
+checkpoint:
+  enabled: true
+autolearn:
+  enabled: true
+compaction:
+  experimentalContextManagement: true
+  thresholdPercent: 75
+dev:
+  autoqaConsent: denied
+memory:
+  backend: hindsight
+hindsight:
+  apiUrl: http://localhost:8888
+  retainMode: last-turn
+power:
+  sleepPrevention: off
+modelPresets:
+  deepseek:
+    modelRoles:
+      default: openrouter/deepseek/deepseek-v4.1-flash-1214
+      slow: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: openrouter/thinkingmachines/inkling-2-small
+      advisor: "@default"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  gemini4:
+    modelRoles:
+      default: openrouter/google/gemini-4-hydrogen
+      slow: openrouter/google/gemini-4-neon
+      smol: openrouter/thinkingmachines/inkling-2-small
+      advisor: "@default"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-qwen4-strata:
+    modelRoles:
+      default: llama-cpp/qwen4-35b-a3b-balanced
+      slow: llama-cpp/qwen4-35b-a3b-balanced
+      smol: llama-cpp/qwen4-35b-a3b-balanced
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-inkling2mini-strata:
+    modelRoles:
+      default: llama-cpp/inkling2mini-strata
+      slow: llama-cpp/inkling2mini-strata
+      smol: llama-cpp/inkling2mini-strata
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-tess-strata:
+    modelRoles:
+      default: llama-cpp/tess-4.5-strata
+      slow: llama-cpp/tess-4.5-strata
+      smol: llama-cpp/tess-4.5-strata
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-tess-strata-fully-local:
+    modelRoles:
+      default: llama-cpp/tess-4.5-strata
+      slow: llama-cpp/tess-4.5-strata
+      smol: llama-cpp/tess-4.5-strata
+      advisor: llama-cpp/qwen3.5-4b-advisor
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-muse-glimmer-strata:
+    modelRoles:
+      default: llama-cpp/muse-glimmer-1.5-strata
+      slow: llama-cpp/muse-glimmer-1.5-strata
+      smol: llama-cpp/muse-glimmer-1.5-strata
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-flint-1.1:
+    modelRoles:
+      default: llama-cpp/flint-1.1-llamacpp
+      slow: llama-cpp/flint-1.1-llamacpp
+      smol: llama-cpp/flint-1.1-llamacpp
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  local-qwen4:
+    modelRoles:
+      default: llama-cpp/qwen4-35b-a3b-balanced
+      slow: llama-cpp/qwen4-35b-a3b-balanced
+      smol: llama-cpp/qwen4-35b-a3b-balanced
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+defaultThinkingLevel: auto
+colorBlindMode: false
+modelPreset: deepseek

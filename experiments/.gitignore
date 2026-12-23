@@ -2,4 +2,5 @@
 sessions/
 *.jsonl
 *.log
+__pycache__/
 bench/astcheck/astcheck

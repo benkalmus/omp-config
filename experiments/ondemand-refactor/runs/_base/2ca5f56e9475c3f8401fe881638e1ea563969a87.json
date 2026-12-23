@@ -1,0 +1,316 @@
+{
+  "base_sha": "2ca5f56e9475c3f8401fe881638e1ea563969a87",
+  "coverage_total": 70.0,
+  "test_rc": 0,
+  "metrics": {
+    "packages": {
+      "cmd": {
+        "prodCodeLOC": 54,
+        "cognitiveTotal": 8,
+        "cyclomaticTotal": 10,
+        "prodFuncs": 2
+      },
+      "download": {
+        "prodCodeLOC": 103,
+        "cognitiveTotal": 22,
+        "cyclomaticTotal": 26,
+        "prodFuncs": 14
+      },
+      "internal/app": {
+        "prodCodeLOC": 307,
+        "cognitiveTotal": 46,
+        "cyclomaticTotal": 60,
+        "prodFuncs": 26
+      },
+      "internal/artistregistry": {
+        "prodCodeLOC": 244,
+        "cognitiveTotal": 84,
+        "cyclomaticTotal": 66,
+        "prodFuncs": 15
+      },
+      "internal/audit": {
+        "prodCodeLOC": 243,
+        "cognitiveTotal": 37,
+        "cyclomaticTotal": 42,
+        "prodFuncs": 13
+      },
+      "internal/config": {
+        "prodCodeLOC": 1184,
+        "cognitiveTotal": 187,
+        "cyclomaticTotal": 216,
+        "prodFuncs": 61
+      },
+      "internal/fetch": {
+        "prodCodeLOC": 308,
+        "cognitiveTotal": 87,
+        "cyclomaticTotal": 79,
+        "prodFuncs": 24
+      },
+      "internal/healthchecker": {
+        "prodCodeLOC": 76,
+        "cognitiveTotal": 9,
+        "cyclomaticTotal": 13,
+        "prodFuncs": 7
+      },
+      "internal/httpstack": {
+        "prodCodeLOC": 129,
+        "cognitiveTotal": 11,
+        "cyclomaticTotal": 21,
+        "prodFuncs": 10
+      },
+      "internal/identity": {
+        "prodCodeLOC": 448,
+        "cognitiveTotal": 164,
+        "cyclomaticTotal": 144,
+        "prodFuncs": 31
+      },
+      "internal/intercept": {
+        "prodCodeLOC": 1576,
+        "cognitiveTotal": 447,
+        "cyclomaticTotal": 432,
+        "prodFuncs": 126
+      },
+      "internal/intercept/navidromeapi": {
+        "prodCodeLOC": 908,
+        "cognitiveTotal": 206,
+        "cyclomaticTotal": 181,
+        "prodFuncs": 44
+      },
+      "internal/intercept/router": {
+        "prodCodeLOC": 13,
+        "cognitiveTotal": 1,
+        "cyclomaticTotal": 2,
+        "prodFuncs": 1
+      },
+      "internal/intercept/stream": {
+        "prodCodeLOC": 513,
+        "cognitiveTotal": 117,
+        "cyclomaticTotal": 103,
+        "prodFuncs": 22
+      },
+      "internal/intercept/subsonicapi": {
+        "prodCodeLOC": 1403,
+        "cognitiveTotal": 296,
+        "cyclomaticTotal": 305,
+        "prodFuncs": 94
+      },
+      "internal/interfaces": {
+        "prodCodeLOC": 155,
+        "cognitiveTotal": 0,
+        "cyclomaticTotal": 0,
+        "prodFuncs": 0
+      },
+      "internal/matcher/compare": {
+        "prodCodeLOC": 591,
+        "cognitiveTotal": 201,
+        "cyclomaticTotal": 172,
+        "prodFuncs": 35
+      },
+      "internal/matcher/file": {
+        "prodCodeLOC": 179,
+        "cognitiveTotal": 52,
+        "cyclomaticTotal": 46,
+        "prodFuncs": 14
+      },
+      "internal/matcher/rank": {
+        "prodCodeLOC": 261,
+        "cognitiveTotal": 62,
+        "cyclomaticTotal": 58,
+        "prodFuncs": 17
+      },
+      "internal/metacache": {
+        "prodCodeLOC": 200,
+        "cognitiveTotal": 36,
+        "cyclomaticTotal": 42,
+        "prodFuncs": 15
+      },
+      "internal/naming": {
+        "prodCodeLOC": 1664,
+        "cognitiveTotal": 556,
+        "cyclomaticTotal": 458,
+        "prodFuncs": 103
+      },
+      "internal/requestid": {
+        "prodCodeLOC": 20,
+        "cognitiveTotal": 0,
+        "cyclomaticTotal": 3,
+        "prodFuncs": 3
+      },
+      "internal/scan": {
+        "prodCodeLOC": 196,
+        "cognitiveTotal": 52,
+        "cyclomaticTotal": 42,
+        "prodFuncs": 12
+      },
+      "internal/schema": {
+        "prodCodeLOC": 44,
+        "cognitiveTotal": 0,
+        "cyclomaticTotal": 0,
+        "prodFuncs": 0
+      },
+      "internal/server": {
+        "prodCodeLOC": 429,
+        "cognitiveTotal": 55,
+        "cyclomaticTotal": 70,
+        "prodFuncs": 29
+      },
+      "internal/session/graph": {
+        "prodCodeLOC": 445,
+        "cognitiveTotal": 95,
+        "cyclomaticTotal": 98,
+        "prodFuncs": 32
+      },
+      "internal/sessiongraph": {
+        "prodCodeLOC": 554,
+        "cognitiveTotal": 159,
+        "cyclomaticTotal": 144,
+        "prodFuncs": 39
+      },
+      "internal/sessionid": {
+        "prodCodeLOC": 28,
+        "cognitiveTotal": 2,
+        "cyclomaticTotal": 4,
+        "prodFuncs": 2
+      },
+      "internal/store": {
+        "prodCodeLOC": 2172,
+        "cognitiveTotal": 499,
+        "cyclomaticTotal": 508,
+        "prodFuncs": 146
+      },
+      "internal/subsonic": {
+        "prodCodeLOC": 252,
+        "cognitiveTotal": 56,
+        "cyclomaticTotal": 56,
+        "prodFuncs": 16
+      },
+      "internal/types": {
+        "prodCodeLOC": 1816,
+        "cognitiveTotal": 383,
+        "cyclomaticTotal": 387,
+        "prodFuncs": 128
+      },
+      "internal/utils": {
+        "prodCodeLOC": 203,
+        "cognitiveTotal": 53,
+        "cyclomaticTotal": 55,
+        "prodFuncs": 18
+      },
+      "pipeline": {
+        "prodCodeLOC": 790,
+        "cognitiveTotal": 147,
+        "cyclomaticTotal": 167,
+        "prodFuncs": 64
+      },
+      "pipeline/stages": {
+        "prodCodeLOC": 5122,
+        "cognitiveTotal": 1531,
+        "cyclomaticTotal": 1373,
+        "prodFuncs": 324
+      },
+      "sources": {
+        "prodCodeLOC": 140,
+        "cognitiveTotal": 27,
+        "cyclomaticTotal": 28,
+        "prodFuncs": 15
+      },
+      "sources/downloader": {
+        "prodCodeLOC": 39,
+        "cognitiveTotal": 8,
+        "cyclomaticTotal": 7,
+        "prodFuncs": 2
+      },
+      "sources/downloader/slskd": {
+        "prodCodeLOC": 797,
+        "cognitiveTotal": 166,
+        "cyclomaticTotal": 153,
+        "prodFuncs": 44
+      },
+      "sources/downloader/youtubedl": {
+        "prodCodeLOC": 944,
+        "cognitiveTotal": 234,
+        "cyclomaticTotal": 213,
+        "prodFuncs": 59
+      },
+      "sources/metadata": {
+        "prodCodeLOC": 248,
+        "cognitiveTotal": 89,
+        "cyclomaticTotal": 72,
+        "prodFuncs": 16
+      },
+      "sources/metadata/coverart": {
+        "prodCodeLOC": 60,
+        "cognitiveTotal": 8,
+        "cyclomaticTotal": 14,
+        "prodFuncs": 6
+      },
+      "sources/metadata/genius": {
+        "prodCodeLOC": 187,
+        "cognitiveTotal": 39,
+        "cyclomaticTotal": 39,
+        "prodFuncs": 9
+      },
+      "sources/metadata/lastfm": {
+        "prodCodeLOC": 1410,
+        "cognitiveTotal": 347,
+        "cyclomaticTotal": 340,
+        "prodFuncs": 95
+      },
+      "sources/metadata/lrclib": {
+        "prodCodeLOC": 128,
+        "cognitiveTotal": 19,
+        "cyclomaticTotal": 22,
+        "prodFuncs": 6
+      },
+      "sources/metadata/musicbrainz": {
+        "prodCodeLOC": 1058,
+        "cognitiveTotal": 285,
+        "cyclomaticTotal": 257,
+        "prodFuncs": 64
+      },
+      "stall": {
+        "prodCodeLOC": 410,
+        "cognitiveTotal": 88,
+        "cyclomaticTotal": 74,
+        "prodFuncs": 16
+      },
+      "test": {
+        "prodCodeLOC": 0,
+        "cognitiveTotal": 0,
+        "cyclomaticTotal": 0,
+        "prodFuncs": 0
+      },
+      "test/live": {
+        "prodCodeLOC": 151,
+        "cognitiveTotal": 21,
+        "cyclomaticTotal": 25,
+        "prodFuncs": 12
+      },
+      "test/testutil": {
+        "prodCodeLOC": 1764,
+        "cognitiveTotal": 281,
+        "cyclomaticTotal": 381,
+        "prodFuncs": 167
+      },
+      "test/testutil/intercepttest": {
+        "prodCodeLOC": 263,
+        "cognitiveTotal": 20,
+        "cyclomaticTotal": 37,
+        "prodFuncs": 22
+      },
+      "test/testutil/testharness": {
+        "prodCodeLOC": 169,
+        "cognitiveTotal": 17,
+        "cyclomaticTotal": 19,
+        "prodFuncs": 6
+      }
+    },
+    "totals": {
+      "prodCodeLOC": 30398,
+      "cognitiveTotal": 7310,
+      "cyclomaticTotal": 7064,
+      "prodFuncs": 2026
+    }
+  },
+  "metric_log_tail": ".go:285\n  sources/downloader/youtubedl.validCookieFile  cog=23 cyc=12 depth=2 callDepth=0  sources/downloader/youtubedl/cookies.go:157\n  sources/metadata/musicbrainz.(Result).track  cog=23 cyc=13 depth=2 callDepth=4  sources/metadata/musicbrainz/result.go:34\n  internal/artistregistry.(Registry).selectArtists  cog=22 cyc=10 depth=4 callDepth=2  internal/artistregistry/registry.go:123\n  internal/intercept/stream.(StreamInterceptor).navidromeTrack  cog=22 cyc=14 depth=2 callDepth=0  internal/intercept/stream/stream_interceptor.go:479\n  internal/naming.trailingBareName  cog=22 cyc=12 depth=3 callDepth=6  internal/naming/title_parser.go:605\n  internal/store.(SQLiteStore).applyFileAssociation  cog=22 cyc=14 depth=2 callDepth=3  internal/store/artist_identity.go:54\n  pipeline/stages.(metadataSearchStage).waitForSearch  cog=22 cyc=10 depth=3 callDepth=0  pipeline/stages/metadata_search.go:98\n  pipeline/stages.buildFFmpegArgs  cog=22 cyc=16 depth=2 callDepth=2  pipeline/stages/transcode.go:235\n"
+}
