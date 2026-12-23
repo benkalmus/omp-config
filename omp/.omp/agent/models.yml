@@ -112,7 +112,7 @@ providers:
         api: openai-completions
 
   llama-cpp:
-    baseUrl: http://cachyos:9900/v1
+    baseUrl: http://192.168.100.19:9900/v1
     api: openai-completions
     apiKey: noop
     compat:

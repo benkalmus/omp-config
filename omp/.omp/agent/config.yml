@@ -120,7 +120,7 @@ modelPresets:
       default: llama-cpp/qwen4-unbound-strata
       slow: llama-cpp/qwen4-unbound-strata
       smol: llama-cpp/qwen4-unbound-strata
-      advisor: "@default"
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -130,7 +130,7 @@ modelPresets:
       default: llama-cpp/inkling2mini-strata
       slow: llama-cpp/inkling2mini-strata
       smol: llama-cpp/inkling2mini-strata
-      advisor: "@default"
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -140,7 +140,7 @@ modelPresets:
       default: llama-cpp/tess-4.5-strata
       slow: llama-cpp/tess-4.5-strata
       smol: llama-cpp/tess-4.5-strata
-      advisor: "@default"
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -150,7 +150,7 @@ modelPresets:
       default: llama-cpp/qwen4-unbound-strata
       slow: llama-cpp/qwen4-unbound-strata
       smol: llama-cpp/qwen4-unbound-strata
-      advisor: "@default"
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
