@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import toolLoopGuard, {
+	IDENTICAL_CALL_LIMIT,
+	UNCHANGED_RESULT_LIMIT,
 	createGuardState,
 	observeToolResult,
 	resetGuardState,
@@ -36,7 +38,7 @@ interface HookResult {
 
 type ToolResultHandler = (event: TestEvent, ctx: TestContext) => Promise<HookResult | undefined> | HookResult | undefined;
 
-test("same call and result stops on the second occurrence", () => {
+test("same call and result stops at IDENTICAL_CALL_LIMIT", () => {
 	const state = createGuardState();
 	const observation = {
 		toolName: "bash",
@@ -45,17 +47,19 @@ test("same call and result stops on the second occurrence", () => {
 		isError: false,
 	};
 
-	assert.equal(observeToolResult(state, observation).stop, false);
-	const second = observeToolResult(state, observation);
+	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
+		assert.equal(observeToolResult(state, observation).stop, false);
+	}
+	const decision = observeToolResult(state, observation);
 
-	assert.equal(second.stop, true);
-	assert.match(second.notice ?? "", /repeated the same call/);
+	assert.equal(decision.stop, true);
+	assert.match(decision.notice ?? "", /repeated the same call/);
 });
 
-test("different commands with the same empty result stop on the fourth call", () => {
+test("different commands with the same empty result stop at UNCHANGED_RESULT_LIMIT", () => {
 	const state = createGuardState();
 
-	for (let index = 1; index <= 3; index += 1) {
+	for (let index = 1; index < UNCHANGED_RESULT_LIMIT; index += 1) {
 		const decision = observeToolResult(state, {
 			toolName: "bash",
 			input: { command: `find /tmp -name '*qwen*' -grep-v-${index}` },
@@ -65,15 +69,15 @@ test("different commands with the same empty result stop on the fourth call", ()
 		assert.equal(decision.stop, false);
 	}
 
-	const fourth = observeToolResult(state, {
+	const decision = observeToolResult(state, {
 		toolName: "bash",
-		input: { command: "find /tmp -name '*qwen*' -grep-v-4" },
+		input: { command: `find /tmp -name '*qwen*' -grep-v-${UNCHANGED_RESULT_LIMIT}` },
 		content: emptyResult,
 		isError: false,
 	});
 
-	assert.equal(fourth.stop, true);
-	assert.match(fourth.notice ?? "", /same result 4 consecutive times/);
+	assert.equal(decision.stop, true);
+	assert.match(decision.notice ?? "", new RegExp(`same result ${UNCHANGED_RESULT_LIMIT} consecutive times`));
 });
 
 test("a changed result resets the unchanged-result chain", () => {
@@ -86,31 +90,38 @@ test("a changed result resets the unchanged-result chain", () => {
 			isError: false,
 		});
 
-	assert.equal(run("find a", "(no output, exit code 0)").stop, false);
-	assert.equal(run("find b", "(no output, exit code 0)").stop, false);
-	assert.equal(run("find c", "unexpected output").stop, false);
-	assert.equal(run("find d", "(no output, exit code 0)").stop, false);
-	assert.equal(run("find e", "(no output, exit code 0)").stop, false);
-	assert.equal(run("find f", "(no output, exit code 0)").stop, false);
+	for (let i = 1; i < UNCHANGED_RESULT_LIMIT; i += 1) {
+		assert.equal(run(`find pre-${i}`, "(no output, exit code 0)").stop, false);
+	}
+	assert.equal(run("find break", "unexpected output").stop, false);
+	for (let i = 1; i < UNCHANGED_RESULT_LIMIT; i += 1) {
+		assert.equal(run(`find post-${i}`, "(no output, exit code 0)").stop, false);
+	}
+	assert.equal(run("find trigger", "(no output, exit code 0)").stop, true);
 });
 
 test("input key order does not hide identical calls", () => {
 	const state = createGuardState();
-	const first = observeToolResult(state, {
+	const forward = { path: "README.md", input: "@@:open README.md" };
+	const reversed = { input: "@@:open README.md", path: "README.md" };
+
+	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
+		const res = observeToolResult(state, {
+			toolName: "edit",
+			input: i % 2 === 1 ? forward : reversed,
+			content: [{ type: "text", text: "ok" }],
+			isError: false,
+		});
+		assert.equal(res.stop, false);
+	}
+	const decision = observeToolResult(state, {
 		toolName: "edit",
-		input: { path: "README.md", input: "@@:open README.md" },
-		content: [{ type: "text", text: "ok" }],
-		isError: false,
-	});
-	const second = observeToolResult(state, {
-		toolName: "edit",
-		input: { input: "@@:open README.md", path: "README.md" },
+		input: IDENTICAL_CALL_LIMIT % 2 === 1 ? forward : reversed,
 		content: [{ type: "text", text: "ok" }],
 		isError: false,
 	});
 
-	assert.equal(first.stop, false);
-	assert.equal(second.stop, true);
+	assert.equal(decision.stop, true);
 });
 
 test("distinct successful silent bash mutations do not trigger unchanged-result stop", () => {
@@ -143,11 +154,14 @@ test("session reset clears counts", () => {
 		isError: false,
 	};
 
-	observeToolResult(state, observation);
+	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
+		assert.equal(observeToolResult(state, observation).stop, false);
+	}
 	resetGuardState(state, "session-2");
-	const decision = observeToolResult(state, observation);
-
-	assert.equal(decision.stop, false);
+	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
+		assert.equal(observeToolResult(state, observation).stop, false);
+	}
+	assert.equal(observeToolResult(state, observation).stop, true);
 });
 
 test("hook aborts the turn and appends a guard notice", async () => {
@@ -182,8 +196,10 @@ test("hook aborts the turn and appends a guard notice", async () => {
 		isError: false,
 	};
 
-	assert.equal(await run(event, ctx), undefined);
-	assert.deepEqual(aborted, []);
+	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
+		assert.equal(await run(event, ctx), undefined);
+		assert.deepEqual(aborted, []);
+	}
 	const result = await run(event, ctx);
 	assert.ok(result);
 

@@ -1,8 +1,8 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createHash } from "node:crypto";
 
-export const IDENTICAL_CALL_LIMIT = 2;
-export const UNCHANGED_RESULT_LIMIT = 4;
+export const IDENTICAL_CALL_LIMIT = 4;
+export const UNCHANGED_RESULT_LIMIT = 6;
 const GUARD_TAG = "[tool-loop-guard]";
 
 interface GuardState {
