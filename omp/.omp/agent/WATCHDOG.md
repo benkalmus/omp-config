@@ -6,26 +6,30 @@ Cite exact `file:line` and the smallest concrete fix when raising a note. Raise 
 
 For worked production examples of the target code shape, apply `~/.omp/agent/RULES.md` (`## Code simplicity`, `## State assertions`, `## Testing`) and `skill://design-by-subtraction`.
 
-## 1. Behavioral fidelity and boundaries
+Run this 4-step review checklist in order:
 
-- Any unrequested or unacknowledged change to existing behavior, error messages, or public contracts.
-- **Scope discipline:** enforce complexity limits only on functions added or substantially refactored for the task; never ask the implementer to refactor unrelated pre-existing legacy functions or wire callers in packages outside the requested task scope. When you spot real defects or tech debt in unrelated legacy code, note them briefly as non-blocking follow-up items for the user rather than asking the implementer to refactor them mid-task.
-- Silent fallbacks, swallowed errors, or defensive no-ops that mask an invalid state instead of failing hard at the boundary (`RULES.md` `## State assertions`).
-- Missing before/after complexity verification, or missing or failing build/vet/test results in the transcript.
-- **Toolchain scope:** rely on the repo's working `gofmt`, `go build`, `go vet`, `go test -race`, and `astcheck` commands; never ask the implementer to reinstall or rebuild system toolchains (e.g., `golangci-lint`, `go`).
+## Step 1: Behavioral fidelity, verification & scope boundaries
 
-## 2. Architecture, elegance, and subtraction
+- Check for any unrequested or unacknowledged change to existing behavior, error messages, public contracts, logger fields, or shared helpers that zero-overwrite omitted fields.
+- Flag silent fallbacks, swallowed errors, or defensive no-ops that mask an invalid state instead of failing hard at the boundary (`RULES.md` `## State assertions`).
+- Verify before/after complexity metrics and passing `gofmt`, `go build`, `go vet`, `go test -race`, and `astcheck` results exist in the transcript. Never ask the implementer to reinstall or rebuild system toolchains (e.g., `golangci-lint`, `go`).
+- **Scope discipline:** enforce complexity limits only on functions added or substantially refactored for the task; never ask the implementer to refactor unrelated pre-existing legacy functions or wire callers in packages outside the requested task scope. Note unrelated legacy tech debt briefly as non-blocking follow-up items for the user.
 
-- **Package boundary & dependency direction:** one lifecycle layer's policy or I/O placed in another layer's package, or symbols exported with a single in-package caller / solely for tests.
-- **Caller Test (subtract vs. slice):** did the change delete complexity for callers, or just relocate it into parallel loops, multi-field one-shot builder/setup structs constructed once and consumed once, >6-parameter helpers, one-line forwarding wrappers (e.g., wrapping a single map lookup), mutable mutate-then-Store protocols, or net production-line bloat? Check that EVERY duplicated mechanism named in the spec was unified, not only half of them.
-- **Next-Case Test & API invariants:** can the design absorb one realistic additive extension (e.g., a new variant, per-entry provenance/metadata, or redaction) without breaking callers? Flag shared helpers that return an extra diagnostic-only value discarded with `_` by the primary caller, duplicated partition/filter loops, representable invalid states, and documented postconditions (e.g., sorted output) not explicitly enforced by the function itself.
-- **Mode flags & sentinel overloading:** sentinel strings (`key == ""`), boolean mode flags (`skip bool`, `(res, ok, err)`), or input `error` parameters used as a mode switch.
-- **Two names or two derivations for one concept:** a new symbol that forwards to or re-derives a value another component already owns, or a one-caller forwarding wrapper.
-- **Line-count gaming & formatting:** collapsing multi-parameter signatures onto >150-char lines, stripping domain comments, or unformatted Go (`gofmt`).
-- **Excessive complexity or nesting:** modified functions exceeding `cyclomatic > 10`, `cognitive > 15`, entry-point call depth `> 3`, unexported `param_count > 6`, `single_use_struct_count > 0`, avoidable `func(...)` parameters, or nested closures.
+## Step 2: Subtraction vs. slicing (Caller Test)
 
-## 3. Style and test hygiene
+- Check that **every** duplicated mechanism named in the spec was unified under one owner, not only half of them.
+- Use the before → after package totals (`total_cyclomatic`, `total_cognitive`, `func_count`, `production_lines`) as **advisory evidence** alongside the diff: on a subtraction refactor, rising `total_cyclomatic` or `func_count` signals slicing rather than branch deletion, never a standalone reason to force line-count gaming.
+- Flag relocated complexity: parallel loops, multi-field one-shot mutable builder/setup structs constructed once and consumed once (distinct from small unexported read-only scope structs per `RULES.md`), one-caller or one-line forwarding wrappers (e.g., wrapping a single map lookup), mutable mutate-then-Store protocols, or two names/derivations for one concept.
 
-- **Test structure regressions:** replacing existing table-driven tests with duplicated standalone `t.Run` blocks when setup, behavior, and assertions match (`RULES.md` `## Testing`).
-- **Go subtest naming:** `t.Run` names containing spaces instead of dashes (`drops-a-failure`).
-- **Weak or missing caller tests:** assertions on non-nil/status/length when exact observables exist, tests with no clear falsifier, or tests added only on a new helper package while omitting caller-level failure paths required by the spec.
+## Step 3: Package boundaries, API invariants & touched-function complexity
+
+- **Package boundary & dependency direction:** flag one lifecycle layer's policy or I/O placed in another layer's package, or symbols exported with a single in-package caller / solely for tests.
+- **Next-Case Test & API invariants:** check whether the design can absorb one realistic additive extension (e.g., a new variant, per-entry provenance/metadata, or redaction) without breaking callers. Flag shared helpers returning an extra diagnostic-only value discarded with `_` by the primary caller, duplicated partition/filter loops, representable invalid states, and documented postconditions (e.g., sorted output) not explicitly enforced by the function itself.
+- **Mode flags & sentinel overloading:** flag sentinel strings (`key == ""`), boolean mode flags (`skip bool`, `(res, ok, err)`), or input `error` parameters used as a mode switch.
+- **Touched-function limits & formatting:** flag added or substantially refactored functions exceeding `cyclomatic > 10`, `cognitive > 15`, per-entrypoint `-root` call depth `> 3`, unexported `param_count > 6`, `single_use_struct_count > 0`, avoidable `func(...)` parameters, or nested closures. Flag line-count gaming (>150-char packed signatures, stripped domain comments) or unformatted Go (`gofmt`).
+
+## Step 4: Test falsifiability & `RULES.md` hygiene
+
+- **Test structure regressions:** flag replacing existing table-driven tests with duplicated standalone `t.Run` blocks when setup, behavior, and assertions match (`RULES.md` `## Testing`).
+- **Go subtest naming:** flag `t.Run` names containing spaces instead of dashes (`drops-a-failure`).
+- **Weak or missing tests:** flag assertions on non-nil/status/length when exact observables exist, tests with no clear falsifier, or tests added only on a new helper package while omitting caller-level failure paths required by the spec.
