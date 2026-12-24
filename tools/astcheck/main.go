@@ -138,12 +138,13 @@ func main() {
 	rootFunc := flag.String("root", "", "optional function name to root max_entry_call_depth calculation")
 	shallow := flag.Bool("shallow", false, "analyze only Go files directly in -dir without recursing into subdirectories")
 	diffBase := flag.String("diff", "", "optional git revision (e.g. HEAD) to diff current metrics against")
+	staged := flag.Bool("staged", false, "when used with -diff, compare the git index (staged tree) instead of the working tree")
 	flag.Parse()
 
 	var payload any
 	var err error
 	if *diffBase != "" {
-		payload, err = analyzeDiff(*dir, *diffBase, *fileFilter, *rootFunc, *shallow)
+		payload, err = analyzeDiff(*dir, *diffBase, *fileFilter, *rootFunc, *shallow, *staged)
 	} else {
 		payload, err = analyzeDir(*dir, *fileFilter, *rootFunc, *shallow)
 	}
