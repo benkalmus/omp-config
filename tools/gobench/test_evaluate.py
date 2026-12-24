@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from evaluate import evaluate_revision, load_manifest
+from evaluate import evaluate_astcheck_gates, evaluate_revision, load_manifest
 
 
 def run_git(repo, *args):
@@ -127,6 +127,35 @@ class TestGoBenchEvaluate(unittest.TestCase):
             bad_root = evaluate_revision(repo, bad_root_manifest, head_rev="HEAD")
             self.assertFalse(bad_root["gates"]["astcheck_pass"])
             self.assertFalse(bad_root["passed"])
+
+
+    def test_cross_package_combined_delta_and_optional_loc_growth(self):
+        # Moving shared logic from pkgA (-18 LOC, -11 cog) into pkgB (+15 LOC, -9 cog) is a net win.
+        ast_diff = {
+            "available": True,
+            "errors": {},
+            "packages": {
+                "pkgA": {"delta": {"production_lines": -18, "total_cognitive": -11, "total_cyclomatic": -6, "hotspot_count": -1}},
+                "pkgB": {"delta": {"production_lines": 15, "total_cognitive": -9, "total_cyclomatic": 4, "hotspot_count": 0}},
+            },
+        }
+        res = evaluate_astcheck_gates("refactor", ast_diff, ["pkgA", "pkgB"], ["pkgA", "pkgB"], require_loc_non_growth=True)
+        self.assertTrue(res["simplification_pass"])
+        self.assertEqual(res["combined_delta"]["production_lines"], -3)
+        self.assertEqual(res["combined_delta"]["total_cognitive"], -20)
+
+        # Hotspot-flattening refactor (+41 LOC, -38 cog, -3 hotspots) passes when require_loc_non_growth=False.
+        flatten_diff = {
+            "available": True,
+            "errors": {},
+            "packages": {
+                "validator": {"delta": {"production_lines": 41, "total_cognitive": -38, "total_cyclomatic": 14, "hotspot_count": -3}},
+            },
+        }
+        strict_loc = evaluate_astcheck_gates("refactor", flatten_diff, ["validator"], ["validator"], require_loc_non_growth=True)
+        self.assertFalse(strict_loc["simplification_pass"])
+        cog_only = evaluate_astcheck_gates("refactor", flatten_diff, ["validator"], ["validator"], require_loc_non_growth=False)
+        self.assertTrue(cog_only["simplification_pass"])
 
 
 if __name__ == "__main__":
