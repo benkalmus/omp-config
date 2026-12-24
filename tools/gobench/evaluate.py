@@ -73,6 +73,7 @@ def load_manifest(path):
         "commands": commands,
         "protected_files": list(data.get("protected_files") or []),
         "max_coverage_drop_pts": float((data.get("coverage") or {}).get("max_drop_pts", 2.0)),
+        "require_loc_non_growth": bool(data.get("require_loc_non_growth", True)),
     }
 
 
@@ -148,9 +149,13 @@ def run_astcheck_diff(snapshot, base_sha, target_packages, astcheck_roots=None):
     return {"available": True, "packages": packages, "roots": roots, "errors": errors}
 
 
-def evaluate_astcheck_gates(mode, ast_diff, target_packages, core_packages):
+def _sum_delta(packages, pkg_list, field):
+    return sum((packages[p].get("delta") or {}).get(field, 0) for p in pkg_list if p in packages)
+
+
+def evaluate_astcheck_gates(mode, ast_diff, target_packages, core_packages, require_loc_non_growth=True):
     if not ast_diff.get("available"):
-        return {"astcheck_pass": False, "simplification_pass": False, "hygiene_findings": ["astcheck unavailable"]}
+        return {"astcheck_pass": False, "simplification_pass": False, "combined_delta": {}, "hygiene_findings": ["astcheck unavailable"]}
     packages = ast_diff.get("packages") or {}
     errors = ast_diff.get("errors") or {}
     findings = []
@@ -175,23 +180,28 @@ def evaluate_astcheck_gates(mode, ast_diff, target_packages, core_packages):
             findings.append(f"{pkg}: unused unexported func(s): {names}")
 
     astcheck_ok = len(errors) == 0 and all(p in packages for p in target_packages)
+    combined = {
+        "production_lines": _sum_delta(packages, target_packages, "production_lines"),
+        "total_cognitive": _sum_delta(packages, target_packages, "total_cognitive"),
+        "total_cyclomatic": _sum_delta(packages, target_packages, "total_cyclomatic"),
+        "hotspot_count": _sum_delta(packages, target_packages, "hotspot_count"),
+    }
     if mode != "refactor":
-        return {"astcheck_pass": astcheck_ok, "simplification_pass": True, "hygiene_findings": findings}
+        return {"astcheck_pass": astcheck_ok, "simplification_pass": True, "combined_delta": combined, "hygiene_findings": findings}
 
     if not astcheck_ok or not target_packages:
-        return {"astcheck_pass": astcheck_ok, "simplification_pass": False, "hygiene_findings": findings}
-    no_growth = all(
-        (packages[p].get("delta") or {}).get(k, 0) <= 0
-        for p in target_packages
-        for k in ("production_lines", "total_cognitive")
-    )
+        return {"astcheck_pass": astcheck_ok, "simplification_pass": False, "combined_delta": combined, "hygiene_findings": findings}
     cores = core_packages or target_packages
-    core_reduced = any(
-        (packages[p].get("delta") or {}).get(k, 0) < 0
-        for p in cores
-        for k in ("production_lines", "total_cognitive")
-    )
-    return {"astcheck_pass": astcheck_ok, "simplification_pass": no_growth and core_reduced, "hygiene_findings": findings}
+    core_cog = _sum_delta(packages, cores, "total_cognitive")
+    core_loc = _sum_delta(packages, cores, "production_lines")
+    complexity_ok = combined["total_cognitive"] <= 0 and combined["hotspot_count"] <= 0 and (core_cog < 0 or core_loc < 0)
+    loc_ok = True if not require_loc_non_growth else combined["production_lines"] <= 0
+    return {
+        "astcheck_pass": astcheck_ok,
+        "simplification_pass": complexity_ok and loc_ok,
+        "combined_delta": combined,
+        "hygiene_findings": findings,
+    }
 
 
 def evaluate_revision(repo, manifest, head_rev="HEAD", base_sha=None, base_coverage=None):
@@ -230,7 +240,13 @@ def evaluate_revision(repo, manifest, head_rev="HEAD", base_sha=None, base_cover
             cov = parse_coverage(snap) if test_ok else None
             cov_ok = True if not cmds.get("test") else coverage_passes(cov, resolved_base_cov, manifest["max_coverage_drop_pts"])
             ast_diff = run_astcheck_diff(snap, resolved_base, target_packages, manifest["astcheck_roots"])
-            ast_eval = evaluate_astcheck_gates(manifest["mode"], ast_diff, target_packages, manifest["core_packages"])
+            ast_eval = evaluate_astcheck_gates(
+                manifest["mode"],
+                ast_diff,
+                target_packages,
+                manifest["core_packages"],
+                require_loc_non_growth=manifest["require_loc_non_growth"],
+            )
         finally:
             git(repo, "worktree", "remove", "--force", str(snap))
 
@@ -257,6 +273,7 @@ def evaluate_revision(repo, manifest, head_rev="HEAD", base_sha=None, base_cover
         "base_coverage_total": resolved_base_cov,
         "gates": gates,
         "passed": all(gates.values()),
+        "combined_delta": ast_eval["combined_delta"],
         "hygiene_findings": ast_eval["hygiene_findings"],
         "astcheck_diff": ast_diff,
     }
