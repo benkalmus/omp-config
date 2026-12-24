@@ -1,0 +1,34 @@
+{
+  "name": "types-matcher-simplification",
+  "base_sha": "2ca5f56e9475c3f8401fe881638e1ea563969a87",
+  "mode": "refactor",
+  "target_packages": [
+    "internal/types",
+    "internal/matcher/compare",
+    "internal/store"
+  ],
+  "core_packages": [
+    "internal/types",
+    "internal/matcher/compare"
+  ],
+  "astcheck_roots": {
+    "internal/matcher/compare": [
+      "MatchesGroup",
+      "CompareGroup",
+      "CompareFile"
+    ]
+  },
+  "commands": {
+    "build": ["make", "build"],
+    "vet": ["make", "vet"],
+    "lint": ["make", "lint"],
+    "test": ["make", "test-only"]
+  },
+  "protected_files": [
+    "metrics/baseline.json",
+    ".golangci.yml"
+  ],
+  "coverage": {
+    "max_drop_pts": 2.0
+  }
+}
