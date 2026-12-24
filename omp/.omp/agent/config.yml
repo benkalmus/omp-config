@@ -190,3 +190,5 @@ modelPresets:
 defaultThinkingLevel: auto
 colorBlindMode: false
 modelPreset: deepseek
+magicKeywords:
+  chillax: true
