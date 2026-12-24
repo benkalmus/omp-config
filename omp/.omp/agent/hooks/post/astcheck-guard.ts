@@ -27,6 +27,18 @@ interface SpacedSubtest {
 	name: string;
 }
 
+interface DirectiveHit {
+	file: string;
+	line: number;
+	text: string;
+}
+
+interface DeadSymbol {
+	file: string;
+	line: number;
+	name: string;
+}
+
 interface AstReport {
 	production_lines?: number;
 	max_cyclomatic?: number;
@@ -38,6 +50,9 @@ interface AstReport {
 	single_use_structs?: SingleUseStruct[];
 	functions?: FuncMetric[];
 	spaced_subtests?: SpacedSubtest[];
+	nolints?: DirectiveHit[];
+	test_skips?: DirectiveHit[];
+	dead_unexported?: DeadSymbol[];
 }
 
 type BaselineResult =
@@ -255,6 +270,15 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 				baseSpacedCounts.set(s.name, (baseSpacedCounts.get(s.name) ?? 0) + 1);
 			}
 			const baseSingleUse = new Set((base?.single_use_structs ?? []).map(s => s.name));
+			const baseDead = new Set((base?.dead_unexported ?? []).map(d => d.name));
+			const baseNolintCounts = new Map<string, number>();
+			for (const hit of base?.nolints ?? []) {
+				baseNolintCounts.set(hit.text, (baseNolintCounts.get(hit.text) ?? 0) + 1);
+			}
+			const baseSkipCounts = new Map<string, number>();
+			for (const hit of base?.test_skips ?? []) {
+				baseSkipCounts.set(hit.text, (baseSkipCounts.get(hit.text) ?? 0) + 1);
+			}
 
 			const fileLines = countLines(readFileSync(realAbs, "utf8"));
 			const cyc = rep.max_cyclomatic ?? 0;
@@ -293,6 +317,27 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 							`${s.name}@L${s.line} (single-use struct with 0 methods and ${s.sig_refs} sig ref; remove one-shot parameter bag or give it cohesive methods)`
 						);
 					}
+				}
+				for (const d of rep.dead_unexported ?? []) {
+					if (!baseDead.has(d.name)) {
+						violations.push(`${d.name}@L${d.line} (unused unexported function in package)`);
+					}
+				}
+			}
+			const seenNolint = new Map<string, number>();
+			for (const hit of rep.nolints ?? []) {
+				const count = (seenNolint.get(hit.text) ?? 0) + 1;
+				seenNolint.set(hit.text, count);
+				if (count > (baseNolintCounts.get(hit.text) ?? 0)) {
+					violations.push(`L${hit.line} new nolint (${hit.text})`);
+				}
+			}
+			const seenSkip = new Map<string, number>();
+			for (const hit of rep.test_skips ?? []) {
+				const count = (seenSkip.get(hit.text) ?? 0) + 1;
+				seenSkip.set(hit.text, count);
+				if (count > (baseSkipCounts.get(hit.text) ?? 0)) {
+					violations.push(`L${hit.line} new t.${hit.text}()`);
 				}
 			}
 			const seenSpaced = new Map<string, number>();
