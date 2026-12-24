@@ -86,11 +86,30 @@ def parse_coverage(snapshot):
 
 
 def coverage_passes(after_cov, base_cov, max_drop_pts=2.0):
-    if base_cov is None:
-        return True
-    if after_cov is None:
+    if base_cov is None or after_cov is None:
         return False
     return after_cov + 1e-9 >= base_cov - float(max_drop_pts)
+
+
+_BASE_COVERAGE_CACHE = {}
+
+
+def measure_base_coverage(repo, base_sha, test_cmd):
+    if not test_cmd:
+        return None
+    key = (str(repo), base_sha, tuple(test_cmd))
+    if key in _BASE_COVERAGE_CACHE:
+        return _BASE_COVERAGE_CACHE[key]
+    with tempfile.TemporaryDirectory(prefix="gobench-base-cov-") as tmp:
+        snap = Path(tmp) / "base"
+        git(repo, "worktree", "add", "--detach", str(snap), base_sha, check=True)
+        try:
+            p = run_cmd(test_cmd, cwd=snap)
+            cov = parse_coverage(snap) if p.returncode == 0 else None
+            _BASE_COVERAGE_CACHE[key] = cov
+            return cov
+        finally:
+            git(repo, "worktree", "remove", "--force", str(snap))
 
 
 def run_astcheck_diff(snapshot, base_sha, target_packages, astcheck_roots=None):
@@ -131,8 +150,9 @@ def run_astcheck_diff(snapshot, base_sha, target_packages, astcheck_roots=None):
 
 def evaluate_astcheck_gates(mode, ast_diff, target_packages, core_packages):
     if not ast_diff.get("available"):
-        return {"simplification_pass": False, "hygiene_findings": ["astcheck unavailable"]}
+        return {"astcheck_pass": False, "simplification_pass": False, "hygiene_findings": ["astcheck unavailable"]}
     packages = ast_diff.get("packages") or {}
+    errors = ast_diff.get("errors") or {}
     findings = []
     for pkg in target_packages:
         rep = packages.get(pkg)
@@ -154,11 +174,12 @@ def evaluate_astcheck_gates(mode, ast_diff, target_packages, core_packages):
             names = ", ".join(s["name"] for s in rep["added_dead_unexported"])
             findings.append(f"{pkg}: unused unexported func(s): {names}")
 
+    astcheck_ok = len(errors) == 0 and all(p in packages for p in target_packages)
     if mode != "refactor":
-        return {"simplification_pass": True, "hygiene_findings": findings}
+        return {"astcheck_pass": astcheck_ok, "simplification_pass": True, "hygiene_findings": findings}
 
-    if not target_packages or any(p not in packages for p in target_packages):
-        return {"simplification_pass": False, "hygiene_findings": findings}
+    if not astcheck_ok or not target_packages:
+        return {"astcheck_pass": astcheck_ok, "simplification_pass": False, "hygiene_findings": findings}
     no_growth = all(
         (packages[p].get("delta") or {}).get(k, 0) <= 0
         for p in target_packages
@@ -170,7 +191,7 @@ def evaluate_astcheck_gates(mode, ast_diff, target_packages, core_packages):
         for p in cores
         for k in ("production_lines", "total_cognitive")
     )
-    return {"simplification_pass": no_growth and core_reduced, "hygiene_findings": findings}
+    return {"astcheck_pass": astcheck_ok, "simplification_pass": no_growth and core_reduced, "hygiene_findings": findings}
 
 
 def evaluate_revision(repo, manifest, head_rev="HEAD", base_sha=None, base_coverage=None):
@@ -193,17 +214,21 @@ def evaluate_revision(repo, manifest, head_rev="HEAD", base_sha=None, base_cover
             if f.endswith(".go") and "testdata/" not in f and "vendor/" not in f
         })
 
+    cmds = manifest["commands"]
+    resolved_base_cov = base_coverage
+    if resolved_base_cov is None and base_ok and cmds.get("test"):
+        resolved_base_cov = measure_base_coverage(repo, resolved_base, cmds["test"])
+
     with tempfile.TemporaryDirectory(prefix="gobench-snap-") as tmp:
         snap = Path(tmp) / "snap"
         git(repo, "worktree", "add", "--detach", str(snap), head_sha, check=True)
         try:
-            cmds = manifest["commands"]
             build_ok = True if not cmds.get("build") else run_cmd(cmds["build"], cwd=snap).returncode == 0
             vet_ok = True if not cmds.get("vet") else run_cmd(cmds["vet"], cwd=snap).returncode == 0
             lint_ok = True if not cmds.get("lint") else run_cmd(cmds["lint"], cwd=snap).returncode == 0
             test_ok = True if not cmds.get("test") else run_cmd(cmds["test"], cwd=snap).returncode == 0
             cov = parse_coverage(snap) if test_ok else None
-            cov_ok = coverage_passes(cov, base_coverage, manifest["max_coverage_drop_pts"])
+            cov_ok = True if not cmds.get("test") else coverage_passes(cov, resolved_base_cov, manifest["max_coverage_drop_pts"])
             ast_diff = run_astcheck_diff(snap, resolved_base, target_packages, manifest["astcheck_roots"])
             ast_eval = evaluate_astcheck_gates(manifest["mode"], ast_diff, target_packages, manifest["core_packages"])
         finally:
@@ -216,6 +241,7 @@ def evaluate_revision(repo, manifest, head_rev="HEAD", base_sha=None, base_cover
         "lint_pass": lint_ok,
         "test_pass": test_ok,
         "coverage_pass": cov_ok,
+        "astcheck_pass": ast_eval["astcheck_pass"],
         "protected_files_untouched": len(protected_touched) == 0,
         "simplification_pass": ast_eval["simplification_pass"],
     }
@@ -228,7 +254,7 @@ def evaluate_revision(repo, manifest, head_rev="HEAD", base_sha=None, base_cover
         "changed_files": changed_files,
         "protected_touched": protected_touched,
         "coverage_total": cov,
-        "base_coverage_total": base_coverage,
+        "base_coverage_total": resolved_base_cov,
         "gates": gates,
         "passed": all(gates.values()),
         "hygiene_findings": ast_eval["hygiene_findings"],

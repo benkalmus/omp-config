@@ -117,7 +117,16 @@ class TestGoBenchEvaluate(unittest.TestCase):
             feature_manifest = dict(manifest, mode="feature")
             feat = evaluate_revision(repo, feature_manifest, head_rev="HEAD")
             self.assertTrue(feat["gates"]["simplification_pass"])
+            self.assertTrue(feat["gates"]["astcheck_pass"])
             self.assertFalse(feat["gates"]["protected_files_untouched"])
+            self.assertIsNotNone(feat["base_coverage_total"])
+            self.assertFalse(feat["gates"]["coverage_pass"])
+
+            # Missing requested astcheck root must fail astcheck_pass even in feature mode
+            bad_root_manifest = dict(feature_manifest, astcheck_roots={"pkg": ["NonExistentRoot"]})
+            bad_root = evaluate_revision(repo, bad_root_manifest, head_rev="HEAD")
+            self.assertFalse(bad_root["gates"]["astcheck_pass"])
+            self.assertFalse(bad_root["passed"])
 
 
 if __name__ == "__main__":
