@@ -67,6 +67,7 @@ test("wires /gate command, advisory warnings, and strict/refactor commit blocks"
 	diffPayload.delta.production_lines = 12;
 	diffPayload.added_nolints = [{ file: "a.go", line: 3, text: "//nolint:revive" }];
 
+	const astcheckCalls: string[][] = [];
 	const fakePi = {
 		registerCommand(name: string, def: { handler: typeof gateCmd }) {
 			if (name === "gate") gateCmd = def.handler;
@@ -75,10 +76,11 @@ test("wires /gate command, advisory warnings, and strict/refactor commit blocks"
 			handlers.set(name, fn);
 		},
 		async exec(cmd: string, args: string[]) {
-			if (cmd === "git" && args[0] === "status") {
-				return { code: 0, stdout: " M internal/types/facet.go\n" };
+			if (cmd === "git" && args[0] === "diff" && args[1] === "--cached") {
+				return { code: 0, stdout: "internal/types/facet.go\n" };
 			}
 			if (cmd === "astcheck") {
+				astcheckCalls.push(args);
 				return { code: 0, stdout: JSON.stringify(diffPayload) };
 			}
 			return { code: 1, stdout: "" };
@@ -103,7 +105,7 @@ test("wires /gate command, advisory warnings, and strict/refactor commit blocks"
 	assert.match(advRes?.additionalContext ?? "", /Advisory findings \(mode=advisory\)/);
 	assert.match(advRes?.additionalContext ?? "", /new \/\/nolint/);
 
-	// Switch to strict -> blocks commit on universal finding
+	// Switch to strict -> blocks commit on universal finding and passes -staged to astcheck
 	await gateCmd!("strict", ctx);
 	const strictBlock = (await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx)) as {
 		block?: boolean;
@@ -111,6 +113,7 @@ test("wires /gate command, advisory warnings, and strict/refactor commit blocks"
 	};
 	assert.equal(strictBlock?.block, true);
 	assert.match(strictBlock?.reason ?? "", /Blocked git commit in "strict" mode/);
+	assert.ok(astcheckCalls.length >= 2 && astcheckCalls.every(args => args.includes("-staged")));
 
 	// Switch to off -> allows commit without warnings
 	await gateCmd!("off", ctx);

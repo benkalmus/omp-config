@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 
 const GATE_TAG = "[go-quality-gate]";
 const GIT_COMMIT_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b/;
+const GIT_COMMIT_ALL_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b[^\n]*(?:\s-[a-zA-Z]*a\b|\s--all\b)/;
 const EVAL_COMMIT_RE = /\.commit\s*\(/;
 
 export type GateMode = "advisory" | "strict" | "refactor" | "off";
@@ -55,6 +56,13 @@ export function isGitCommitCommand(toolName: string, input: unknown): boolean {
 	return false;
 }
 
+export function usesStagedIndex(toolName: string, input: unknown): boolean {
+	if (toolName !== "bash" || !input || typeof input !== "object" || !("command" in input)) {
+		return false;
+	}
+	return !GIT_COMMIT_ALL_RE.test(String(input.command ?? ""));
+}
+
 export function evaluateDiffReport(pkg: string, diff: AstDiffReport): GateFinding[] {
 	const findings: GateFinding[] = [];
 	const d = diff.delta;
@@ -100,15 +108,18 @@ function formatFindings(findings: GateFinding[]): string {
 	return findings.map(f => `- [${f.severity}] ${f.pkg}: ${f.message}`).join("\n");
 }
 
-async function listTouchedGoPackages(pi: ExtensionAPI, cwd: string): Promise<string[]> {
-	const res = await pi.exec("git", ["status", "--porcelain", "--untracked-files=all"], { cwd }).catch(() => ({
+async function listTouchedGoPackages(pi: ExtensionAPI, cwd: string, stagedOnly: boolean): Promise<string[]> {
+	const args = stagedOnly
+		? ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]
+		: ["status", "--porcelain", "--untracked-files=all"];
+	const res = await pi.exec("git", args, { cwd }).catch(() => ({
 		code: 1,
 		stdout: "",
 	}));
 	if (res.code !== 0 || !res.stdout.trim()) return [];
 	const pkgs = new Set<string>();
 	for (const line of res.stdout.split("\n")) {
-		const rawPath = line.slice(3).trim();
+		const rawPath = stagedOnly ? line.trim() : line.slice(3).trim();
 		const path = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop()!.trim() : rawPath;
 		if (!path.endsWith(".go") || path.includes("testdata/") || path.includes("vendor/")) continue;
 		pkgs.add(dirname(path));
@@ -146,13 +157,16 @@ export default function goQualityGate(pi: ExtensionAPI): void {
 		if (ctx.agent?.kind === "sub" || mode === "off") return;
 		if (!isGitCommitCommand(event.toolName, event.input)) return;
 
-		const packages = await listTouchedGoPackages(pi, ctx.cwd);
+		const stagedOnly = usesStagedIndex(event.toolName, event.input);
+		const packages = await listTouchedGoPackages(pi, ctx.cwd, stagedOnly);
 		if (packages.length === 0) return;
 
 		const findings: GateFinding[] = [];
 		for (const pkg of packages) {
 			const pkgAbs = resolve(ctx.cwd, pkg);
-			const res = await pi.exec("astcheck", ["-dir", pkgAbs, "-shallow", "-diff", "HEAD"], { cwd: ctx.cwd }).catch(() => ({
+			const astArgs = ["-dir", pkgAbs, "-shallow", "-diff", "HEAD"];
+			if (stagedOnly) astArgs.push("-staged");
+			const res = await pi.exec("astcheck", astArgs, { cwd: ctx.cwd }).catch(() => ({
 				code: 1,
 				stdout: "",
 			}));

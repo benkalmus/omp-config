@@ -89,7 +89,7 @@ func TestCalc(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	diff, err := analyzeDiff(pkgDir, "HEAD", "", "", true)
+	diff, err := analyzeDiff(pkgDir, "HEAD", "", "", true, false)
 	if err != nil {
 		t.Fatalf("analyzeDiff: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestCalc(t *testing.T) {
 	}
 
 	// Repo-root diff must resolve HEAD:file.go (with colon, not slash).
-	rootDiff, err := analyzeDiff(repo, "HEAD", "", "", false)
+	rootDiff, err := analyzeDiff(repo, "HEAD", "", "", false, false)
 	if err != nil {
 		t.Fatalf("analyzeDiff at repo root: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestCalc(t *testing.T) {
 	}
 
 	// Invalid revision must fail hard instead of silently returning an empty base.
-	if _, err := analyzeDiff(pkgDir, "no-such-revision-xyz", "", "", true); err == nil {
+	if _, err := analyzeDiff(pkgDir, "no-such-revision-xyz", "", "", true, false); err == nil {
 		t.Fatal("analyzeDiff with invalid revision succeeded, want error")
 	}
 
@@ -144,11 +144,60 @@ func TestCalc(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(newPkgDir, "new.go"), []byte("package newpkg\n\nfunc Hello() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	newPkgDiff, err := analyzeDiff(newPkgDir, "HEAD", "", "", true)
+	newPkgDiff, err := analyzeDiff(newPkgDir, "HEAD", "", "", true, false)
 	if err != nil {
 		t.Fatalf("analyzeDiff on new package: %v", err)
 	}
 	if newPkgDiff.Before.FuncCount != 0 || newPkgDiff.After.FuncCount != 1 || newPkgDiff.Delta.FuncCount != 1 {
 		t.Errorf("new package counts = before:%d after:%d delta:%d, want 0/1/1", newPkgDiff.Before.FuncCount, newPkgDiff.After.FuncCount, newPkgDiff.Delta.FuncCount)
+	}
+}
+
+func TestAnalyzeDiffStagedDivergence(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	runGit(t, repo, "config", "user.name", "Test User")
+
+	pkgDir := filepath.Join(repo, "pkg")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cleanSrc := "package pkg\n\nfunc Ok(x int) int { return x }\n"
+	badSrc := "package pkg\n\n//nolint:revive\nfunc Ok(x int) int { return x }\n\nfunc deadStaged() int { return 1 }\n"
+	filePath := filepath.Join(pkgDir, "ok.go")
+	if err := os.WriteFile(filePath, []byte(cleanSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-m", "base")
+
+	// Direction 1: bad version staged, clean version in working tree -> -staged MUST catch bad version.
+	if err := os.WriteFile(filePath, []byte(badSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "pkg/ok.go")
+	if err := os.WriteFile(filePath, []byte(cleanSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stagedBad, err := analyzeDiff(pkgDir, "HEAD", "", "", true, true)
+	if err != nil {
+		t.Fatalf("analyzeDiff staged bad: %v", err)
+	}
+	if len(stagedBad.AddedNolints) != 1 || len(stagedBad.AddedDeadUnexported) != 1 {
+		t.Errorf("staged bad missed: nolints=%+v dead=%+v", stagedBad.AddedNolints, stagedBad.AddedDeadUnexported)
+	}
+
+	// Direction 2: clean version staged, bad version only in working tree -> -staged MUST see clean index.
+	runGit(t, repo, "add", "pkg/ok.go")
+	if err := os.WriteFile(filePath, []byte(badSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stagedClean, err := analyzeDiff(pkgDir, "HEAD", "", "", true, true)
+	if err != nil {
+		t.Fatalf("analyzeDiff staged clean: %v", err)
+	}
+	if len(stagedClean.AddedNolints) != 0 || len(stagedClean.AddedDeadUnexported) != 0 {
+		t.Errorf("staged clean falsely flagged unstaged worktree: nolints=%+v dead=%+v", stagedClean.AddedNolints, stagedClean.AddedDeadUnexported)
 	}
 }

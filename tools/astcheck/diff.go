@@ -62,8 +62,17 @@ type DiffReport struct {
 	AddedDeadUnexported []DeadSymbol        `json:"added_dead_unexported,omitempty"`
 }
 
-func analyzeDiff(root, baseRev, fileFilter, rootFunc string, shallow bool) (DiffReport, error) {
-	after, err := analyzeDir(root, fileFilter, rootFunc, shallow)
+func analyzeDiff(root, baseRev, fileFilter, rootFunc string, shallow, staged bool) (DiffReport, error) {
+	afterRoot := root
+	if staged {
+		stagedDir, cleanupStaged, err := exportGitIndex(root, shallow)
+		if err != nil {
+			return DiffReport{}, err
+		}
+		defer cleanupStaged()
+		afterRoot = stagedDir
+	}
+	after, err := analyzeDir(afterRoot, fileFilter, rootFunc, shallow)
 	if err != nil {
 		return DiffReport{}, err
 	}
@@ -80,6 +89,81 @@ func analyzeDiff(root, baseRev, fileFilter, rootFunc string, shallow bool) (Diff
 	return buildDiffReport(baseRev, root, before, after), nil
 }
 
+func exportGitIndex(root string, shallow bool) (string, func(), error) {
+	repoTop, relDir, err := resolveGitRepoDir(root)
+	if err != nil {
+		return "", nil, err
+	}
+	tmpDir, err := os.MkdirTemp("", "astcheck-index-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+	if err := copyGitIndexFiles(repoTop, relDir, tmpDir, shallow); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return tmpDir, cleanup, nil
+}
+
+func copyGitIndexFiles(repoTop, relDir, tmpDir string, shallow bool) error {
+	args := []string{"ls-files", "--cached"}
+	prefix := ""
+	if relDir != "." {
+		slashDir := filepath.ToSlash(relDir)
+		args = append(args, "--", slashDir)
+		prefix = slashDir + "/"
+	}
+	out, err := gitStdout(repoTop, args...)
+	if err != nil {
+		return fmt.Errorf("git ls-files: %w", err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		repoRel := strings.TrimSpace(line)
+		localRel, ok := indexLocalGoPath(repoRel, prefix, shallow)
+		if !ok {
+			continue
+		}
+		if err := writeGitFile(repoTop, ":"+repoRel, filepath.Join(tmpDir, filepath.FromSlash(localRel))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func indexLocalGoPath(repoRel, prefix string, shallow bool) (string, bool) {
+	if repoRel == "" || (prefix != "" && !strings.HasPrefix(repoRel, prefix)) {
+		return "", false
+	}
+	localRel := strings.TrimPrefix(repoRel, prefix)
+	if shallow && strings.Contains(localRel, "/") {
+		return "", false
+	}
+	return localRel, isIncludedGoPath(localRel)
+}
+
+func resolveGitRepoDir(root string) (repoTop, relDir string, err error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = resolved
+	}
+	repoTop, err = gitStdout(absRoot, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", "", fmt.Errorf("git rev-parse --show-toplevel: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(repoTop); err == nil {
+		repoTop = resolved
+	}
+	relDir, err = filepath.Rel(repoTop, absRoot)
+	if err != nil || strings.HasPrefix(relDir, "..") {
+		return "", "", fmt.Errorf("dir %q is outside git repo %q", absRoot, repoTop)
+	}
+	return repoTop, relDir, nil
+}
+
 func analyzeBaseDir(baseDir, fileFilter, rootFunc string, shallow bool) (Report, error) {
 	before, err := analyzeDir(baseDir, fileFilter, rootFunc, shallow)
 	if err == nil {
@@ -93,26 +177,12 @@ func analyzeBaseDir(baseDir, fileFilter, rootFunc string, shallow bool) (Report,
 }
 
 func exportGitBase(root, baseRev string, shallow bool) (string, func(), error) {
-	absRoot, err := filepath.Abs(root)
+	repoTop, relDir, err := resolveGitRepoDir(root)
 	if err != nil {
 		return "", nil, err
 	}
-	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
-		absRoot = resolved
-	}
-	repoTop, err := gitStdout(absRoot, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", nil, fmt.Errorf("git rev-parse --show-toplevel: %w", err)
-	}
-	if resolved, err := filepath.EvalSymlinks(repoTop); err == nil {
-		repoTop = resolved
-	}
 	if _, err := gitStdout(repoTop, "rev-parse", "--verify", baseRev+"^{commit}"); err != nil {
 		return "", nil, fmt.Errorf("invalid base revision %q: %w", baseRev, err)
-	}
-	relDir, err := filepath.Rel(repoTop, absRoot)
-	if err != nil || strings.HasPrefix(relDir, "..") {
-		return "", nil, fmt.Errorf("dir %q is outside git repo %q", absRoot, repoTop)
 	}
 	tmpDir, err := os.MkdirTemp("", "astcheck-base-*")
 	if err != nil {
