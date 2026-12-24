@@ -34,6 +34,9 @@ type FuncMetric struct {
 	Lines       int    `json:"lines"`
 	Cyclomatic  int    `json:"cyclomatic"`
 	Cognitive   int    `json:"cognitive"`
+	MaxDepth    int    `json:"max_depth"`
+	Callees     int    `json:"callees"`
+	CallDepth   int    `json:"call_depth"`
 	ParamCount  int    `json:"param_count"`
 	FuncParams  int    `json:"func_params"`
 	Closures    int    `json:"closures"`
@@ -56,26 +59,34 @@ type SingleUseStruct struct {
 }
 
 type Report struct {
-	RootDir              string            `json:"root_dir"`
-	ProductionFiles      int               `json:"production_files"`
-	TestFiles            int               `json:"test_files"`
-	ProductionLines      int               `json:"production_lines"`
-	TestLines            int               `json:"test_lines"`
-	FuncCount            int               `json:"func_count"`
-	MaxCyclomatic        int               `json:"max_cyclomatic"`
-	TotalCyclomatic      int               `json:"total_cyclomatic"`
-	MaxCognitive         int               `json:"max_cognitive"`
-	TotalCognitive       int               `json:"total_cognitive"`
-	MaxEntryCallDepth    int               `json:"max_entry_call_depth"`
-	MaxParams            int               `json:"max_params"`
-	FuncParamCount       int               `json:"func_param_count"`
-	FuncFieldCount       int               `json:"func_field_count"`
-	ClosureCount         int               `json:"closure_count"`
-	PassThroughCount     int               `json:"pass_through_count"`
-	SingleUseStructCount int               `json:"single_use_struct_count"`
-	SingleUseStructs     []SingleUseStruct `json:"single_use_structs,omitempty"`
-	SpacedSubtests       []SpacedSubtest   `json:"spaced_subtests,omitempty"`
-	Functions            []FuncMetric      `json:"functions"`
+	RootDir              string              `json:"root_dir"`
+	ProductionFiles      int                 `json:"production_files"`
+	TestFiles            int                 `json:"test_files"`
+	ProductionLines      int                 `json:"production_lines"`
+	TestLines            int                 `json:"test_lines"`
+	FuncCount            int                 `json:"func_count"`
+	MaxCyclomatic        int                 `json:"max_cyclomatic"`
+	TotalCyclomatic      int                 `json:"total_cyclomatic"`
+	MaxCognitive         int                 `json:"max_cognitive"`
+	TotalCognitive       int                 `json:"total_cognitive"`
+	MaxNestingDepth      int                 `json:"max_nesting_depth"`
+	MaxEntryCallDepth    int                 `json:"max_entry_call_depth"`
+	MaxParams            int                 `json:"max_params"`
+	FuncParamCount       int                 `json:"func_param_count"`
+	FuncFieldCount       int                 `json:"func_field_count"`
+	ClosureCount         int                 `json:"closure_count"`
+	PassThroughCount     int                 `json:"pass_through_count"`
+	SingleUseStructCount int                 `json:"single_use_struct_count"`
+	NolintCount          int                 `json:"nolint_count"`
+	TestSkipCount        int                 `json:"test_skip_count"`
+	DeadUnexportedCount  int                 `json:"dead_unexported_count"`
+	SingleUseStructs     []SingleUseStruct   `json:"single_use_structs,omitempty"`
+	SpacedSubtests       []SpacedSubtest     `json:"spaced_subtests,omitempty"`
+	Nolints              []DirectiveHit      `json:"nolints,omitempty"`
+	TestSkips            []DirectiveHit      `json:"test_skips,omitempty"`
+	DeadUnexported       []DeadSymbol        `json:"dead_unexported,omitempty"`
+	PackageImports       map[string][]string `json:"package_imports,omitempty"`
+	Functions            []FuncMetric        `json:"functions"`
 }
 
 type walkState struct {
@@ -104,6 +115,8 @@ type packageData struct {
 	varTypeRefs         map[string]int
 	fieldTypeRefs       map[string]int
 	directParamTypeRefs map[string]int
+	imports             map[string]struct{}
+	identRefs           map[string]bool
 }
 
 type packageIndex struct {
@@ -124,16 +137,23 @@ func main() {
 	fileFilter := flag.String("file", "", "optional file basename or relative path to report while keeping package-wide call depth")
 	rootFunc := flag.String("root", "", "optional function name to root max_entry_call_depth calculation")
 	shallow := flag.Bool("shallow", false, "analyze only Go files directly in -dir without recursing into subdirectories")
+	diffBase := flag.String("diff", "", "optional git revision (e.g. HEAD) to diff current metrics against")
 	flag.Parse()
 
-	rep, err := analyzeDir(*dir, *fileFilter, *rootFunc, *shallow)
+	var payload any
+	var err error
+	if *diffBase != "" {
+		payload, err = analyzeDiff(*dir, *diffBase, *fileFilter, *rootFunc, *shallow)
+	} else {
+		payload, err = analyzeDir(*dir, *fileFilter, *rootFunc, *shallow)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "astcheck: %v\n", err)
 		os.Exit(1)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(rep); err != nil {
+	if err := enc.Encode(payload); err != nil {
 		fmt.Fprintf(os.Stderr, "astcheck encode: %v\n", err)
 		os.Exit(1)
 	}
@@ -158,23 +178,43 @@ func analyzeDir(root, fileFilter, rootFunc string, shallow bool) (Report, error)
 		return st.report, fmt.Errorf("file filter %q matched no Go files", fileFilter)
 	}
 
+	functions, singleUse, deadSyms, rootMatches := st.collectPackages(rootFunc)
+	if rootFunc != "" && rootMatches == 0 {
+		return st.report, fmt.Errorf("root function %q not found", rootFunc)
+	}
+	st.finalizeReport(functions, singleUse, deadSyms, normFilter)
+	return st.report, nil
+}
+
+func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUseStruct, []DeadSymbol, int) {
 	functions := make([]FuncMetric, 0)
 	singleUse := make([]SingleUseStruct, 0)
+	deadSyms := make([]DeadSymbol, 0)
+	pkgImports := make(map[string][]string)
 	rootMatches := 0
-	for _, pkg := range st.packages {
-		metrics, depth, matched := analyzePackage(pkg, rootFunc)
+	for dir, pkg := range st.packages {
+		metrics, dead, depth, matched := analyzePackage(pkg, rootFunc)
 		functions = append(functions, metrics...)
 		singleUse = append(singleUse, findSingleUseStructs(pkg)...)
+		deadSyms = append(deadSyms, dead...)
 		rootMatches += matched
 		if depth > st.report.MaxEntryCallDepth {
 			st.report.MaxEntryCallDepth = depth
 		}
+		if imps := sortedKeys(pkg.imports); len(imps) > 0 {
+			pkgImports[dir] = imps
+		}
 	}
-	if rootFunc != "" && rootMatches == 0 {
-		return st.report, fmt.Errorf("root function %q not found", rootFunc)
+	if len(pkgImports) > 0 {
+		st.report.PackageImports = pkgImports
 	}
+	return functions, singleUse, deadSyms, rootMatches
+}
+
+func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUseStruct, deadSyms []DeadSymbol, normFilter string) {
 	targetFuncs := filterFunctionsByFile(functions, normFilter)
 	targetSingleUse := filterSingleUseStructsByFile(singleUse, normFilter)
+	targetDead := filterDeadSymbolsByFile(deadSyms, normFilter)
 	aggregateReport(&st.report, targetFuncs)
 	sort.Slice(targetFuncs, func(i, j int) bool {
 		if targetFuncs[i].File != targetFuncs[j].File {
@@ -188,8 +228,13 @@ func analyzeDir(root, fileFilter, rootFunc string, shallow bool) (Report, error)
 	st.report.Functions = targetFuncs
 	st.report.SingleUseStructs = targetSingleUse
 	st.report.SingleUseStructCount = len(targetSingleUse)
+	st.report.DeadUnexported = targetDead
+	st.report.DeadUnexportedCount = len(targetDead)
 	st.report.SpacedSubtests = filterSubtestsByFile(st.report.SpacedSubtests, normFilter)
-	return st.report, nil
+	st.report.Nolints = filterDirectivesByFile(st.report.Nolints, normFilter)
+	st.report.NolintCount = len(st.report.Nolints)
+	st.report.TestSkips = filterDirectivesByFile(st.report.TestSkips, normFilter)
+	st.report.TestSkipCount = len(st.report.TestSkips)
 }
 
 func normalizeFileFilter(root, filter string) string {
@@ -306,37 +351,47 @@ func (st *walkState) parseGoFile(path string) error {
 		return err
 	}
 
-	file, err := parser.ParseFile(st.fset, path, src, 0)
+	file, err := parser.ParseFile(st.fset, path, src, parser.ParseComments)
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", rel, err)
 	}
 	st.seenFiles[rel] = struct{}{}
+	st.report.Nolints = append(st.report.Nolints, findNolints(st.fset, rel, file)...)
+	pkg := st.ensurePackage(filepath.Dir(rel))
 
 	if strings.HasSuffix(path, "_test.go") {
 		st.report.TestFiles++
 		st.report.TestLines += lineCount
 		st.report.SpacedSubtests = append(st.report.SpacedSubtests, findSpacedSubtests(st.fset, rel, file)...)
+		st.report.TestSkips = append(st.report.TestSkips, findTestSkips(st.fset, rel, file)...)
+		recordIdentRefs(file, "", pkg.identRefs)
 		return nil
 	}
 
 	st.report.ProductionFiles++
 	st.report.ProductionLines += lineCount
-	pkgDir := filepath.Dir(rel)
-	pkg := st.packages[pkgDir]
-	if pkg == nil {
-		pkg = &packageData{
-			methodReceivers:     make(map[string]int),
-			paramTypeRefs:       make(map[string]int),
-			resultTypeRefs:      make(map[string]int),
-			bodyTypeUsers:       make(map[string]int),
-			varTypeRefs:         make(map[string]int),
-			fieldTypeRefs:       make(map[string]int),
-			directParamTypeRefs: make(map[string]int),
-		}
-		st.packages[pkgDir] = pkg
-	}
+	collectPackageImports(file, pkg.imports)
 	st.inspectDecls(pkg, rel, file)
 	return nil
+}
+
+func (st *walkState) ensurePackage(pkgDir string) *packageData {
+	if pkg := st.packages[pkgDir]; pkg != nil {
+		return pkg
+	}
+	pkg := &packageData{
+		methodReceivers:     make(map[string]int),
+		paramTypeRefs:       make(map[string]int),
+		resultTypeRefs:      make(map[string]int),
+		bodyTypeUsers:       make(map[string]int),
+		varTypeRefs:         make(map[string]int),
+		fieldTypeRefs:       make(map[string]int),
+		directParamTypeRefs: make(map[string]int),
+		imports:             make(map[string]struct{}),
+		identRefs:           make(map[string]bool),
+	}
+	st.packages[pkgDir] = pkg
+	return pkg
 }
 
 func (st *walkState) inspectDecls(pkg *packageData, rel string, file *ast.File) {
@@ -348,14 +403,22 @@ func (st *walkState) inspectDecls(pkg *packageData, rel string, file *ast.File) 
 			st.report.FuncFieldCount += countFuncFields(d)
 			recordStructDecls(st.fset, rel, d, pkg)
 			recordValueDeclTypeRefs(d, pkg)
+			if d.Tok == token.VAR || d.Tok == token.CONST {
+				recordIdentRefs(d, "", pkg.identRefs)
+			}
 		case *ast.FuncDecl:
 			pkg.funcs = append(pkg.funcs, inspectFuncDecl(st.fset, rel, d, imports, contextAliases))
 			recordFuncTypeUsage(d, pkg)
+			exclude := ""
+			if d.Recv == nil {
+				exclude = d.Name.Name
+			}
+			recordIdentRefs(d.Body, exclude, pkg.identRefs)
 		}
 	}
 }
 
-func analyzePackage(pkg *packageData, rootFunc string) ([]FuncMetric, int, int) {
+func analyzePackage(pkg *packageData, rootFunc string) ([]FuncMetric, []DeadSymbol, int, int) {
 	idx := indexPackageFuncs(pkg.funcs)
 	adjacency := make([][]int, len(pkg.funcs))
 	entryTargets := make([][]int, len(pkg.funcs))
@@ -379,10 +442,12 @@ func analyzePackage(pkg *packageData, rootFunc string) ([]FuncMetric, int, int) 
 	metrics := make([]FuncMetric, len(pkg.funcs))
 	for i, info := range pkg.funcs {
 		m := info.metric
+		m.Callees = len(adjacency[i])
+		m.CallDepth = maxCallDepth(i, adjacency, map[int]bool{})
 		m.PassThrough = m.singleCall && !m.Exported && callers[i] <= 1
 		metrics[i] = m
 	}
-	return metrics, maxEntryDepth(entryTargets, adjacency), matched
+	return metrics, findDeadUnexported(pkg, callers), maxEntryDepth(entryTargets, adjacency), matched
 }
 
 func indexPackageFuncs(funcs []*funcInfo) packageIndex {
@@ -428,8 +493,11 @@ func resolveCalls(refs []callRef, idx packageIndex) []int {
 
 func countCallers(adjacency [][]int) []int {
 	callers := make([]int, len(adjacency))
-	for _, targets := range adjacency {
+	for caller, targets := range adjacency {
 		for _, target := range targets {
+			if target == caller {
+				continue
+			}
 			callers[target]++
 		}
 	}
@@ -465,6 +533,7 @@ func aggregateReport(rep *Report, funcs []FuncMetric) {
 		rep.TotalCognitive += m.Cognitive
 		rep.MaxCyclomatic = max(rep.MaxCyclomatic, m.Cyclomatic)
 		rep.MaxCognitive = max(rep.MaxCognitive, m.Cognitive)
+		rep.MaxNestingDepth = max(rep.MaxNestingDepth, m.MaxDepth)
 		rep.MaxParams = max(rep.MaxParams, m.ParamCount)
 		rep.FuncParamCount += m.FuncParams
 		rep.ClosureCount += m.Closures
@@ -585,6 +654,7 @@ func inspectFuncDecl(fset *token.FileSet, rel string, fd *ast.FuncDecl, imports 
 
 	m.Cyclomatic = calcCyclomatic(fd.Body)
 	m.Cognitive = calcCognitive(fd.Body, 0)
+	m.MaxDepth = calcMaxDepth(fd.Body, 0)
 	m.singleCall = isSingleCall(fd)
 
 	calls, entryCalls, closures := scanFuncBody(fd.Body, imports)
