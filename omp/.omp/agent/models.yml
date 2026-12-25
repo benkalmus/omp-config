@@ -118,10 +118,28 @@ providers:
     compat:
       supportsDeveloperRole: false
     models:
+      - id: ornith-1.0
+        name: ornith-1.0
+        reasoning: false
+        input: [text]
+        contextWindow: 80000
+        maxTokens: 10000
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
       - id: qwen4-unbound-llamacpp
-        name: Qwen4 35B-A3B Unbound v1.1 (llama.cpp)
+        name: Qwen4 35B-A3B Unbound v1.1 (llama.cpp, vision)
         reasoning: true
         input: [text, image]
+        contextWindow: 393216
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      - id: qwen4-unbound-llamacpp-text
+        name: Qwen4 35B-A3B Unbound v1.1 (llama.cpp, text)
+        reasoning: true
+        input: [text]
         contextWindow: 393216
         maxTokens: 32768
         thinking:
@@ -141,7 +159,7 @@ providers:
           defaultLevel: high
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
       - id: inkling2mini-llamacpp
-        name: Inkling2Mini (llama.cpp)
+        name: Inkling2Mini (llama.cpp, vision)
         reasoning: true
         input: [text, image]
         contextWindow: 204800
@@ -151,11 +169,11 @@ providers:
           efforts: [minimal, low, medium, high]
           defaultLevel: high
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: inkling2mini-strata
-        name: Inkling2Mini (Strata)
+      - id: inkling2mini-llamacpp-text
+        name: Inkling2Mini (llama.cpp, text)
         reasoning: true
         input: [text]
-        contextWindow: 393216
+        contextWindow: 262144
         maxTokens: 32768
         thinking:
           mode: effort
@@ -163,7 +181,7 @@ providers:
           defaultLevel: high
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
       - id: tess-4.5-llamacpp
-        name: Tess 4.5 26B A3B (llama.cpp)
+        name: Tess 4.5 26B A3B (llama.cpp, vision)
         reasoning: true
         input: [text, image]
         contextWindow: 262144
@@ -173,10 +191,32 @@ providers:
           efforts: [minimal, low, medium, high]
           defaultLevel: high
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      - id: tess-4.5-llamacpp-text
+        name: Tess 4.5 26B A3B (llama.cpp, text)
+        reasoning: true
+        input: [text]
+        contextWindow: 262144
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
       - id: tess-4.5-strata
-        name: Tess 4.5 26B A3B (Strata)
+        name: Tess 4.5 26B A3B (Strata, vision)
         reasoning: true
         input: [text, image]
+        contextWindow: 262144
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      - id: tess-4.5-strata-text
+        name: Tess 4.5 26B A3B (Strata, text)
+        reasoning: true
+        input: [text]
         contextWindow: 262144
         maxTokens: 32768
         thinking:
@@ -223,4 +263,22 @@ providers:
         input: [text]
         contextWindow: 262144
         maxTokens: 32768
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      - id: flint-1.1-polystrata
+        name: Flint 1.1 40B-A2.5B (PolyStrata)
+        reasoning: true
+        input: [text]
+        contextWindow: 65536
+        maxTokens: 32768
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      - id: inkling2mini-strata
+        name: Inkling2Mini (Strata)
+        reasoning: true
+        input: [text]
+        contextWindow: 393216
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
