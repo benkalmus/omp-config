@@ -36,7 +36,7 @@ A change starts with a visible plan, not an edit. Before you touch code, state:
 - Commands and complexity metric tools that will prove the result.
 - Open questions, each with a recommendation.
 
-In interactive sessions, stop and wait for approval. If the work continues an already approved plan or runs in autonomous/headless mode where approval is pre-granted, state the plan concisely and proceed directly to implementation without yielding an empty diff.
+In interactive sessions, stop and wait for approval. If the work continues an already approved plan or runs in autonomous/headless mode where approval is pre-granted, state the plan concisely and proceed directly to implementation, verification, and commit — NEVER yield early after discovery or a baseline build with zero edits.
 
 ## Phase 1: Focused Discovery & Baseline Metrics
 
@@ -57,6 +57,8 @@ Follow this sequence in order, applying `## Design`, `## Code simplicity`, `## T
 
 ### Step 2: Unify duplicate branches first (subtraction before slicing)
 - Give every duplicated mechanism and parser/resolution rule ONE shared implementation before extracting any single-caller helpers. Do not leave duplicated branches behind while splitting the rest into per-caller "builder/setup/state" structs.
+- **Caller Subtraction Check:** If two callers still repeat the same loop, map lookup, or write-back skeleton after extraction, unify the shared skeleton into ONE helper instead of only extracting a leaf helper. On hotspot refactors, collapse duplicated checks across sibling functions/files FIRST; never inflate `production_lines` and `total_cyclomatic` by extracting a chain of single-caller micro-helpers.
+- **Atomic mutation & zero mode flags:** On multi-item parses/merges, parse and accumulate into a local value first and apply to the receiver only after all items succeed (no partial receiver mutation on error). Never unify validated vs. unvalidated or caller-specific modes via a `bool` flag or sentinel string (`key == ""`); share the pure parse/transform step and keep thin separate entrypoints.
 - Keep each layer's policy/IO in its own package; never export a symbol with one in-package caller or solely for tests.
 - Never add one-line forwarding wrappers, mutable "mutate-then-Save/Store()" protocols, shared `Apply`/`Hydrate` helpers that zero-overwrite omitted fields, or new untested `!ok` error paths where existing code intentionally ignored `ok`. Pass existing `log` entries into extracted helpers instead of re-fetching a fresh logger from `ctx`.
 - Keep one source of truth for state, enforce documented postconditions locally (`slices.Sort` / deduplication in the function that promises them), and design outputs for additive extension (provenance/redaction). When runtime and diagnostic/preview callers share an internal helper, return ONE cohesive result type (e.g., resolved entries with source/provenance or a single partition result) that both callers consume directly — never return a second diagnostic-only map/slice that the primary caller discards with `_`, and never duplicate a missing/present partition loop across two callers.
@@ -69,7 +71,7 @@ Follow this sequence in order, applying `## Design`, `## Code simplicity`, `## T
 
 ### Step 4: Write falsifiable tests (committed atomically with production code)
 - Preserve established behavior, non-obvious domain comments, and existing test structure (table-driven tests, dash-case subtest names) unless a criterion replaces them.
-- Write a focused, falsifiable unit test for every newly extracted shared helper and every caller-level failure path — asserting exact output/field values and error types (never only `len(...)` or non-nil), committed atomically with the production diff.
+- **Requirement-to-test checklist before commit:** Map every requirement, edge case (`nil` receiver, multi-item precedence, invalid input), and caller-level failure path named in the spec to a table-driven test (dash-case subtest names) asserting exact output/field values, error types/messages, and unchanged state on error — never test only the new helper package while leaving caller test files untouched.
 
 ### Step 5: Delete dead code & inspect before → after totals
 - Delete helpers, types, and constants in the defining package that lost their last caller.
