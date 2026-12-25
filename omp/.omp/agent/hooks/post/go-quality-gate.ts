@@ -163,11 +163,24 @@ export function evaluateDiffReport(pkg: string, diff: AstDiffReport): GateFindin
 		const names = diff.added_dead_unexported!.map(s => s.name).join(", ");
 		findings.push({ pkg, severity: "universal", message: `unused unexported func(s): ${names}` });
 	}
-	if (d.production_lines > 0) {
-		findings.push({ pkg, severity: "refactor", message: `production_lines grew (+${d.production_lines})` });
+	return findings;
+}
+
+export function evaluateCombinedRefactorDelta(reports: Array<{ pkg: string; diff: AstDiffReport }>): GateFinding[] {
+	if (reports.length === 0) return [];
+	let totalLines = 0;
+	let totalCog = 0;
+	for (const { diff } of reports) {
+		totalLines += diff.delta.production_lines;
+		totalCog += diff.delta.total_cognitive;
 	}
-	if (d.total_cognitive > 0) {
-		findings.push({ pkg, severity: "refactor", message: `total_cognitive grew (+${d.total_cognitive})` });
+	const label = reports.length === 1 ? reports[0].pkg : `combined (${reports.length} pkgs)`;
+	const findings: GateFinding[] = [];
+	if (totalLines > 0) {
+		findings.push({ pkg: label, severity: "refactor", message: `production_lines grew (+${totalLines})` });
+	}
+	if (totalCog > 0) {
+		findings.push({ pkg: label, severity: "refactor", message: `total_cognitive grew (+${totalCog})` });
 	}
 	return findings;
 }
@@ -250,7 +263,7 @@ async function listTouchedGoPackages(
 }
 
 export default function goQualityGate(pi: ExtensionAPI): void {
-	let mode: GateMode = "strict";
+	let mode: GateMode = parseGateMode(process.env.OMP_GO_GATE_MODE ?? "") ?? "strict";
 	let pendingAdvisory: string | null = null;
 
 	pi.registerCommand("gate", {
@@ -287,6 +300,7 @@ export default function goQualityGate(pi: ExtensionAPI): void {
 		if (packages.length === 0) return;
 
 		const findings: GateFinding[] = [];
+		const parsedReports: Array<{ pkg: string; diff: AstDiffReport }> = [];
 		for (const pkg of packages) {
 			const pkgAbs = resolve(repoRoot, pkg);
 			if (!existsSync(pkgAbs)) continue;
@@ -309,6 +323,7 @@ export default function goQualityGate(pi: ExtensionAPI): void {
 			}
 			try {
 				const diff = JSON.parse(res.stdout) as AstDiffReport;
+				parsedReports.push({ pkg, diff });
 				findings.push(...evaluateDiffReport(pkg, diff));
 			} catch {
 				findings.push({
@@ -318,6 +333,7 @@ export default function goQualityGate(pi: ExtensionAPI): void {
 				});
 			}
 		}
+		findings.push(...evaluateCombinedRefactorDelta(parsedReports));
 
 		if (findings.length === 0) return;
 		const summary = formatFindings(findings);
