@@ -4,3 +4,4 @@ node_modules/
 /omp/.omp/agent/config.yml.lock
 # Telegram bridge token lives outside the repo; ignore a stray copy.
 omp/.config/omp-telegram/env
+.worktrees/

@@ -18,6 +18,10 @@ make install-tools
 ```text
 omp/.config/omp-telegram/config.toml
 omp/.config/omp-telegram/env.example
+omp/.config/fish/conf.d/omp-collab.fish
+omp/.config/omp-collab/Caddyfile
+omp/.config/systemd/user/omp-collab-proxy.service
+omp/.config/systemd/user/omp-collab-relay.service
 omp/.config/systemd/user/omp-telegram.service
 omp/.omp/agent/APPEND_SYSTEM.md
 omp/.omp/agent/RULES.md
@@ -33,6 +37,7 @@ omp/.omp/agent/skills/rule-harvest/SKILL.md
 tools/astcheck/go.mod
 tools/astcheck/main.go
 tools/astcheck/main_test.go
+tools/build-collab.sh
 ```
 
 Stow links each file into `~/.omp/agent/` and `~/.config/hindsight/`. The Makefile passes `--no-folding`, so both parents stay real directories. omp writes databases and caches beside the stowed files.
@@ -123,6 +128,33 @@ Troubleshooting:
 
 - `omp.binary executable not found`: the unit PATH lacks the binary. `binary = "omp"` resolves through `PATH`, so point `Environment=PATH=` at the directory that holds omp on that machine.
 - Bot silent after a fresh clone: `make stow` must have linked `config.toml`, and `env` must exist with mode 0600.
+
+## Local Collab
+
+`/collab` runs through a local relay and Caddy TLS proxy on the tailnet. Nothing goes to `my.omp.sh`. Caddy listens only on `100.64.0.1:8443`; the relay listens on `127.0.0.1:7466`. `opti.local` and the LAN interface are not used.
+
+Runtime files live outside the repo under `~/.local/share/omp-collab/`: `web/`, `omp-collab-relay`, `VERSION`, and `caddy/`. The source and Bun install cache stay under `~/.cache/omp-collab-build` so rebuilds stay fast. The build follows the installed `omp` version. `make collab` reads `omp --version`, builds `web/` and the relay from the matching `v<version>` tag, writes `VERSION`, and restarts both units. Run it after every omp update.
+
+First install:
+
+```sh
+make stow
+make collab
+systemctl --user enable --now omp-collab-relay.service omp-collab-proxy.service
+```
+
+Caddy creates its local root CA on first start at `~/.local/share/omp-collab/caddy/pki/authorities/local/root.crt`. Fish sources `omp/.config/fish/conf.d/omp-collab.fish`, which exports `NODE_EXTRA_CA_CERTS` for omp because Bun does not use the system CA store. Open a new fish shell after the certificate exists.
+
+Trust the same root on Android: send `root.crt` with KDE Connect, then Settings > Security & privacy > More security settings > Encryption & credentials > Install a certificate > CA certificate > Install anyway (labels vary by OEM). Chrome trusts user CAs, so the collab page and home-screen shortcut work. Remove it later from the same screen.
+
+Run `/collab` inside an omp session. The printed link uses `https://100.64.0.1:8443/`. `collab.autoStart` is `"off"`, so only sessions where `/collab` is run are shared. A full link can prompt and interrupt; `/collab view` gives read-only links.
+
+Verify:
+
+```sh
+ss -ltnp | grep -E '7466|8443'
+curl --cacert ~/.local/share/omp-collab/caddy/pki/authorities/local/root.crt https://100.64.0.1:8443/
+```
 
 ## Runtime toggles
 

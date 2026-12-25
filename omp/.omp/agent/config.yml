@@ -6,6 +6,8 @@ modelRoles:
   task: "@default"
   plan: "@slow"
   vision: "@default"
+  dictation: cachyos-speech-stt/cohere-transcribe-2.0
+  speech: cachyos-qwen-tts/Qwen3-TTS-12Hz-1.7B-CustomVoice
 prewalk:
   enabled: false
   auto: suggest
@@ -82,6 +84,20 @@ update:
   auto: false
 checkpoint:
   enabled: true
+collab:
+  relayUrl: wss://100.64.0.1:8443
+  webUrl: https://100.64.0.1:8443
+  autoStart: "off"
+stt:
+  enabled: true
+  submitTrigger: never
+speech:
+  enabled: false
+  mode: yield
+  voice: preston
+  enhanced: false
+  cloud: true
+  speed: 1.2
 autolearn:
   enabled: true
 compaction:
@@ -192,3 +208,6 @@ colorBlindMode: false
 modelPreset: deepseek
 magicKeywords:
   chillax: true
+tts:
+  localVoice: preston
+steeringTarget: steer

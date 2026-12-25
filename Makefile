@@ -1,6 +1,6 @@
 PACKAGES := omp
 
-.PHONY: all stow unstow restow backup install-tools
+.PHONY: all stow unstow restow backup install-tools collab
 
 all: stow
 
@@ -39,5 +39,10 @@ unstow:
 
 install-tools:
 	go -C tools/astcheck install .
+
+collab:
+	./tools/build-collab.sh
+	systemctl --user daemon-reload
+	systemctl --user restart omp-collab-relay.service omp-collab-proxy.service
 
 restow: unstow stow

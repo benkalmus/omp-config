@@ -1,0 +1,21 @@
+{
+	admin off
+	auto_https disable_redirects
+	persist_config off
+	storage file_system {$HOME}/.local/share/omp-collab/caddy
+}
+
+https://100.64.0.1:8443 {
+	bind 100.64.0.1
+	tls internal
+
+	@relay path /r/*
+	handle @relay {
+		reverse_proxy 127.0.0.1:7466
+	}
+
+	handle {
+		root * {$HOME}/.local/share/omp-collab/web
+		file_server
+	}
+}

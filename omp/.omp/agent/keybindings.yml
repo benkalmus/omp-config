@@ -24,6 +24,10 @@ app.model.select: Alt+M
 app.plan.toggle: Alt+Shift+P
 app.history.search: Ctrl+R
 
+# STT dictation toggle. Space hold is unreliable through tmux.
+app.stt.pushToTalk: []
+app.stt.toggle: Alt+Shift+S
+
 # Vim-style transcript scrolling
 app.transcript.pageUp: Ctrl+B
 app.transcript.pageDown: Ctrl+F

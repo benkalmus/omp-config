@@ -1,0 +1,14 @@
+[Unit]
+Description=omp Collab local relay
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/omp-collab/omp-collab-relay --port 7466
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
