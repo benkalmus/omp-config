@@ -167,6 +167,16 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
+  local-muse-glimmer-llamacpp:
+    modelRoles:
+      default: llama-cpp/muse-glimmer-1.5-llamacpp
+      slow: llama-cpp/muse-glimmer-1.5-llamacpp
+      smol: llama-cpp/muse-glimmer-1.5-llamacpp
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
   local-flint-1.1:
     modelRoles:
       default: llama-cpp/flint-1.1-llamacpp

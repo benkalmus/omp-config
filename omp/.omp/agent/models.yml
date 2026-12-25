@@ -206,6 +206,17 @@ providers:
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      - id: muse-glimmer-1.5-llamacpp
+        name: Muse Glimmer 1.5 30B (llama.cpp)
+        reasoning: true
+        input: [text]
+        contextWindow: 524288
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [low, medium, high, xhigh]
+          defaultLevel: high
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
       - id: flint-1.1-llamacpp
         name: Flint 1.1 40B-A2.5B (llama.cpp)
         reasoning: true
