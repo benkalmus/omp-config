@@ -164,17 +164,31 @@ test("session reset clears counts", () => {
 	assert.equal(observeToolResult(state, observation).stop, true);
 });
 
-test("hook aborts the turn and appends a guard notice", async () => {
-	const handlers = new Map<string, ToolResultHandler>();
+test("wait calls are ignored by loop guard", () => {
+	const state = createGuardState();
+	const obs = {
+		toolName: "wait",
+		input: {},
+		content: [{ type: "text", text: "Still running" }],
+		isError: false,
+	};
+	for (let i = 0; i < UNCHANGED_RESULT_LIMIT + 2; i += 1) {
+		assert.equal(observeToolResult(state, obs).stop, false);
+	}
+});
+
+test("hook steers without aborting and blocks an immediate identical retry until strategy changes", async () => {
+	const handlers = new Map<string, (event: unknown, ctx: TestContext) => Promise<unknown> | unknown>();
 	const pi = {
-		on(name: string, handler: ToolResultHandler) {
-			if (name === "tool_result") handlers.set(name, handler);
+		on(name: string, handler: (event: unknown, ctx: TestContext) => Promise<unknown> | unknown) {
+			handlers.set(name, handler);
 		},
 	};
 	// The hook factory only needs pi.on; this test double omits the rest of ExtensionAPI.
 	const extensionApi = pi as unknown as ExtensionAPI;
 	toolLoopGuard(extensionApi);
-	const run = handlers.get("tool_result")!;
+	const onToolResult = handlers.get("tool_result") as ToolResultHandler;
+	const onToolCall = handlers.get("tool_call")!;
 	const aborted: string[] = [];
 	const notices: Array<[string, string | undefined]> = [];
 	const ctx: TestContext = {
@@ -197,16 +211,25 @@ test("hook aborts the turn and appends a guard notice", async () => {
 	};
 
 	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
-		assert.equal(await run(event, ctx), undefined);
+		assert.equal(await onToolResult(event, ctx), undefined);
 		assert.deepEqual(aborted, []);
 	}
-	const result = await run(event, ctx);
+	const result = await onToolResult(event, ctx);
 	assert.ok(result);
 
-	assert.deepEqual(aborted, ["aborted"]);
+	// Model stays alive (no abort) and receives steering error.
+	assert.deepEqual(aborted, []);
 	assert.equal(result.isError, true);
 	assert.match(result.additionalContext, /\[tool-loop-guard\]/);
 	assert.match(result.content.at(-1)?.text ?? "", /\[tool-loop-guard\]/);
 	assert.equal(notices.length, 1);
 	assert.equal(notices[0][1], "warning");
+
+	// Immediate identical retry is blocked; switching arguments clears the block so the model resumes.
+	const blocked = (await onToolCall({ toolName: "bash", input: { command: "find /tmp -name '*.sock'" } }, ctx)) as { block?: boolean; reason?: string };
+	assert.equal(blocked?.block, true);
+	assert.match(blocked?.reason ?? "", /\[tool-loop-guard\]/);
+
+	const resumed = await onToolCall({ toolName: "bash", input: { command: "ls /tmp" } }, ctx);
+	assert.equal(resumed, undefined);
 });

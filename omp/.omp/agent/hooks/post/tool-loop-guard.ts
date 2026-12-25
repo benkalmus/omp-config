@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 export const IDENTICAL_CALL_LIMIT = 4;
 export const UNCHANGED_RESULT_LIMIT = 6;
 const GUARD_TAG = "[tool-loop-guard]";
+const IGNORED_TOOLS = new Set(["wait"]);
 
 interface GuardState {
 	sessionId: string;
@@ -11,6 +12,7 @@ interface GuardState {
 	identicalCount: number;
 	unchangedKey: string;
 	unchangedCount: number;
+	blockedCallKey: string;
 }
 
 interface ToolObservation {
@@ -32,6 +34,7 @@ export function createGuardState(): GuardState {
 		identicalCount: 0,
 		unchangedKey: "",
 		unchangedCount: 0,
+		blockedCallKey: "",
 	};
 }
 
@@ -44,7 +47,12 @@ function resetCounters(state: GuardState): void {
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
 	state.sessionId = sessionId;
+	state.blockedCallKey = "";
 	resetCounters(state);
+}
+
+function callKeyFor(toolName: string, input: unknown): string {
+	return `${toolName}\n${stableStringify(input)}`;
 }
 
 function stableStringify(value: unknown): string {
@@ -89,9 +97,13 @@ function resultFingerprint(normalized: string, isError: boolean): string {
 }
 
 export function observeToolResult(state: GuardState, observation: ToolObservation): GuardDecision {
+	if (IGNORED_TOOLS.has(observation.toolName)) {
+		return { stop: false };
+	}
 	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
 	const result = resultFingerprint(normalized, observation.isError);
-	const identicalKey = `${observation.toolName}\n${stableStringify(observation.input)}\n${result}`;
+	const callKey = callKeyFor(observation.toolName, observation.input);
+	const identicalKey = `${callKey}\n${result}`;
 	const unchangedKey = `${observation.toolName}\n${result}`;
 
 	state.identicalCount = identicalKey === state.identicalKey ? state.identicalCount + 1 : 1;
@@ -107,6 +119,7 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	if (state.identicalCount >= IDENTICAL_CALL_LIMIT) {
 		const count = state.identicalCount;
 		resetCounters(state);
+		state.blockedCallKey = callKey;
 		return {
 			stop: true,
 			notice: `${observation.toolName} repeated the same call with the same result ${count} times in a row`,
@@ -115,6 +128,7 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	if (state.unchangedCount >= UNCHANGED_RESULT_LIMIT) {
 		const count = state.unchangedCount;
 		resetCounters(state);
+		state.blockedCallKey = callKey;
 		return {
 			stop: true,
 			notice: `${observation.toolName} returned the same result ${count} consecutive times with different arguments`,
@@ -128,6 +142,21 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 	pi.on("session_start", () => resetGuardState(state));
 	pi.on("session_clear", () => resetGuardState(state));
 
+	pi.on("tool_call", async (event, ctx) => {
+		const sessionId = ctx.sessionManager.getSessionId();
+		if (state.sessionId !== sessionId) resetGuardState(state, sessionId);
+		if (!state.blockedCallKey || IGNORED_TOOLS.has(event.toolName)) return;
+
+		const key = callKeyFor(event.toolName, event.input);
+		if (key === state.blockedCallKey) {
+			return {
+				block: true,
+				reason: `${GUARD_TAG} Blocked another identical "${event.toolName}" call. Change arguments, inspect the failure, or use a different tool to continue.`,
+			};
+		}
+		state.blockedCallKey = "";
+	});
+
 	pi.on("tool_result", async (event, ctx) => {
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (state.sessionId !== sessionId) resetGuardState(state, sessionId);
@@ -140,11 +169,10 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		});
 		if (!decision.stop || !decision.notice) return;
 
-		const notice = `${GUARD_TAG} Stopped a repeated tool-call loop: ${decision.notice}. End this turn and report what failed instead of repeating the call.`;
+		const notice = `${GUARD_TAG} Repeated tool-call loop detected: ${decision.notice}. Do not repeat this call; change your approach, arguments, or tool and continue.`;
 		const noteBlock = { type: "text", text: `\n${notice}` };
 		const content = Array.isArray(event.content) ? [...event.content, noteBlock] : [noteBlock];
 		if (ctx.hasUI) ctx.ui.notify(notice, "warning");
-		ctx.abort();
 		return { content, isError: true, additionalContext: notice };
 	});
 }
