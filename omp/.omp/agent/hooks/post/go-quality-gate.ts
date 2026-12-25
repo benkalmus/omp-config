@@ -1,11 +1,14 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 
 const GATE_TAG = "[go-quality-gate]";
 const GIT_COMMIT_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b/;
 const GIT_COMMIT_ALL_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b[^\n]*(?:\s-[a-zA-Z]*a[a-zA-Z]*\b|\s--all\b)/;
 const GIT_ADD_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*add\b/;
 const EVAL_COMMIT_RE = /\.commit\s*\(/;
+const LEADING_CD_RE = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*(?:&&|;|\n)/;
+const GIT_C_DIR_RE = /\bgit\s+-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))/;
+const GIT_ADD_SEGMENT_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*add\s+([^&|;\n]+)/g;
 
 export type GateMode = "advisory" | "strict" | "refactor" | "off";
 
@@ -68,6 +71,71 @@ export function usesStagedIndex(toolName: string, input: unknown): boolean {
 	return true;
 }
 
+export function resolveTargetDir(toolName: string, input: unknown, fallbackCwd: string): string {
+	let dir = fallbackCwd;
+	if (!input || typeof input !== "object") return dir;
+	if ("cwd" in input && typeof input.cwd === "string" && input.cwd.trim()) {
+		dir = resolve(dir, input.cwd.trim());
+	}
+	if (toolName !== "bash" || !("command" in input)) return dir;
+	const cmd = String(input.command ?? "");
+	const cdMatch = LEADING_CD_RE.exec(cmd);
+	if (cdMatch) {
+		const cdTarget = cdMatch[1] ?? cdMatch[2] ?? cdMatch[3];
+		if (cdTarget) dir = resolve(dir, cdTarget);
+	}
+	const gitCMatch = GIT_C_DIR_RE.exec(cmd);
+	if (gitCMatch) {
+		const cTarget = gitCMatch[1] ?? gitCMatch[2] ?? gitCMatch[3];
+		if (cTarget) dir = resolve(dir, cTarget);
+	}
+	return dir;
+}
+
+function tokenizeArgs(raw: string): string[] {
+	const tokens: string[] = [];
+	const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+	for (const m of raw.matchAll(re)) {
+		const tok = m[1] ?? m[2] ?? m[3];
+		if (tok) tokens.push(tok);
+	}
+	return tokens;
+}
+
+export function extractScopedAddPaths(toolName: string, input: unknown): string[] | null {
+	if (toolName !== "bash" || !input || typeof input !== "object" || !("command" in input)) {
+		return null;
+	}
+	const cmd = String(input.command ?? "");
+	if (GIT_COMMIT_ALL_RE.test(cmd) || !GIT_ADD_RE.test(cmd)) return null;
+
+	const paths: string[] = [];
+	for (const m of cmd.matchAll(GIT_ADD_SEGMENT_RE)) {
+		const tokens = tokenizeArgs(m[1] ?? "");
+		let afterDoubleDash = false;
+		let segPaths = 0;
+		for (const tok of tokens) {
+			if (!afterDoubleDash && tok === "--") {
+				afterDoubleDash = true;
+				continue;
+			}
+			if (!afterDoubleDash && tok.startsWith("-")) {
+				if (tok === "-A" || tok === "--all" || tok === "-u" || tok === "--update" || tok === "-p" || tok === "--patch") {
+					return null;
+				}
+				continue;
+			}
+			if (tok === "." || tok === "./" || tok === "/" || /[*?[\]]/.test(tok)) {
+				return null;
+			}
+			paths.push(tok);
+			segPaths++;
+		}
+		if (segPaths === 0) return null;
+	}
+	return paths.length > 0 ? paths : null;
+}
+
 export function evaluateDiffReport(pkg: string, diff: AstDiffReport): GateFinding[] {
 	const findings: GateFinding[] = [];
 	const d = diff.delta;
@@ -113,22 +181,70 @@ function formatFindings(findings: GateFinding[]): string {
 	return findings.map(f => `- [${f.severity}] ${f.pkg}: ${f.message}`).join("\n");
 }
 
-async function listTouchedGoPackages(pi: ExtensionAPI, cwd: string, stagedOnly: boolean): Promise<string[]> {
+async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<string> {
+	const res = await pi.exec("git", ["rev-parse", "--show-toplevel"], { cwd: targetDir }).catch(() => ({
+		code: 1,
+		stdout: "",
+	}));
+	if (res.code === 0 && res.stdout.trim()) {
+		return res.stdout.trim();
+	}
+	return targetDir;
+}
+
+function addGoPackage(pkgs: Set<string>, repoRelPath: string): void {
+	const norm = repoRelPath.replace(/\\/g, "/").replace(/^\.\//, "");
+	if (!norm.endsWith(".go") || norm.includes("testdata/") || norm.includes("vendor/")) return;
+	pkgs.add(dirname(norm));
+}
+
+async function listGitFiles(pi: ExtensionAPI, repoRoot: string, stagedOnly: boolean): Promise<string[]> {
 	const args = stagedOnly
 		? ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]
 		: ["status", "--porcelain", "--untracked-files=all"];
-	const res = await pi.exec("git", args, { cwd }).catch(() => ({
+	const res = await pi.exec("git", args, { cwd: repoRoot }).catch(() => ({
 		code: 1,
 		stdout: "",
 	}));
 	if (res.code !== 0 || !res.stdout.trim()) return [];
-	const pkgs = new Set<string>();
+	const files: string[] = [];
 	for (const line of res.stdout.split("\n")) {
 		const rawPath = stagedOnly ? line.trim() : line.slice(3).trim();
 		const path = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop()!.trim() : rawPath;
-		if (!path.endsWith(".go") || path.includes("testdata/") || path.includes("vendor/")) continue;
-		pkgs.add(dirname(path));
+		if (path) files.push(path);
 	}
+	return files;
+}
+
+async function listTouchedGoPackages(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	targetDir: string,
+	stagedOnly: boolean,
+	scopedAddPaths: string[] | null,
+): Promise<string[]> {
+	const pkgs = new Set<string>();
+	if (scopedAddPaths && scopedAddPaths.length > 0) {
+		const stagedFiles = await listGitFiles(pi, repoRoot, true);
+		for (const file of stagedFiles) addGoPackage(pkgs, file);
+		const dirtyFiles = await listGitFiles(pi, repoRoot, false);
+		for (const rawAdd of scopedAddPaths) {
+			const rel = relative(repoRoot, resolve(targetDir, rawAdd)).replace(/\\/g, "/").replace(/\/+$/, "");
+			if (!rel || rel.startsWith("..")) continue;
+			if (rel.endsWith(".go")) {
+				addGoPackage(pkgs, rel);
+				continue;
+			}
+			const prefix = `${rel}/`;
+			for (const file of dirtyFiles) {
+				if (file === rel || file.startsWith(prefix)) addGoPackage(pkgs, file);
+			}
+		}
+		return [...pkgs].sort();
+	}
+
+	const files = await listGitFiles(pi, repoRoot, stagedOnly);
+	for (const file of files) addGoPackage(pkgs, file);
 	return [...pkgs].sort();
 }
 
@@ -162,25 +278,42 @@ export default function goQualityGate(pi: ExtensionAPI): void {
 		if (ctx.agent?.kind === "sub" || mode === "off") return;
 		if (!isGitCommitCommand(event.toolName, event.input)) return;
 
+		const targetDir = resolveTargetDir(event.toolName, event.input, ctx.cwd);
+		const repoRoot = await resolveRepoRoot(pi, targetDir);
 		const stagedOnly = usesStagedIndex(event.toolName, event.input);
-		const packages = await listTouchedGoPackages(pi, ctx.cwd, stagedOnly);
+		const scopedAddPaths = extractScopedAddPaths(event.toolName, event.input);
+		const packages = await listTouchedGoPackages(pi, repoRoot, targetDir, stagedOnly, scopedAddPaths);
 		if (packages.length === 0) return;
 
 		const findings: GateFinding[] = [];
 		for (const pkg of packages) {
-			const pkgAbs = resolve(ctx.cwd, pkg);
+			const pkgAbs = resolve(repoRoot, pkg);
 			const astArgs = ["-dir", pkgAbs, "-shallow", "-diff", "HEAD"];
 			if (stagedOnly) astArgs.push("-staged");
-			const res = await pi.exec("astcheck", astArgs, { cwd: ctx.cwd }).catch(() => ({
+			const res = await pi.exec("astcheck", astArgs, { cwd: repoRoot }).catch(err => ({
 				code: 1,
 				stdout: "",
+				stderr: err instanceof Error ? err.message : String(err),
 			}));
-			if (res.code !== 0 || !res.stdout.trim()) continue;
+			if (res.code !== 0 || !res.stdout.trim()) {
+				const stderr = "stderr" in res && typeof res.stderr === "string" ? res.stderr.trim() : "";
+				const detail = stderr || `exit code ${res.code}`;
+				findings.push({
+					pkg,
+					severity: "universal",
+					message: `astcheck failed (${detail})`,
+				});
+				continue;
+			}
 			try {
 				const diff = JSON.parse(res.stdout) as AstDiffReport;
 				findings.push(...evaluateDiffReport(pkg, diff));
 			} catch {
-				// Ignore non-JSON output gracefully so gate never bricks commits on transient errors.
+				findings.push({
+					pkg,
+					severity: "universal",
+					message: "astcheck returned unparseable JSON",
+				});
 			}
 		}
 
