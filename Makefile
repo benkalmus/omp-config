@@ -6,7 +6,7 @@ all: stow
 
 # --no-folding keeps ~/.omp/agent a real directory, so omp can write its
 # databases and caches beside the stowed files.
-stow: backup
+stow: backup install-tools
 	@for pkg in $(PACKAGES); do \
 		echo "Stowing $$pkg..."; \
 		stow -v -R --no-folding -t $(HOME) $$pkg; \

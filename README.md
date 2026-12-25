@@ -8,10 +8,9 @@ Stow package for [omp](https://omp.sh), the `oh-my-pi` coding agent. It holds th
 git clone git@github.com:benkalmus/omp-config.git
 cd omp-config
 make stow
-make install-tools
 ```
 
-`make install-tools` installs `astcheck` to `$(go env GOPATH)/bin` or `GOBIN`. Keep that directory on `PATH` so the global workflow can run `astcheck` in any repository.
+`make stow` also runs `make install-tools`, which installs `astcheck` to `$(go env GOPATH)/bin` or `GOBIN`. Keep that directory on `PATH` so the global workflow can run `astcheck` in any repository. The Go hooks also rebuild `astcheck` at session start and when `tools/astcheck` changes.
 
 ## Layout
 
@@ -168,11 +167,12 @@ curl --cacert ~/.local/share/omp-collab/caddy/pki/authorities/local/root.crt htt
 
 ## Lean implementer loop
 
-The default loop is one main session with deterministic verification gates, post-edit Go AST feedback, and a final read-only advisor. omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
+The default loop is one main session with deterministic verification gates, post-edit Go AST feedback, a sparse mid-run advisor, and a final read-only advisor. omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
 
 | Role | omp | Why |
 |---|---|---|
 | implementer | `~/.omp/agent/APPEND_SYSTEM.md` | Appended to the main session prompt. Task subagents and advisors do not receive it. |
+| mid-run advisor | `WATCHDOG.yml` | Read-only trajectory check every 45 primary turns; silent unless it sees a wrong turn. |
 | final advisor | `WATCHDOG.md` + `WATCHDOG.yml` | Read-only final review attached to the main session; runs at agent-end. |
 | critic-behavior | `agents/critic-behavior.md` | Manual read-only behavior review with `bash` for test runs; not part of the default loop. |
 | critic-style | `agents/critic-style.md` | Manual style review for repositories with a `STYLE.md`. |
@@ -184,11 +184,13 @@ omp has no `permissions` block. It restricts a task agent by its `tools` list. T
 
 ### Advisor and hooks
 
-The advisor roster defines one `Final senior code advisor` with `scope: main`, `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the review priorities live in `WATCHDOG.md`.
+The advisor roster defines two entries. The `Mid-run trajectory advisor` uses `reviewMode: turn`, `reviewInterval: 45`, `syncBacklog: off`, `maxNotesPerUpdate: 1`, and `tools: [read]`. It checks every 45 primary turns and stays silent unless it sees a clear wrong turn. The `Final senior code advisor` uses `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the final review priorities live in `WATCHDOG.md`.
 
-`omp/.omp/agent/hooks/post/astcheck-guard.ts` runs `astcheck -dir <package> -file <file>` after each Go `edit` or `write`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `make install-tools` installs `astcheck`.
+`omp/.omp/agent/hooks/post/astcheck-guard.ts` runs `astcheck -dir <package> -file <file>` after each Go `edit` or `write`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `omp/.omp/agent/hooks/post/astcheck-install.ts` uses `hooks/lib/astcheck.ts` to rebuild `astcheck` at session start and after edits to `tools/astcheck`. `make stow` also runs `make install-tools`.
 
-`omp/.omp/agent/hooks/post/tool-loop-guard.ts` stops repeated tool-call loops. It halts a turn when the same call returns the same normalized result `IDENTICAL_CALL_LIMIT` times in a row or when `UNCHANGED_RESULT_LIMIT` consecutive calls to the same tool return the same normalized result even with different arguments (excluding distinct successful silent non-search `bash` commands). On a stop it appends a `[tool-loop-guard]` note to the result, notifies the UI, and calls `ctx.abort()` so the model cannot re-issue the call. Run its tests with `node --test test/tool-loop-guard.test.ts`.
+`omp/.omp/agent/hooks/post/go-quality-gate.ts` intercepts main-session commits in Go repositories and runs `astcheck -diff HEAD`. It defaults to `strict`, which blocks universal findings such as new hotspots, pass-through wrappers, single-use structs, spaced subtests, new `nolint` directives, test skips, unused unexported functions, and `astcheck` failures. Refactor-only findings warn in `strict` mode. `/gate <advisory|strict|refactor|off>` or `OMP_GO_GATE_MODE` selects the mode.
+
+`omp/.omp/agent/hooks/post/tool-loop-guard.ts` steers repeated tool-call loops. It returns an error result when the same call returns the same normalized result `IDENTICAL_CALL_LIMIT` times in a row or when `UNCHANGED_RESULT_LIMIT` consecutive calls to the same tool return the same normalized result even with different arguments (excluding distinct successful silent non-search `bash` commands and `wait` calls). It blocks an immediate identical retry until the model changes arguments or tool. Run its tests with `node --test test/tool-loop-guard.test.ts`.
 
 ## Keybindings
 
