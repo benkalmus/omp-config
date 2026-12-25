@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import goQualityGate, {
 	evaluateDiffReport,
@@ -96,9 +99,11 @@ test("wires /gate command, advisory warnings, and strict/refactor commit blocks"
 	goQualityGate(fakePi as never);
 	const toolCall = handlers.get("tool_call")!;
 	const toolResult = handlers.get("tool_result")!;
+	const repoDir = mkdtempSync(join(tmpdir(), "go-gate-main-"));
+	mkdirSync(join(repoDir, "internal/types"), { recursive: true });
 	const notes: string[] = [];
 	const ctx = {
-		cwd: "/tmp/repo",
+		cwd: repoDir,
 		ui: { notify: (m: string) => notes.push(m) },
 	};
 
@@ -124,6 +129,7 @@ test("wires /gate command, advisory warnings, and strict/refactor commit blocks"
 	// Switch to off -> allows commit without warnings
 	await gateCmd!("off", ctx);
 	assert.equal(await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx), undefined);
+	rmSync(repoDir, { recursive: true, force: true });
 });
 
 test("resolves repo root for git -C, leading cd, and subdirectory cwd", async () => {
@@ -137,6 +143,12 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 	const badDiff = emptyDiff();
 	badDiff.delta.hotspot_count = 1;
 
+	const otherRepo = mkdtempSync(join(tmpdir(), "go-gate-other-"));
+	const mainRepo = mkdtempSync(join(tmpdir(), "go-gate-repo-"));
+	mkdirSync(join(otherRepo, "pkg/a"), { recursive: true });
+	mkdirSync(join(mainRepo, "pkg/a"), { recursive: true });
+	mkdirSync(join(mainRepo, "internal/sub"), { recursive: true });
+
 	const fakePi = {
 		registerCommand() {},
 		on(name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) {
@@ -146,8 +158,8 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 			const cwd = opts?.cwd ?? "";
 			execLog.push({ cmd, args, cwd });
 			if (cmd === "git" && args[0] === "rev-parse") {
-				if (cwd === "/tmp/other-repo") return { code: 0, stdout: "/tmp/other-repo\n" };
-				if (cwd === "/tmp/repo/internal/sub") return { code: 0, stdout: "/tmp/repo\n" };
+				if (cwd === otherRepo) return { code: 0, stdout: `${otherRepo}\n` };
+				if (cwd === join(mainRepo, "internal/sub")) return { code: 0, stdout: `${mainRepo}\n` };
 				return { code: 1, stdout: "" };
 			}
 			if (cmd === "git" && args[0] === "diff" && args[1] === "--cached") {
@@ -164,29 +176,35 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 	const toolCall = handlers.get("tool_call")!;
 	const ui = { notify() {} };
 
-	// git -C <other-repo> checks /tmp/other-repo instead of ctx.cwd
+	// git -C <other-repo> checks otherRepo instead of ctx.cwd
 	const cBlock = (await toolCall(
-		{ toolName: "bash", input: { command: "git -C /tmp/other-repo commit -m 'x'" } },
+		{ toolName: "bash", input: { command: `git -C ${otherRepo} commit -m 'x'` } },
 		{ cwd: "/tmp/unrelated", ui },
 	)) as { block?: boolean; reason?: string };
 	assert.equal(cBlock?.block, true);
 	const cAst = execLog.find(e => e.cmd === "astcheck");
-	assert.equal(cAst?.cwd, "/tmp/other-repo");
-	assert.equal(cAst?.args[1], "/tmp/other-repo/pkg/a");
+	assert.equal(cAst?.cwd, otherRepo);
+	assert.equal(cAst?.args[1], join(otherRepo, "pkg/a"));
 
 	// Subdirectory ctx.cwd resolves repo root via git rev-parse --show-toplevel
 	execLog.length = 0;
 	const subBlock = (await toolCall(
 		{ toolName: "bash", input: { command: "git commit -m 'x'" } },
-		{ cwd: "/tmp/repo/internal/sub", ui },
+		{ cwd: join(mainRepo, "internal/sub"), ui },
 	)) as { block?: boolean; reason?: string };
 	assert.equal(subBlock?.block, true);
 	const subAst = execLog.find(e => e.cmd === "astcheck");
-	assert.equal(subAst?.cwd, "/tmp/repo");
-	assert.equal(subAst?.args[1], "/tmp/repo/pkg/a");
+	assert.equal(subAst?.cwd, mainRepo);
+	assert.equal(subAst?.args[1], join(mainRepo, "pkg/a"));
+
+	rmSync(otherRepo, { recursive: true, force: true });
+	rmSync(mainRepo, { recursive: true, force: true });
 });
 
-test("scopes chained git add <file> && git commit and blocks on astcheck failure in strict mode", async () => {
+test("scopes chained git add <file> && git commit, skips deleted packages, and blocks on astcheck failure in strict mode", async () => {
+	const repoDir = mkdtempSync(join(tmpdir(), "go-gate-scoped-"));
+	mkdirSync(join(repoDir, "pkg/a"), { recursive: true });
+	mkdirSync(join(repoDir, "pkg/b"), { recursive: true });
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
 	const scannedDirs: string[] = [];
 	let failAstcheck = false;
@@ -197,13 +215,14 @@ test("scopes chained git add <file> && git commit and blocks on astcheck failure
 			handlers.set(name, fn);
 		},
 		async exec(cmd: string, args: string[]) {
-			if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: "/tmp/repo\n" };
+			if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${repoDir}\n` };
 			if (cmd === "git" && args[0] === "diff") return { code: 0, stdout: "" };
 			if (cmd === "git" && args[0] === "status") {
-				return { code: 0, stdout: " M pkg/a/clean.go\n M pkg/b/unrelated_dirty.go\n" };
+				return { code: 0, stdout: " M pkg/a/clean.go\n M pkg/b/unrelated_dirty.go\n D pkg/gone/a.go\n" };
 			}
 			if (cmd === "astcheck") {
 				scannedDirs.push(args[1]);
+				if (args[1].endsWith("/pkg/gone")) return { code: 1, stdout: "", stderr: "no such file or directory" };
 				if (failAstcheck) return { code: 1, stdout: "", stderr: "astcheck binary error" };
 				return { code: 0, stdout: JSON.stringify(emptyDiff()) };
 			}
@@ -213,14 +232,20 @@ test("scopes chained git add <file> && git commit and blocks on astcheck failure
 
 	goQualityGate(fakePi as never);
 	const toolCall = handlers.get("tool_call")!;
-	const ctx = { cwd: "/tmp/repo", ui: { notify() {} } };
+	const ctx = { cwd: repoDir, ui: { notify() {} } };
 
 	// Scoped git add only scans pkg/a and ignores unrelated dirty pkg/b
 	const okRes = await toolCall({ toolName: "bash", input: { command: "git add pkg/a/clean.go && git commit -m 'x'" } }, ctx);
 	assert.equal(okRes, undefined);
-	assert.deepEqual(scannedDirs, ["/tmp/repo/pkg/a"]);
+	assert.deepEqual(scannedDirs, [join(repoDir, "pkg/a")]);
 
-	// Failed astcheck in strict mode produces a blocking universal finding
+	// Deleting a whole package (D pkg/gone/a.go) skips missing dir instead of failing astcheck
+	scannedDirs.length = 0;
+	const delRes = await toolCall({ toolName: "bash", input: { command: "git add -A && git commit -m 'rm pkg/gone'" } }, ctx);
+	assert.equal(delRes, undefined);
+	assert.deepEqual(scannedDirs, [join(repoDir, "pkg/a"), join(repoDir, "pkg/b")]);
+
+	// Failed astcheck on an existing package in strict mode produces a blocking universal finding
 	failAstcheck = true;
 	const failRes = (await toolCall({ toolName: "bash", input: { command: "git add pkg/a/clean.go && git commit -m 'x'" } }, ctx)) as {
 		block?: boolean;
@@ -228,4 +253,6 @@ test("scopes chained git add <file> && git commit and blocks on astcheck failure
 	};
 	assert.equal(failRes?.block, true);
 	assert.match(failRes?.reason ?? "", /astcheck failed \(astcheck binary error\)/);
+
+	rmSync(repoDir, { recursive: true, force: true });
 });
