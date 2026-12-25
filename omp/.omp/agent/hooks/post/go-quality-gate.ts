@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 
 const GATE_TAG = "[go-quality-gate]";
@@ -195,15 +195,23 @@ function formatFindings(findings: GateFinding[]): string {
 	return findings.map(f => `- [${f.severity}] ${f.pkg}: ${f.message}`).join("\n");
 }
 
+function canonicalize(p: string): string {
+	try {
+		return realpathSync(p);
+	} catch {
+		return resolve(p);
+	}
+}
+
 async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<string> {
 	const res = await pi.exec("git", ["rev-parse", "--show-toplevel"], { cwd: targetDir }).catch(() => ({
 		code: 1,
 		stdout: "",
 	}));
 	if (res.code === 0 && res.stdout.trim()) {
-		return res.stdout.trim();
+		return canonicalize(res.stdout.trim());
 	}
-	return targetDir;
+	return canonicalize(targetDir);
 }
 
 function addGoPackage(pkgs: Set<string>, repoRelPath: string): void {
@@ -239,12 +247,19 @@ async function listTouchedGoPackages(
 ): Promise<string[]> {
 	const pkgs = new Set<string>();
 	if (scopedAddPaths && scopedAddPaths.length > 0) {
-		const stagedFiles = await listGitFiles(pi, repoRoot, true);
+		const canonRoot = canonicalize(repoRoot);
+		const canonTarget = canonicalize(targetDir);
+		const stagedFiles = await listGitFiles(pi, canonRoot, true);
 		for (const file of stagedFiles) addGoPackage(pkgs, file);
-		const dirtyFiles = await listGitFiles(pi, repoRoot, false);
+		const dirtyFiles = await listGitFiles(pi, canonRoot, false);
+		let fellOutsideRoot = false;
 		for (const rawAdd of scopedAddPaths) {
-			const rel = relative(repoRoot, resolve(targetDir, rawAdd)).replace(/\\/g, "/").replace(/\/+$/, "");
-			if (!rel || rel.startsWith("..")) continue;
+			const resolvedAdd = resolve(canonTarget, rawAdd);
+			const rel = relative(canonRoot, resolvedAdd).replace(/\\/g, "/").replace(/\/+$/, "");
+			if (!rel || rel.startsWith("..")) {
+				fellOutsideRoot = true;
+				break;
+			}
 			if (rel.endsWith(".go")) {
 				addGoPackage(pkgs, rel);
 				continue;
@@ -253,6 +268,9 @@ async function listTouchedGoPackages(
 			for (const file of dirtyFiles) {
 				if (file === rel || file.startsWith(prefix)) addGoPackage(pkgs, file);
 			}
+		}
+		if (fellOutsideRoot) {
+			for (const file of dirtyFiles) addGoPackage(pkgs, file);
 		}
 		return [...pkgs].sort();
 	}

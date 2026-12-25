@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -158,8 +158,8 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 	const badDiff = emptyDiff();
 	badDiff.delta.hotspot_count = 1;
 
-	const otherRepo = mkdtempSync(join(tmpdir(), "go-gate-other-"));
-	const mainRepo = mkdtempSync(join(tmpdir(), "go-gate-repo-"));
+	const otherRepo = realpathSync(mkdtempSync(join(tmpdir(), "go-gate-other-")));
+	const mainRepo = realpathSync(mkdtempSync(join(tmpdir(), "go-gate-repo-")));
 	mkdirSync(join(otherRepo, "pkg/a"), { recursive: true });
 	mkdirSync(join(mainRepo, "pkg/a"), { recursive: true });
 	mkdirSync(join(mainRepo, "internal/sub"), { recursive: true });
@@ -217,7 +217,7 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 });
 
 test("scopes chained git add <file> && git commit, skips deleted packages, and blocks on astcheck failure in strict mode", async () => {
-	const repoDir = mkdtempSync(join(tmpdir(), "go-gate-scoped-"));
+	const repoDir = realpathSync(mkdtempSync(join(tmpdir(), "go-gate-scoped-")));
 	mkdirSync(join(repoDir, "pkg/a"), { recursive: true });
 	mkdirSync(join(repoDir, "pkg/b"), { recursive: true });
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
@@ -270,4 +270,46 @@ test("scopes chained git add <file> && git commit, skips deleted packages, and b
 	assert.match(failRes?.reason ?? "", /astcheck failed \(astcheck binary error\)/);
 
 	rmSync(repoDir, { recursive: true, force: true });
+});
+
+test("scoped git add does not fail open when ctx.cwd goes through a symlink", async () => {
+	const base = mkdtempSync(join(tmpdir(), "go-gate-sym-"));
+	const realRepo = realpathSync(base) + "/real-repo";
+	const linkRepo = join(base, "link-repo");
+	mkdirSync(join(realRepo, "pkg/a"), { recursive: true });
+	symlinkSync(realRepo, linkRepo);
+
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+	const scannedDirs: string[] = [];
+	const badDiff = emptyDiff();
+	badDiff.delta.hotspot_count = 1;
+
+	const fakePi = {
+		registerCommand() {},
+		on(name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) {
+			handlers.set(name, fn);
+		},
+		async exec(cmd: string, args: string[]) {
+			// Mimics macOS /tmp -> /private/tmp: git rev-parse returns realRepo while ctx.cwd is linkRepo
+			if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${realRepo}\n` };
+			if (cmd === "git" && args[0] === "diff") return { code: 0, stdout: "" };
+			if (cmd === "git" && args[0] === "status") return { code: 0, stdout: " M pkg/a/foo.go\n" };
+			if (cmd === "astcheck") {
+				scannedDirs.push(args[1]);
+				return { code: 0, stdout: JSON.stringify(badDiff) };
+			}
+			return { code: 1, stdout: "" };
+		},
+	};
+
+	goQualityGate(fakePi as never);
+	const toolCall = handlers.get("tool_call")!;
+	const res = (await toolCall(
+		{ toolName: "bash", input: { command: "git add pkg/a/foo.go && git commit -m 'x'" } },
+		{ cwd: linkRepo, ui: { notify() {} } },
+	)) as { block?: boolean; reason?: string };
+
+	assert.equal(res?.block, true);
+	assert.deepEqual(scannedDirs, [join(realRepo, "pkg/a")]);
+	rmSync(base, { recursive: true, force: true });
 });
