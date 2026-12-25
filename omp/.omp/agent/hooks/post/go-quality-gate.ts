@@ -3,7 +3,8 @@ import { dirname, resolve } from "node:path";
 
 const GATE_TAG = "[go-quality-gate]";
 const GIT_COMMIT_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b/;
-const GIT_COMMIT_ALL_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b[^\n]*(?:\s-[a-zA-Z]*a\b|\s--all\b)/;
+const GIT_COMMIT_ALL_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b[^\n]*(?:\s-[a-zA-Z]*a[a-zA-Z]*\b|\s--all\b)/;
+const GIT_ADD_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*add\b/;
 const EVAL_COMMIT_RE = /\.commit\s*\(/;
 
 export type GateMode = "advisory" | "strict" | "refactor" | "off";
@@ -60,7 +61,11 @@ export function usesStagedIndex(toolName: string, input: unknown): boolean {
 	if (toolName !== "bash" || !input || typeof input !== "object" || !("command" in input)) {
 		return false;
 	}
-	return !GIT_COMMIT_ALL_RE.test(String(input.command ?? ""));
+	const cmd = String(input.command ?? "");
+	if (GIT_COMMIT_ALL_RE.test(cmd) || GIT_ADD_RE.test(cmd)) {
+		return false;
+	}
+	return true;
 }
 
 export function evaluateDiffReport(pkg: string, diff: AstDiffReport): GateFinding[] {
@@ -128,7 +133,7 @@ async function listTouchedGoPackages(pi: ExtensionAPI, cwd: string, stagedOnly: 
 }
 
 export default function goQualityGate(pi: ExtensionAPI): void {
-	let mode: GateMode = "advisory";
+	let mode: GateMode = "strict";
 	let pendingAdvisory: string | null = null;
 
 	pi.registerCommand("gate", {

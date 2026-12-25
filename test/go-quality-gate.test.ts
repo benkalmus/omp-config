@@ -5,6 +5,7 @@ import goQualityGate, {
 	isGitCommitCommand,
 	parseGateMode,
 	shouldBlock,
+	usesStagedIndex,
 	type AstDiffReport,
 } from "../omp/.omp/agent/hooks/post/go-quality-gate.ts";
 
@@ -33,6 +34,9 @@ test("detects git commit commands across bash and eval", () => {
 	assert.equal(isGitCommitCommand("eval", { code: "await d.commit('feat: x')" }), true);
 	assert.equal(isGitCommitCommand("bash", { command: "git status --short" }), false);
 	assert.equal(isGitCommitCommand("read", { path: "main.go" }), false);
+	assert.equal(usesStagedIndex("bash", { command: "git commit -m 'msg'" }), true);
+	assert.equal(usesStagedIndex("bash", { command: "git add foo.go && git commit -m 'msg'" }), false);
+	assert.equal(usesStagedIndex("bash", { command: "git commit -am 'msg'" }), false);
 });
 
 test("evaluates universal and refactor findings accurately by mode", () => {
@@ -96,7 +100,17 @@ test("wires /gate command, advisory warnings, and strict/refactor commit blocks"
 		ui: { notify: (m: string) => notes.push(m) },
 	};
 
-	// Default mode is advisory: does not block, injects warning on tool_result
+	// Default mode is strict: blocks commit on universal finding and passes -staged to astcheck
+	const strictBlock = (await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx)) as {
+		block?: boolean;
+		reason?: string;
+	};
+	assert.equal(strictBlock?.block, true);
+	assert.match(strictBlock?.reason ?? "", /Blocked git commit in "strict" mode/);
+	assert.ok(astcheckCalls.length >= 1 && astcheckCalls.every(args => args.includes("-staged")));
+
+	// Switch to advisory -> does not block, injects warning on tool_result
+	await gateCmd!("advisory", ctx);
 	const advBlock = await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx);
 	assert.equal(advBlock, undefined);
 	const advRes = (await toolResult({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx)) as {
@@ -104,16 +118,6 @@ test("wires /gate command, advisory warnings, and strict/refactor commit blocks"
 	};
 	assert.match(advRes?.additionalContext ?? "", /Advisory findings \(mode=advisory\)/);
 	assert.match(advRes?.additionalContext ?? "", /new \/\/nolint/);
-
-	// Switch to strict -> blocks commit on universal finding and passes -staged to astcheck
-	await gateCmd!("strict", ctx);
-	const strictBlock = (await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx)) as {
-		block?: boolean;
-		reason?: string;
-	};
-	assert.equal(strictBlock?.block, true);
-	assert.match(strictBlock?.reason ?? "", /Blocked git commit in "strict" mode/);
-	assert.ok(astcheckCalls.length >= 2 && astcheckCalls.every(args => args.includes("-staged")));
 
 	// Switch to off -> allows commit without warnings
 	await gateCmd!("off", ctx);
