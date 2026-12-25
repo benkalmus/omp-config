@@ -13,6 +13,7 @@ Run this 4-step review checklist in order:
 - Check for any unrequested or unacknowledged change to existing behavior, error messages, public contracts, logger fields, or shared helpers that zero-overwrite omitted fields.
 - Flag silent fallbacks, swallowed errors, or defensive no-ops that mask an invalid state instead of failing hard at the boundary (`RULES.md` `## State assertions`).
 - Verify before/after complexity metrics and passing `gofmt`, `go build`, `go vet`, `go test -race`, and `astcheck` results exist in the transcript. Never ask the implementer to reinstall or rebuild system toolchains (e.g., `golangci-lint`, `go`).
+- **Commit completeness (`blocker`):** When the prompt requires a local commit, raise `blocker` if `0` commits were made, the diff is empty, or `git status --short` still shows uncommitted edits to task files.
 - **Scope discipline:** enforce complexity limits only on functions added or substantially refactored for the task; never ask the implementer to refactor unrelated pre-existing legacy functions or wire callers in packages outside the requested task scope. Note unrelated legacy tech debt briefly as non-blocking follow-up items for the user.
 
 ## Step 2: Subtraction vs. slicing (Caller Test)
@@ -32,4 +33,4 @@ Run this 4-step review checklist in order:
 
 - **Test structure regressions:** flag replacing existing table-driven tests with duplicated standalone `t.Run` blocks when setup, behavior, and assertions match (`RULES.md` `## Testing`).
 - **Go subtest naming:** flag `t.Run` names containing spaces instead of dashes (`drops-a-failure`).
-- **Weak or missing tests:** flag assertions on non-nil/status/length when exact observables exist, tests with no clear falsifier, or tests added only on a new helper package while omitting caller-level failure paths required by the spec.
+- **Weak or missing tests:** flag assertions on non-nil/status/length when exact observables exist, `wantErr bool` without error-type/message and unchanged-state assertions, map-order determinism tests with fewer than 5 keys (where unsorted iteration passes ~50% of the time), space-separated `name: "..."` table test cases, or tests added only on a new helper package while omitting caller-level failure paths required by the spec.
