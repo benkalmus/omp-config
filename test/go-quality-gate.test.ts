@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import goQualityGate, {
+	evaluateCombinedRefactorDelta,
 	evaluateDiffReport,
 	extractScopedAddPaths,
 	isGitCommitCommand,
@@ -51,12 +52,26 @@ test("evaluates universal and refactor findings accurately by mode", () => {
 	const growthOnly = emptyDiff();
 	growthOnly.delta.production_lines = 25;
 	growthOnly.delta.total_cognitive = 4;
-	const growthFindings = evaluateDiffReport("internal/types", growthOnly);
+	const growthFindings = evaluateCombinedRefactorDelta([{ pkg: "internal/types", diff: growthOnly }]);
 	assert.equal(growthFindings.length, 2);
 	assert.equal(shouldBlock("advisory", growthFindings), false);
 	assert.equal(shouldBlock("strict", growthFindings), false);
 	assert.equal(shouldBlock("refactor", growthFindings), true);
 	assert.equal(shouldBlock("off", growthFindings), false);
+
+	// Cross-package subtraction: +30 in shared pkg offset by -35 in caller pkg passes refactor mode
+	const sharedPkg = emptyDiff();
+	sharedPkg.delta.production_lines = 30;
+	sharedPkg.delta.total_cognitive = 6;
+	const callerPkg = emptyDiff();
+	callerPkg.delta.production_lines = -35;
+	callerPkg.delta.total_cognitive = -12;
+	const combinedFindings = evaluateCombinedRefactorDelta([
+		{ pkg: "pkg/shared", diff: sharedPkg },
+		{ pkg: "pkg/caller", diff: callerPkg },
+	]);
+	assert.equal(combinedFindings.length, 0);
+	assert.equal(shouldBlock("refactor", combinedFindings), false);
 
 	const shortcut = emptyDiff();
 	shortcut.delta.hotspot_count = 1;
