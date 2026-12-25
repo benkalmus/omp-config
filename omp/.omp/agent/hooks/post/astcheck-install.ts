@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { ensureAstcheck } from "../lib/astcheck";
+import { ensureAstcheck } from "../lib/astcheck.ts";
 
 function touchesAstcheckSource(input: unknown): boolean {
 	if (!input || typeof input !== "object") return false;

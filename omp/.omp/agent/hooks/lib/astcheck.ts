@@ -8,7 +8,7 @@ const FAILED_PREFIX = "[astcheck-install]";
 function findSourceDir(): string | null {
 	let dir: string;
 	try {
-		dir = realpathSync(dirname(fileURLToPath(import.meta.url)));
+		dir = dirname(realpathSync(fileURLToPath(import.meta.url)));
 	} catch {
 		return null;
 	}
