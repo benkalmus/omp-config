@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import goQualityGate, {
 	evaluateDiffReport,
+	extractScopedAddPaths,
 	isGitCommitCommand,
 	parseGateMode,
+	resolveTargetDir,
 	shouldBlock,
 	usesStagedIndex,
 	type AstDiffReport,
@@ -122,4 +124,108 @@ test("wires /gate command, advisory warnings, and strict/refactor commit blocks"
 	// Switch to off -> allows commit without warnings
 	await gateCmd!("off", ctx);
 	assert.equal(await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx), undefined);
+});
+
+test("resolves repo root for git -C, leading cd, and subdirectory cwd", async () => {
+	assert.equal(resolveTargetDir("bash", { command: "git -C ../other commit -m 'x'" }, "/tmp/base/sub"), "/tmp/base/other");
+	assert.equal(resolveTargetDir("bash", { command: "cd worktree && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/worktree");
+	assert.deepEqual(extractScopedAddPaths("bash", { command: "git add pkg/a/foo.go && git commit -m 'x'" }), ["pkg/a/foo.go"]);
+	assert.equal(extractScopedAddPaths("bash", { command: "git add -A && git commit -m 'x'" }), null);
+
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+	const execLog: Array<{ cmd: string; args: string[]; cwd: string }> = [];
+	const badDiff = emptyDiff();
+	badDiff.delta.hotspot_count = 1;
+
+	const fakePi = {
+		registerCommand() {},
+		on(name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) {
+			handlers.set(name, fn);
+		},
+		async exec(cmd: string, args: string[], opts?: { cwd?: string }) {
+			const cwd = opts?.cwd ?? "";
+			execLog.push({ cmd, args, cwd });
+			if (cmd === "git" && args[0] === "rev-parse") {
+				if (cwd === "/tmp/other-repo") return { code: 0, stdout: "/tmp/other-repo\n" };
+				if (cwd === "/tmp/repo/internal/sub") return { code: 0, stdout: "/tmp/repo\n" };
+				return { code: 1, stdout: "" };
+			}
+			if (cmd === "git" && args[0] === "diff" && args[1] === "--cached") {
+				return { code: 0, stdout: "pkg/a/a.go\n" };
+			}
+			if (cmd === "astcheck") {
+				return { code: 0, stdout: JSON.stringify(badDiff) };
+			}
+			return { code: 1, stdout: "" };
+		},
+	};
+
+	goQualityGate(fakePi as never);
+	const toolCall = handlers.get("tool_call")!;
+	const ui = { notify() {} };
+
+	// git -C <other-repo> checks /tmp/other-repo instead of ctx.cwd
+	const cBlock = (await toolCall(
+		{ toolName: "bash", input: { command: "git -C /tmp/other-repo commit -m 'x'" } },
+		{ cwd: "/tmp/unrelated", ui },
+	)) as { block?: boolean; reason?: string };
+	assert.equal(cBlock?.block, true);
+	const cAst = execLog.find(e => e.cmd === "astcheck");
+	assert.equal(cAst?.cwd, "/tmp/other-repo");
+	assert.equal(cAst?.args[1], "/tmp/other-repo/pkg/a");
+
+	// Subdirectory ctx.cwd resolves repo root via git rev-parse --show-toplevel
+	execLog.length = 0;
+	const subBlock = (await toolCall(
+		{ toolName: "bash", input: { command: "git commit -m 'x'" } },
+		{ cwd: "/tmp/repo/internal/sub", ui },
+	)) as { block?: boolean; reason?: string };
+	assert.equal(subBlock?.block, true);
+	const subAst = execLog.find(e => e.cmd === "astcheck");
+	assert.equal(subAst?.cwd, "/tmp/repo");
+	assert.equal(subAst?.args[1], "/tmp/repo/pkg/a");
+});
+
+test("scopes chained git add <file> && git commit and blocks on astcheck failure in strict mode", async () => {
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+	const scannedDirs: string[] = [];
+	let failAstcheck = false;
+
+	const fakePi = {
+		registerCommand() {},
+		on(name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) {
+			handlers.set(name, fn);
+		},
+		async exec(cmd: string, args: string[]) {
+			if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: "/tmp/repo\n" };
+			if (cmd === "git" && args[0] === "diff") return { code: 0, stdout: "" };
+			if (cmd === "git" && args[0] === "status") {
+				return { code: 0, stdout: " M pkg/a/clean.go\n M pkg/b/unrelated_dirty.go\n" };
+			}
+			if (cmd === "astcheck") {
+				scannedDirs.push(args[1]);
+				if (failAstcheck) return { code: 1, stdout: "", stderr: "astcheck binary error" };
+				return { code: 0, stdout: JSON.stringify(emptyDiff()) };
+			}
+			return { code: 1, stdout: "" };
+		},
+	};
+
+	goQualityGate(fakePi as never);
+	const toolCall = handlers.get("tool_call")!;
+	const ctx = { cwd: "/tmp/repo", ui: { notify() {} } };
+
+	// Scoped git add only scans pkg/a and ignores unrelated dirty pkg/b
+	const okRes = await toolCall({ toolName: "bash", input: { command: "git add pkg/a/clean.go && git commit -m 'x'" } }, ctx);
+	assert.equal(okRes, undefined);
+	assert.deepEqual(scannedDirs, ["/tmp/repo/pkg/a"]);
+
+	// Failed astcheck in strict mode produces a blocking universal finding
+	failAstcheck = true;
+	const failRes = (await toolCall({ toolName: "bash", input: { command: "git add pkg/a/clean.go && git commit -m 'x'" } }, ctx)) as {
+		block?: boolean;
+		reason?: string;
+	};
+	assert.equal(failRes?.block, true);
+	assert.match(failRes?.reason ?? "", /astcheck failed \(astcheck binary error\)/);
 });
