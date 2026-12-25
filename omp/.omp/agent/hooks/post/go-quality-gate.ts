@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { existsSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 
 const GATE_TAG = "[go-quality-gate]";
@@ -288,6 +289,7 @@ export default function goQualityGate(pi: ExtensionAPI): void {
 		const findings: GateFinding[] = [];
 		for (const pkg of packages) {
 			const pkgAbs = resolve(repoRoot, pkg);
+			if (!existsSync(pkgAbs)) continue;
 			const astArgs = ["-dir", pkgAbs, "-shallow", "-diff", "HEAD"];
 			if (stagedOnly) astArgs.push("-staged");
 			const res = await pi.exec("astcheck", astArgs, { cwd: repoRoot }).catch(err => ({
