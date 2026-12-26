@@ -117,171 +117,109 @@ providers:
     apiKey: noop
     compat:
       supportsDeveloperRole: false
-    models:
-      - id: ornith-1.0
-        name: ornith-1.0
+    discovery:
+      type: proxy
+    modelOverrides:
+      ornith-1.0:
         reasoning: false
-        input: [text]
-        contextWindow: 80000
         maxTokens: 10000
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: qwen4-unbound-llamacpp
-        name: Qwen4 35B-A3B Unbound v1.1 (llama.cpp, vision)
+      qwen4-unbound-llamacpp:
         reasoning: true
-        input: [text, image]
-        contextWindow: 393216
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: qwen4-unbound-llamacpp-text
-        name: Qwen4 35B-A3B Unbound v1.1 (llama.cpp, text)
+      qwen4-unbound-llamacpp-text:
         reasoning: true
-        input: [text]
-        contextWindow: 393216
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: qwen4-35b-a3b-balanced
-        name: Qwen4 35B-A3B Unbound v1.1 Balanced (Strata)
+      qwen4-35b-a3b-balanced:
         reasoning: true
-        input: [text]
-        contextWindow: 358400
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: inkling2mini-llamacpp
-        name: Inkling2Mini (llama.cpp, vision)
+      inkling2mini-llamacpp:
         reasoning: true
-        input: [text, image]
-        contextWindow: 204800
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: inkling2mini-llamacpp-text
-        name: Inkling2Mini (llama.cpp, text)
+      inkling2mini-llamacpp-text:
         reasoning: true
-        input: [text]
-        contextWindow: 262144
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: tess-4.5-llamacpp
-        name: Tess 4.5 26B A3B (llama.cpp, vision)
+      tess-4.5-llamacpp:
         reasoning: true
-        input: [text, image]
-        contextWindow: 262144
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: tess-4.5-llamacpp-text
-        name: Tess 4.5 26B A3B (llama.cpp, text)
+      tess-4.5-llamacpp-text:
         reasoning: true
-        input: [text]
-        contextWindow: 262144
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: tess-4.5-strata
-        name: Tess 4.5 26B A3B (Strata, vision)
+      tess-4.5-strata:
         reasoning: true
-        input: [text, image]
-        contextWindow: 262144
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: tess-4.5-strata-text
-        name: Tess 4.5 26B A3B (Strata, text)
+      tess-4.5-strata-text:
         reasoning: true
-        input: [text]
-        contextWindow: 262144
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: qwen3.5-4b-advisor
-        name: Qwen3.5 4B Advisor (local)
+      qwen3.5-4b-advisor:
         reasoning: true
-        input: [text]
-        contextWindow: 65536
         maxTokens: 8192
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: low
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: muse-glimmer-1.5-strata
-        name: Muse Glimmer 1.5 30B (Strata)
+      muse-glimmer-1.5-strata:
         reasoning: true
-        input: [text]
-        contextWindow: 524288
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: muse-glimmer-1.5-llamacpp
-        name: Muse Glimmer 1.5 30B (llama.cpp)
+      muse-glimmer-1.5-llamacpp:
         reasoning: true
-        input: [text]
-        contextWindow: 524288
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: flint-1.1-llamacpp
-        name: Flint 1.1 40B-A2.5B (llama.cpp)
+      flint-1.1-llamacpp:
         reasoning: true
-        input: [text]
-        contextWindow: 262144
         maxTokens: 32768
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: flint-1.1-polystrata
-        name: Flint 1.1 40B-A2.5B (PolyStrata)
+      flint-1.1-polystrata:
         reasoning: true
-        input: [text]
-        contextWindow: 65536
         maxTokens: 32768
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      - id: inkling2mini-strata
-        name: Inkling2Mini (Strata)
+      inkling2mini-strata:
         reasoning: true
-        input: [text]
-        contextWindow: 393216
         maxTokens: 32768
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   shared-speech:
     baseUrl: http://100.64.0.1:8002/v1
     apiKey: speaches-local
