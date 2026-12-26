@@ -103,6 +103,7 @@ autolearn:
 compaction:
   experimentalContextManagement: true
   thresholdPercent: 75
+  idleEnabled: false
 dev:
   autoqaConsent: denied
 memory:
