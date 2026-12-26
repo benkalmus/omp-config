@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 
 export const IDENTICAL_CALL_LIMIT = 4;
 export const UNCHANGED_RESULT_LIMIT = 6;
+export const BLOCKED_RETRY_LIMIT = 2;
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
 
@@ -13,6 +14,7 @@ interface GuardState {
 	unchangedKey: string;
 	unchangedCount: number;
 	blockedCallKey: string;
+	blockedRetries: number;
 }
 
 interface ToolObservation {
@@ -35,6 +37,7 @@ export function createGuardState(): GuardState {
 		unchangedKey: "",
 		unchangedCount: 0,
 		blockedCallKey: "",
+		blockedRetries: 0,
 	};
 }
 
@@ -48,6 +51,7 @@ function resetCounters(state: GuardState): void {
 export function resetGuardState(state: GuardState, sessionId = ""): void {
 	state.sessionId = sessionId;
 	state.blockedCallKey = "";
+	state.blockedRetries = 0;
 	resetCounters(state);
 }
 
@@ -120,6 +124,7 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 		const count = state.identicalCount;
 		resetCounters(state);
 		state.blockedCallKey = callKey;
+		state.blockedRetries = 0;
 		return {
 			stop: true,
 			notice: `${observation.toolName} repeated the same call with the same result ${count} times in a row`,
@@ -129,6 +134,7 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 		const count = state.unchangedCount;
 		resetCounters(state);
 		state.blockedCallKey = callKey;
+		state.blockedRetries = 0;
 		return {
 			stop: true,
 			notice: `${observation.toolName} returned the same result ${count} consecutive times with different arguments`,
@@ -149,12 +155,20 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 
 		const key = callKeyFor(event.toolName, event.input);
 		if (key === state.blockedCallKey) {
-			return {
-				block: true,
-				reason: `${GUARD_TAG} Blocked another identical "${event.toolName}" call. Change arguments, inspect the failure, or use a different tool to continue.`,
-			};
+			state.blockedRetries += 1;
+			const stop = state.blockedRetries >= BLOCKED_RETRY_LIMIT;
+			const reason = stop
+				? `${GUARD_TAG} Stopped the turn: "${event.toolName}" was called with the same arguments again after the loop guard blocked it. The result cannot change; report the blocker to the user instead of retrying.`
+				: `${GUARD_TAG} Blocked another identical "${event.toolName}" call. The result cannot change. Change arguments, use a different tool, or end the turn and report the blocker.`;
+			if (stop) {
+				state.blockedRetries = 0;
+				if (ctx.hasUI) ctx.ui.notify(reason, "error");
+				ctx.abort();
+			}
+			return { block: true, reason };
 		}
 		state.blockedCallKey = "";
+		state.blockedRetries = 0;
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
@@ -169,7 +183,7 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		});
 		if (!decision.stop || !decision.notice) return;
 
-		const notice = `${GUARD_TAG} Repeated tool-call loop detected: ${decision.notice}. Do not repeat this call; change your approach, arguments, or tool and continue.`;
+		const notice = `${GUARD_TAG} Repeated tool-call loop detected: ${decision.notice}. Do not repeat this call; change your approach, arguments, or tool. Repeating it will stop the turn.`;
 		const noteBlock = { type: "text", text: `\n${notice}` };
 		const content = Array.isArray(event.content) ? [...event.content, noteBlock] : [noteBlock];
 		if (ctx.hasUI) ctx.ui.notify(notice, "warning");

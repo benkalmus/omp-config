@@ -177,7 +177,7 @@ test("wait calls are ignored by loop guard", () => {
 	}
 });
 
-test("hook steers without aborting and blocks an immediate identical retry until strategy changes", async () => {
+test("hook steers, blocks an identical retry, then stops the turn when it repeats", async () => {
 	const handlers = new Map<string, (event: unknown, ctx: TestContext) => Promise<unknown> | unknown>();
 	const pi = {
 		on(name: string, handler: (event: unknown, ctx: TestContext) => Promise<unknown> | unknown) {
@@ -221,15 +221,25 @@ test("hook steers without aborting and blocks an immediate identical retry until
 	assert.deepEqual(aborted, []);
 	assert.equal(result.isError, true);
 	assert.match(result.additionalContext, /\[tool-loop-guard\]/);
-	assert.match(result.content.at(-1)?.text ?? "", /\[tool-loop-guard\]/);
+	assert.match(result.content.at(-1)?.text ?? "", /Repeating it will stop the turn/);
 	assert.equal(notices.length, 1);
 	assert.equal(notices[0][1], "warning");
 
-	// Immediate identical retry is blocked; switching arguments clears the block so the model resumes.
+	// First identical retry is blocked with guidance and one more chance to switch.
 	const blocked = (await onToolCall({ toolName: "bash", input: { command: "find /tmp -name '*.sock'" } }, ctx)) as { block?: boolean; reason?: string };
 	assert.equal(blocked?.block, true);
-	assert.match(blocked?.reason ?? "", /\[tool-loop-guard\]/);
+	assert.match(blocked?.reason ?? "", /Blocked another identical/);
+	assert.deepEqual(aborted, []);
 
+	// A second identical retry ignores the steer, so the guard stops the turn.
+	const stopped = (await onToolCall({ toolName: "bash", input: { command: "find /tmp -name '*.sock'" } }, ctx)) as { block?: boolean; reason?: string };
+	assert.equal(stopped?.block, true);
+	assert.match(stopped?.reason ?? "", /Stopped the turn/);
+	assert.deepEqual(aborted, ["aborted"]);
+	assert.equal(notices.length, 2);
+	assert.equal(notices[1][1], "error");
+
+	// The block holds for the stopped call; switching arguments clears it.
 	const resumed = await onToolCall({ toolName: "bash", input: { command: "ls /tmp" } }, ctx);
 	assert.equal(resumed, undefined);
 });
