@@ -252,5 +252,5 @@ providers:
         name: Qwen3-TTS 1.7B (CachyOS)
         kind: tts
         api: openai-speech
-        voice: aiden
+        voice: ryan
         speechFormats: [wav]

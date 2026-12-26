@@ -8,6 +8,7 @@ const PROXY_URL = "http://100.64.0.1:8003/v1/audio/speech";
 const PHRASES = ["Working on it.", "Still looking into it."];
 const FIRST_DELAY_MS = 1800;
 const REPEAT_DELAY_MS = 20000;
+const VOICE = "ryan";
 const CACHE_DIR = join(homedir(), ".cache", "omp-voice-progress");
 
 function speechEnabled(): boolean {
@@ -32,7 +33,7 @@ function speechEnabled(): boolean {
 async function synthesize(phrase: string): Promise<string> {
 	const path = join(
 		CACHE_DIR,
-		`${phrase.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.wav`,
+		`${VOICE}-${phrase.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.wav`,
 	);
 	if (existsSync(path)) return path;
 	await mkdir(CACHE_DIR, { recursive: true });
@@ -41,7 +42,7 @@ async function synthesize(phrase: string): Promise<string> {
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({
 			input: phrase,
-			voice: "aiden",
+			voice: VOICE,
 			response_format: "wav",
 		}),
 	});
