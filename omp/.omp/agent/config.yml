@@ -89,7 +89,7 @@ collab:
   webUrl: https://100.64.0.1:8443
   autoStart: "off"
 stt:
-  enabled: true
+  enabled: false
   submitTrigger: never
 speech:
   enabled: false
