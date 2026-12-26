@@ -27,9 +27,15 @@ astGrep:
 advisor:
   enabled: true
 symbolPreset: nerd
+# TODO: re-enable recap and composer predictions once upstream lets them use smol.
+# composer predictions: https://github.com/can1357/oh-my-pi/pull/24030
+# recap has no model selector upstream; it runs on the session model.
 composer:
   shape: pi
   tokenRate: false
+  predictions: false
+recap:
+  enabled: false
 theme:
   dark: titanium
   light: light
