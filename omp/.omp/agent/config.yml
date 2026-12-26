@@ -141,8 +141,8 @@ modelPresets:
     defaultThinkingLevel: auto
   local-qwen4-strata:
     modelRoles:
-      default: llama-cpp/qwen4-35b-a3b-balanced
-      slow: llama-cpp/qwen4-35b-a3b-balanced
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
