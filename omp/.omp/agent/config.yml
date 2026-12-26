@@ -40,6 +40,7 @@ statusLine:
   transparent: false
   compactThinkingLevel: false
   showHookStatus: true
+autoResume: true
 completion:
   notify: "off"
 bash:
