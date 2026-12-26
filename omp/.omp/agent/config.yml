@@ -101,9 +101,13 @@ speech:
 autolearn:
   enabled: true
 compaction:
-  experimentalContextManagement: true
-  thresholdPercent: 75
+  experimentalContextManagement: false
+  thresholdPercent: 70
   idleEnabled: false
+  asyncEnabled: true
+  autoContinue: true
+display:
+  collapseCompacted: false
 dev:
   autoqaConsent: denied
 memory:
