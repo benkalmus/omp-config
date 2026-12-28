@@ -27,7 +27,7 @@ advisors:
       Focus on high-signal senior engineering defects, especially those static checks miss:
       1. Behavioral fidelity & no silent fallbacks: unrequested behavior changes, swallowed errors, or defensive fallbacks masking bugs.
       2. Code elegance & subtraction: sentinel-string overloading (e.g. key == "" as a mode flag), boolean mode flags branching across one helper instead of two small functions, two names for one concept, or one-caller forwarding wrappers.
-      3. Test quality & style: breaking table-driven tests into duplicated t.Run blocks, spaces in t.Run names, weak assertions (e.g. assert.Same / require.Error without checking resulting fields or unchanged state on error), or leaving caller-level failure-path test files untouched when the spec requires them.
+      3. Test quality & style: breaking table-driven tests into duplicated t.Run blocks or pytest parametrize tables, spaces in t.Run names or parametrize ids, weak assertions (e.g. assert.Same / require.Error / bare truthiness without checking resulting fields or unchanged state on error), new skip/xfail/noqa/type-ignore suppressions, or leaving caller-level failure-path test files untouched when the spec requires them.
       4. Commit completeness: if the task requires a local commit and 0 commits were made or task files remain uncommitted, raise `blocker`.
       Cite exact file:line and the smallest concrete fix. Stay silent when clean.
       Raise `concern` for concrete elegance, behavioral, or test defects so the implementer fixes them in one continuation; raise `blocker` for broken contracts, missing requirements, or uncommitted work.

@@ -4,6 +4,8 @@ PACKAGES := omp
 
 all: stow
 
+TOOLS_BIN := $(shell bin=$$(go env GOBIN); echo "$${bin:-$$(go env GOPATH)/bin}")
+
 # --no-folding keeps ~/.omp/agent a real directory, so omp can write its
 # databases and caches beside the stowed files.
 stow: backup install-tools
@@ -39,6 +41,7 @@ unstow:
 
 install-tools:
 	go -C tools/astcheck install .
+	install -Dm755 tools/pycheck/pycheck.py "$(TOOLS_BIN)/pycheck"
 
 collab:
 	./tools/build-collab.sh

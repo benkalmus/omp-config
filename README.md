@@ -10,7 +10,7 @@ cd omp-config
 make stow
 ```
 
-`make stow` also runs `make install-tools`, which installs `astcheck` to `$(go env GOPATH)/bin` or `GOBIN`. Keep that directory on `PATH` so the global workflow can run `astcheck` in any repository. The Go hooks also rebuild `astcheck` at session start and when `tools/astcheck` changes.
+`make stow` also runs `make install-tools`, which installs `astcheck` and `pycheck` to `$(go env GOPATH)/bin` or `GOBIN`. Keep that directory on `PATH` so the global workflow can run them in any repository. The Go hooks also rebuild `astcheck` at session start and when `tools/astcheck` changes. Python repositories also need `python3`, `ruff`, `pyright`, and `pytest` on `PATH`; the Python adapter invokes them directly.
 
 ## Layout
 
@@ -27,7 +27,13 @@ omp/.omp/agent/RULES.md
 omp/.omp/agent/WATCHDOG.md
 omp/.omp/agent/WATCHDOG.yml
 omp/.omp/agent/config.yml
+omp/.omp/agent/hooks/lib/adapters.ts
+omp/.omp/agent/hooks/lib/adapters/go.ts
+omp/.omp/agent/hooks/lib/adapters/python.ts
+omp/.omp/agent/hooks/lib/quality.ts
+omp/.omp/agent/hooks/lib/snapshot.ts
 omp/.omp/agent/hooks/post/astcheck-guard.ts
+omp/.omp/agent/hooks/post/quality-gate.ts
 omp/.omp/agent/keybindings.yml
 omp/.omp/agent/agents/critic-behavior.md
 omp/.omp/agent/agents/critic-style.md
@@ -36,6 +42,7 @@ omp/.omp/agent/skills/rule-harvest/SKILL.md
 tools/astcheck/go.mod
 tools/astcheck/main.go
 tools/astcheck/main_test.go
+tools/pycheck/pycheck.py
 tools/build-collab.sh
 ```
 
@@ -186,9 +193,11 @@ omp has no `permissions` block. It restricts a task agent by its `tools` list. T
 
 The advisor roster defines two entries. The `Mid-run trajectory advisor` uses `reviewMode: turn`, `reviewInterval: 45`, `syncBacklog: off`, `maxNotesPerUpdate: 1`, and `tools: [read]`. It checks every 45 primary turns and stays silent unless it sees a clear wrong turn. The `Final senior code advisor` uses `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the final review priorities live in `WATCHDOG.md`.
 
-`omp/.omp/agent/hooks/post/astcheck-guard.ts` runs `astcheck -dir <package> -file <file>` after each Go `edit` or `write`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `omp/.omp/agent/hooks/post/astcheck-install.ts` uses `hooks/lib/astcheck.ts` to rebuild `astcheck` at session start and after edits to `tools/astcheck`. `make stow` also runs `make install-tools`.
+`omp/.omp/agent/hooks/post/astcheck-guard.ts` runs the language adapter layer after each supported `edit` or `write`. The Go adapter in `hooks/lib/adapters/go.ts` runs `astcheck -dir <unit> -file <file> -shallow` on the working tree and compares against a `HEAD` snapshot from `hooks/lib/snapshot.ts`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `omp/.omp/agent/hooks/post/astcheck-install.ts` uses `hooks/lib/astcheck.ts` to rebuild `astcheck` at session start and after edits to `tools/astcheck`. `make stow` also runs `make install-tools`.
 
-`omp/.omp/agent/hooks/post/go-quality-gate.ts` intercepts main-session commits in Go repositories and runs `astcheck -diff HEAD`. It defaults to `strict`, which blocks universal findings such as new hotspots, pass-through wrappers, single-use structs, spaced subtests, new `nolint` directives, test skips, unused unexported functions, and `astcheck` failures. Refactor-only findings warn in `strict` mode. `/gate <advisory|strict|refactor|off>` or `OMP_GO_GATE_MODE` selects the mode.
+`omp/.omp/agent/hooks/post/quality-gate.ts` intercepts main-session commits, maps touched files to adapter units, snapshots `HEAD` and the staged index (or working tree), and diffs normalized reports from `hooks/lib/quality.ts`. It defaults to `strict`, which blocks universal findings such as new hotspots, pass-through wrappers, single-use types, spaced subtests, new suppression directives, test skips, unused private functions, and adapter failures. Refactor-only findings warn in `strict` mode. `/gate <advisory|strict|refactor|off>` or `OMP_GATE_MODE` selects the mode.
+
+The Python adapter in `hooks/lib/adapters/python.ts` runs `pycheck` for the AST metrics and the four design detectors, `ruff check` for mechanical rules (`E722`, `B006`, `S110`, `F401`, `F841`, `PT006`), and `pyright --outputjson --project <repo root>` for new type errors, with the repository venv interpreter passed via `--pythonpath` when present. Python runs cover direct `.py` files in each touched unit directory, mirroring Go's shallow package scan.
 
 `omp/.omp/agent/hooks/post/tool-loop-guard.ts` steers repeated tool-call loops. It returns an error result when the same call returns the same normalized result `IDENTICAL_CALL_LIMIT` times in a row or when `UNCHANGED_RESULT_LIMIT` consecutive calls to the same tool return the same normalized result even with different arguments (excluding distinct successful silent non-search `bash` commands and `wait` calls). It blocks an immediate identical retry until the model changes arguments or tool, and aborts the turn when the model repeats the blocked call `BLOCKED_RETRY_LIMIT` times, so the model cannot keep retrying. Run its tests with `node --test test/tool-loop-guard.test.ts`.
 
