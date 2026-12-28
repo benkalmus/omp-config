@@ -4,8 +4,25 @@ import type { ExtensionAPI, ExtensionContext, SessionModeState } from "@oh-my-pi
 // Wait just past that window so the watchdog fires as soon as the goal loop
 // actually fails to resume, without racing a normal continuation.
 const CONTINUATION_SETTLE_MS = 1_000;
-const MAX_STALL_NUDGES = 3;
+const MAX_GOAL_NUDGES = 3;
 const WATCHDOG_TAG = "[goal-watchdog]";
+const USER_INTERRUPT_LABEL = "Interrupted by user";
+
+interface EndMessageLike {
+	role?: string;
+	stopReason?: string;
+	errorMessage?: string;
+}
+
+function endedWithUserInterrupt(messages: readonly unknown[] | undefined): boolean {
+	if (!messages) return false;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i] as EndMessageLike | undefined;
+		if (!message || message.role !== "assistant") continue;
+		return message.stopReason === "aborted" && message.errorMessage === USER_INTERRUPT_LABEL;
+	}
+	return false;
+}
 
 export function buildGoalWatchdogNudge(objective: string | undefined): string {
 	const goal = objective?.trim() || "(objective unavailable)";
@@ -28,11 +45,9 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 	let sessionId = "";
 	let goalId: string | undefined;
 	let goalStatus: string | undefined;
-	let nudgePending = false;
-	let awaitingNudgeTurn = false;
-	let turnSawToolCall = false;
-	let noProgressNudges = 0;
-	let stoppedForStall = false;
+	let armed = false;
+	let goalNudges = 0;
+	let limitReached = false;
 
 	const cancelTimer = () => {
 		cancelScheduled?.();
@@ -44,16 +59,9 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		sessionId = "";
 		goalId = undefined;
 		goalStatus = undefined;
-		nudgePending = false;
-		awaitingNudgeTurn = false;
-		turnSawToolCall = false;
-		noProgressNudges = 0;
-		stoppedForStall = false;
-	};
-
-	const resetStall = () => {
-		noProgressNudges = 0;
-		stoppedForStall = false;
+		armed = false;
+		goalNudges = 0;
+		limitReached = false;
 	};
 
 	const eligibleGoal = (ctx: ExtensionContext): SessionModeState | undefined => {
@@ -71,9 +79,19 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		return state;
 	};
 
+	const stopAtLimit = (ctx: ExtensionContext) => {
+		if (limitReached) return;
+		limitReached = true;
+		cancelTimer();
+		ctx.ui.notify(
+			`${WATCHDOG_TAG} Goal watchdog stopped after ${MAX_GOAL_NUDGES} goal-assessment nudges. Inspect /goal show.`,
+			"warning",
+		);
+	};
+
 	const schedule = (ctx: ExtensionContext) => {
 		cancelTimer();
-		if (stoppedForStall || !eligibleGoal(ctx)) return;
+		if (!armed || limitReached || !eligibleGoal(ctx)) return;
 		const handle = ctx.setTimeout(() => {
 			cancelScheduled = undefined;
 			void checkAndNudge(ctx);
@@ -86,17 +104,28 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 
 	const checkAndNudge = async (ctx: ExtensionContext) => {
 		if (!isMainTui(ctx) || ctx.agent?.kind === "sub") return;
-		if (stoppedForStall || !ctx.isIdle() || ctx.hasPendingMessages()) return;
+		if (!armed || limitReached || !ctx.isIdle() || ctx.hasPendingMessages()) return;
+		if (goalNudges >= MAX_GOAL_NUDGES) {
+			stopAtLimit(ctx);
+			return;
+		}
 		const state = eligibleGoal(ctx);
 		if (!state) return;
-		nudgePending = true;
+		goalNudges++;
 		try {
 			await pi.sendUserMessage(buildGoalWatchdogNudge(state.goal.objective), { attribution: "agent" });
 		} catch (error) {
-			nudgePending = false;
-			stoppedForStall = true;
+			limitReached = true;
 			ctx.ui.notify(`${WATCHDOG_TAG} Failed to send goal nudge: ${String(error)}`, "error");
 		}
+	};
+
+	const armGoal = (ctx: ExtensionContext) => {
+		cancelTimer();
+		armed = true;
+		goalNudges = 0;
+		limitReached = false;
+		schedule(ctx);
 	};
 
 	const syncSession = (ctx: ExtensionContext) => {
@@ -110,7 +139,6 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		resetSession();
 		if (!isMainTui(ctx)) return;
 		syncSession(ctx);
-		schedule(ctx);
 	});
 
 	pi.on("session_shutdown", () => {
@@ -121,27 +149,11 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		if (!isMainTui(ctx)) return;
 		syncSession(ctx);
 		cancelTimer();
-		if (nudgePending) {
-			nudgePending = false;
-			awaitingNudgeTurn = true;
-			turnSawToolCall = false;
-		}
-	});
-
-	pi.on("tool_call", (_event, ctx) => {
-		if (!isMainTui(ctx)) return;
-		if (ctx.agent?.kind === "sub") return;
-		if (awaitingNudgeTurn) turnSawToolCall = true;
-		if (!stoppedForStall) noProgressNudges = 0;
 	});
 
 	pi.on("input", (event, ctx) => {
 		if (!isMainTui(ctx) || event.source === "extension") return;
 		syncSession(ctx);
-		nudgePending = false;
-		awaitingNudgeTurn = false;
-		turnSawToolCall = false;
-		resetStall();
 		cancelTimer();
 	});
 
@@ -151,56 +163,41 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		const status = event.state?.goal?.status ?? event.goal?.status;
 		const nextGoalId = event.goal?.id;
 		if (nextGoalId === goalId && status === goalStatus) return;
-		const firstObservation = goalId === undefined && goalStatus === undefined;
+		const previousGoalId = goalId;
+		const previousStatus = goalStatus;
 		goalId = nextGoalId;
 		goalStatus = status;
 		if (status !== "active") {
 			cancelTimer();
-			nudgePending = false;
-			awaitingNudgeTurn = false;
-			turnSawToolCall = false;
-			resetStall();
+			armed = false;
+			limitReached = false;
 			return;
 		}
-		if (!firstObservation) {
-			nudgePending = false;
-			awaitingNudgeTurn = false;
-			turnSawToolCall = false;
-			resetStall();
-			schedule(ctx);
-		} else if (!nudgePending && !awaitingNudgeTurn) {
-			schedule(ctx);
-		}
+		const newGoal = previousGoalId !== nextGoalId;
+		const manuallyResumed = previousStatus !== "active";
+		if (newGoal || manuallyResumed) armGoal(ctx);
 	});
 
 	pi.on("mode_changed", (_event, ctx) => {
 		if (!isMainTui(ctx)) return;
 		syncSession(ctx);
-		schedule(ctx);
+		if (armed) schedule(ctx);
 	});
 
 	pi.on("agent_end", (event, ctx) => {
 		if (!isMainTui(ctx)) return;
 		syncSession(ctx);
 		cancelTimer();
-		if (awaitingNudgeTurn) {
-			awaitingNudgeTurn = false;
-			if (turnSawToolCall) {
-				noProgressNudges = 0;
-			} else {
-				noProgressNudges++;
-			}
-			turnSawToolCall = false;
-			if (noProgressNudges >= MAX_STALL_NUDGES) {
-				stoppedForStall = true;
-				ctx.ui.notify(
-					`${WATCHDOG_TAG} Goal stalled after ${MAX_STALL_NUDGES} goal-assessment nudges with no tool activity. Inspect /goal show.`,
-					"warning",
-				);
-				return;
-			}
+		if (endedWithUserInterrupt(event.messages)) {
+			armed = false;
+			return;
 		}
+		if (!armed) return;
 		if (event.willContinue || event.awaitingAsyncWork) return;
+		if (goalNudges >= MAX_GOAL_NUDGES) {
+			stopAtLimit(ctx);
+			return;
+		}
 		schedule(ctx);
 	});
 }
