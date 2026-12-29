@@ -215,11 +215,59 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
+  openai:
+    modelRoles:
+      default: openrouter/deepseek/deepseek-v4.1-flash-1214
+      slow: null
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/thinkingmachines/inkling-2-small
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  qwen4-local-w-fallback:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  qwen4-main-deepseek-task:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: openrouter/deepseek/deepseek-v4.1-flash-1214
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
 defaultThinkingLevel: auto
 colorBlindMode: false
-modelPreset: local-muse-glimmer-strata
+modelPreset: qwen4-local-w-fallback
 magicKeywords:
   chillax: true
 tts:
   localVoice: preston
 steeringTarget: steer
+cycleOrder:
+  - smol
+  - default
+  - slow
+retry:
+  fallbackChains:
+    default:
+      - openrouter/deepseek/deepseek-v4.1-flash-1214
+    smol:
+      - openrouter/thinkingmachines/inkling-2-mini
+    slow:
+      - openrouter/deepseek/deepseek-v4.1-flash-1214
+    vision:
+      - openrouter/deepseek/deepseek-v4.1-flash-1214
+    plan:
+      - openrouter/deepseek/deepseek-v4.1-flash-1214
+    task:
+      - openrouter/deepseek/deepseek-v4.1-flash-1214
