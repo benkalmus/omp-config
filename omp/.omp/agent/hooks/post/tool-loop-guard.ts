@@ -3,13 +3,10 @@ import { createHash } from "node:crypto";
 
 export const IDENTICAL_CALL_LIMIT = 4;
 export const UNCHANGED_RESULT_LIMIT = 6;
-export const MAX_LOOP_RECOVERIES = 3;
 export const OBSERVATION_WINDOW = 20;
-export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
-const RECOVERY_POLL_MS = 200;
-const RECOVERY_MAX_POLLS = 75;
+const MUTATING_FILE_TOOLS: Record<string, true> = { edit: true, write: true };
 
 interface Observation {
 	callKey: string;
@@ -24,8 +21,6 @@ interface GuardState {
 	window: Observation[];
 	blockedCalls: Set<string>;
 	blockedShapes: Set<string>;
-	recoveries: number;
-	pendingRecovery: string | null;
 }
 
 interface ToolObservation {
@@ -40,25 +35,12 @@ interface GuardDecision {
 	notice?: string;
 }
 
-interface SessionMessageLike {
-	role?: string;
-	attribution?: string;
-	content?: unknown;
-}
-
-interface SessionEntryLike {
-	type?: string;
-	message?: SessionMessageLike;
-}
-
 export function createGuardState(): GuardState {
 	return {
 		sessionId: "",
 		window: [],
 		blockedCalls: new Set(),
 		blockedShapes: new Set(),
-		recoveries: 0,
-		pendingRecovery: null,
 	};
 }
 
@@ -66,8 +48,6 @@ function resetRunState(state: GuardState): void {
 	state.window = [];
 	state.blockedCalls.clear();
 	state.blockedShapes.clear();
-	state.recoveries = 0;
-	state.pendingRecovery = null;
 }
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
@@ -144,10 +124,15 @@ function pushObservation(state: GuardState, observation: Observation): void {
 	if (state.window.length > OBSERVATION_WINDOW) state.window.shift();
 }
 
-function trip(state: GuardState, repeated: Observation[], notice: string): GuardDecision {
+function trip(
+	state: GuardState,
+	repeated: Observation[],
+	notice: string,
+	blockShape: boolean,
+): GuardDecision {
 	for (const entry of repeated) {
 		state.blockedCalls.add(entry.callKey);
-		state.blockedShapes.add(entry.shapeKey);
+		if (blockShape) state.blockedShapes.add(entry.shapeKey);
 	}
 	state.window = [];
 	return { stop: true, notice };
@@ -165,14 +150,17 @@ function detectLoop(
 			state,
 			sameCall,
 			`${toolName} repeated the same call with the same result ${sameCall.length} times`,
+			false,
 		);
 	}
 	const sameResult = state.window.filter(entry => entry.countsResult && entry.resultHash === resultHash);
 	if (sameResult.length >= UNCHANGED_RESULT_LIMIT) {
+		const distinctCalls = new Set(sameResult.map(entry => entry.callKey));
 		return trip(
 			state,
 			sameResult,
 			`${toolName} returned the same result ${sameResult.length} times in a row with different arguments`,
+			distinctCalls.size > 1,
 		);
 	}
 	return { stop: false };
@@ -187,6 +175,17 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	const shapeKey = shapeKeyFor(observation.toolName, observation.input);
 	const resultHash = resultFingerprint(normalized, observation.isError);
 	const identicalKey = `${callKey}\n${resultHash}`;
+
+	// A distinct successful file edit/write changes workspace state, so prior
+	// build/test/read observations are not a stuck loop.
+	if (
+		!observation.isError &&
+		MUTATING_FILE_TOOLS[observation.toolName] &&
+		!state.window.some(entry => entry.callKey === callKey)
+	) {
+		resetRunState(state);
+	}
+
 	const repeatedShape = state.window.some(entry => entry.shapeKey === shapeKey);
 	const countsResult = !isSilentBashSuccess(observation, normalized) || repeatedShape;
 	pushObservation(state, { callKey, shapeKey, identicalKey, resultHash, countsResult });
@@ -205,125 +204,32 @@ function syncSession(state: GuardState, ctx: ExtensionContext): void {
 	resetGuardState(state, sessionId);
 }
 
-function originalRequest(ctx: ExtensionContext): string | undefined {
-	let entries: readonly unknown[];
-	try {
-		entries = ctx.sessionManager.getBranch();
-	} catch {
-		return undefined;
-	}
-	let fallback: string | undefined;
-	for (let index = entries.length - 1; index >= 0; index -= 1) {
-		const entry = entries[index] as SessionEntryLike | undefined;
-		const message = entry?.type === "message" ? entry.message : undefined;
-		if (message?.role !== "user") continue;
-		const text = resultText(message.content).trim();
-		if (text.length === 0 || text.includes(RECOVERY_MARKER)) continue;
-		const clipped = text.length > 500 ? `${text.slice(0, 500)}…` : text;
-		if (message.attribution !== "agent") return clipped;
-		fallback ??= clipped;
-	}
-	return fallback;
-}
-
-function buildRecoveryMessage(goal: string, summary: string): string {
-	return [
-		`${GUARD_TAG} ${RECOVERY_MARKER}.`,
-		`The previous turn was stopped because ${summary}.`,
-		"Do not repeat that tool call or a close variant of it. Choose a different tool or approach and continue the task.",
-		`Original user request: ${goal}`,
-	].join("\n");
-}
-
 export default function toolLoopGuard(pi: ExtensionAPI): void {
 	const state = createGuardState();
-	let cancelPendingTimer: (() => void) | undefined;
 
-	const cancelRecovery = () => {
-		cancelPendingTimer?.();
-		cancelPendingTimer = undefined;
-		state.pendingRecovery = null;
-	};
-
-	const sendRecovery = async (ctx: ExtensionContext, text: string) => {
-		try {
-			await pi.sendUserMessage(text, { attribution: "agent" });
-		} catch (error) {
-			if (ctx.hasUI) {
-				ctx.ui.notify(`${GUARD_TAG} Failed to send auto-continue message: ${String(error)}`, "error");
-			}
-		}
-	};
-
-	const pollRecovery = (ctx: ExtensionContext, idlePolls: number, polls: number): void => {
-		if (state.pendingRecovery === null) return;
-		const ready = ctx.isIdle() && !ctx.hasPendingMessages();
-		const nextIdle = ready ? idlePolls + 1 : 0;
-		if (nextIdle < 2 && polls < RECOVERY_MAX_POLLS) {
-			const timer = ctx.setTimeout(() => pollRecovery(ctx, nextIdle, polls + 1), RECOVERY_POLL_MS);
-			cancelPendingTimer = () => ctx.clearTimer(timer);
-			return;
-		}
-		const text = state.pendingRecovery;
-		state.pendingRecovery = null;
-		cancelPendingTimer = undefined;
-		if (nextIdle < 2) {
-			if (ctx.hasUI) {
-				ctx.ui.notify(`${GUARD_TAG} Session stayed busy; skipped auto-continue.`, "error");
-			}
-			return;
-		}
-		void sendRecovery(ctx, text);
-	};
-
-	const scheduleRecovery = (ctx: ExtensionContext, text: string): void => {
-		cancelRecovery();
-		state.pendingRecovery = text;
-		const timer = ctx.setTimeout(() => pollRecovery(ctx, 0, 0), RECOVERY_POLL_MS);
-		cancelPendingTimer = () => ctx.clearTimer(timer);
-	};
-
-	const stopLoop = (ctx: ExtensionContext, summary: string): string => {
-		ctx.abort();
-		if (state.recoveries >= MAX_LOOP_RECOVERIES) {
-			cancelRecovery();
-			const notice = `${GUARD_TAG} Runaway tool-call loop: auto-continue limit (${MAX_LOOP_RECOVERIES}) reached (${summary}). Stopped the turn.`;
-			if (ctx.hasUI) ctx.ui.notify(notice, "error");
-			return notice;
-		}
-		const goal = originalRequest(ctx);
-		if (goal === undefined) {
-			cancelRecovery();
-			const notice = `${GUARD_TAG} Loop detected (${summary}); stopped the turn without auto-continue because the original request was unavailable.`;
-			if (ctx.hasUI) ctx.ui.notify(notice, "warning");
-			return notice;
-		}
-		state.recoveries += 1;
-		scheduleRecovery(ctx, buildRecoveryMessage(goal, summary));
-		const notice = `${GUARD_TAG} Loop detected (${summary}); stopping the turn to auto-continue (${state.recoveries}/${MAX_LOOP_RECOVERIES}).`;
+	const steerNotice = (ctx: ExtensionContext, summary: string): string => {
+		const notice =
+			`${GUARD_TAG} Loop detected (${summary}). ` +
+			`Do not repeat that tool call; change strategy or edit code before retrying.`;
 		if (ctx.hasUI) ctx.ui.notify(notice, "warning");
 		return notice;
 	};
 
 	pi.on("session_start", () => {
-		cancelRecovery();
 		resetGuardState(state);
 	});
 	pi.on("session_clear", () => {
-		cancelRecovery();
 		resetGuardState(state);
 	});
 	pi.on("input", event => {
 		if (event.source === "extension") return;
-		cancelRecovery();
 		resetRunState(state);
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		syncSession(state, ctx);
 		if (!isBlockedCall(state, event.toolName, event.input)) return;
-		const summary = `blocked repeat of ${event.toolName}`;
-		return { block: true, reason: stopLoop(ctx, summary) };
+		return { block: true, reason: steerNotice(ctx, `blocked repeat of ${event.toolName}`) };
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
@@ -335,7 +241,7 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 			isError: event.isError,
 		});
 		if (!decision.stop || !decision.notice) return;
-		const notice = stopLoop(ctx, decision.notice);
+		const notice = steerNotice(ctx, decision.notice);
 		const noteBlock = { type: "text", text: `\n${notice}` };
 		const content = Array.isArray(event.content) ? [...event.content, noteBlock] : [noteBlock];
 		return { content, isError: true, additionalContext: notice };

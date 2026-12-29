@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import toolLoopGuard, {
 	IDENTICAL_CALL_LIMIT,
-	MAX_LOOP_RECOVERIES,
-	RECOVERY_MARKER,
 	UNCHANGED_RESULT_LIMIT,
 	createGuardState,
 	observeToolResult,
@@ -359,33 +357,57 @@ test("wait calls are ignored by loop guard", () => {
 	}
 });
 
-test("trip aborts the turn and sends an agent-attributed recovery message with the goal", async () => {
+test("distinct edit and go build cycles do not trip the identical-call limit", () => {
+	const state = createGuardState();
+	for (let i = 1; i <= IDENTICAL_CALL_LIMIT + 2; i += 1) {
+		const editDec = observeToolResult(state, {
+			toolName: "edit",
+			input: { input: `open a.go\nfind x${i}\nrep y${i}` },
+			content: [{ type: "text", text: "ok" }],
+			isError: false,
+		});
+		assert.equal(editDec.stop, false);
+		const buildDec = observeToolResult(state, {
+			toolName: "bash",
+			input: { command: "go build ./..." },
+			content: emptyResult,
+			isError: false,
+		});
+		assert.equal(buildDec.stop, false);
+	}
+});
+
+test("trip steers and blocks exact retry without aborting, and allows different read ranges", async () => {
 	const h = createHook("please fix the task");
 	const onToolResult = h.handlers.get("tool_result") as Handler;
-	const input = { command: "cat note.txt", i: "checking" };
-	const event: ToolResultEvent = { toolName: "bash", input, content: noteResult, isError: false };
+	const onToolCall = h.handlers.get("tool_call") as Handler;
+	const input = { path: "foo.go:1-50", i: "reading" };
+	const event: ToolResultEvent = { toolName: "read", input, content: noteResult, isError: false };
 
 	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
 		assert.equal(await onToolResult(event, h.ctx), undefined);
-		assert.deepEqual(h.aborted, []);
 	}
 	const result = (await onToolResult(event, h.ctx)) as HookResult;
 
 	assert.equal(result.isError, true);
 	assert.match(result.additionalContext ?? "", /\[tool-loop-guard\]/);
-	assert.deepEqual(h.aborted, ["aborted"]);
-	await h.runTimers();
-	assert.equal(h.sent.length, 1);
-	assert.equal(h.sent[0]!.attribution, "agent");
-	assert.ok(h.sent[0]!.content.includes(RECOVERY_MARKER));
-	assert.match(h.sent[0]!.content, /please fix the task/);
-	assert.equal(h.notices[0]?.[1], "warning");
+	assert.deepEqual(h.aborted, []);
+
+	// Exact retry is blocked without calling ctx.abort().
+	const blocked = (await onToolCall({ toolName: "read", input: { path: "foo.go:1-50", i: "other" } }, h.ctx)) as HookResult;
+	assert.equal(blocked.block, true);
+	assert.deepEqual(h.aborted, []);
+
+	// Different line range on the same file is NOT over-blocked.
+	const otherRange = await onToolCall({ toolName: "read", input: { path: "foo.go:51-100" } }, h.ctx);
+	assert.equal(otherRange, undefined);
 });
 
-test("block stays set across interleaved different tool calls and drifting arguments", async () => {
+test("drifting-argument trip blocks matching shape until a distinct edit or operator input", async () => {
 	const h = createHook();
 	const onToolResult = h.handlers.get("tool_result") as Handler;
 	const onToolCall = h.handlers.get("tool_call") as Handler;
+	const onInput = h.handlers.get("input") as Handler;
 
 	for (let index = 1; index <= UNCHANGED_RESULT_LIMIT; index += 1) {
 		await onToolResult(
@@ -398,9 +420,7 @@ test("block stays set across interleaved different tool calls and drifting argum
 			h.ctx,
 		);
 	}
-	await h.runTimers();
 
-	// A different tool call passes and must not clear the sticky block.
 	const other = await onToolCall({ toolName: "read", input: { path: "note.txt" } }, h.ctx);
 	assert.equal(other, undefined);
 
@@ -409,114 +429,27 @@ test("block stays set across interleaved different tool calls and drifting argum
 		h.ctx,
 	)) as HookResult;
 	assert.equal(blocked.block, true);
-	assert.match(blocked.reason ?? "", /\[tool-loop-guard\]/);
-	assert.equal(h.aborted.length, 2);
-});
+	assert.deepEqual(h.aborted, []);
 
-test("auto-continue stops at MAX_LOOP_RECOVERIES and leaves the session idle", async () => {
-	const h = createHook();
-	const onToolResult = h.handlers.get("tool_result") as Handler;
-	const onToolCall = h.handlers.get("tool_call") as Handler;
-	const input = { command: "cat note.txt", i: "checking" };
-	const event: ToolResultEvent = { toolName: "bash", input, content: noteResult, isError: false };
-
-	for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
-		await onToolResult(event, h.ctx);
-	}
-	await h.runTimers();
-	assert.equal(h.sent.length, 1);
-
-	for (let attempt = 2; attempt <= MAX_LOOP_RECOVERIES; attempt += 1) {
-		const blocked = (await onToolCall({ toolName: "bash", input }, h.ctx)) as HookResult;
-		assert.equal(blocked.block, true);
-		await h.runTimers();
-	}
-	assert.equal(h.sent.length, MAX_LOOP_RECOVERIES);
-
-	const runaway = (await onToolCall({ toolName: "bash", input }, h.ctx)) as HookResult;
-	assert.equal(runaway.block, true);
-	assert.match(runaway.reason ?? "", /Runaway tool-call loop/);
-	assert.ok(h.notices.some(([message]) => message.includes("Runaway tool-call loop")));
-	await h.runTimers();
-	assert.equal(h.sent.length, MAX_LOOP_RECOVERIES);
-});
-
-test("operator input cancels pending recovery and resets blocked calls", async () => {
-	const h = createHook();
-	const onToolResult = h.handlers.get("tool_result") as Handler;
-	const onToolCall = h.handlers.get("tool_call") as Handler;
-	const onInput = h.handlers.get("input") as Handler;
-	const input = { command: "cat note.txt", i: "checking" };
-	const event: ToolResultEvent = { toolName: "bash", input, content: noteResult, isError: false };
-
-	for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
-		await onToolResult(event, h.ctx);
-	}
+	// Operator input resets blocked calls/shapes.
 	await onInput({ source: "interactive", text: "new task" }, h.ctx);
-	await h.runTimers();
-
-	assert.equal(h.sent.length, 0);
-	const allowed = await onToolCall({ toolName: "bash", input }, h.ctx);
+	const allowed = await onToolCall({ toolName: "bash", input: { command: "cat note.txt # pass 999" } }, h.ctx);
 	assert.equal(allowed, undefined);
 });
 
-test("no auto-continue when the original request is unavailable", async () => {
-	const h = createHook(null);
-	const onToolResult = h.handlers.get("tool_result") as Handler;
-	const input = { command: "cat note.txt", i: "checking" };
-	const event: ToolResultEvent = { toolName: "bash", input, content: noteResult, isError: false };
-
-	for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
-		await onToolResult(event, h.ctx);
-	}
-	await h.runTimers();
-
-	assert.equal(h.sent.length, 0);
-	assert.equal(h.aborted.length, 1);
-	assert.ok(h.notices.some(([message]) => message.includes("original request was unavailable")));
-});
-
-test("subagent sessions auto-continue with their task prompt as the goal", async () => {
-	const h = createHook("child loop task", "sub");
-	const onToolResult = h.handlers.get("tool_result") as Handler;
-	const input = { command: "cat note.txt", i: "checking" };
-	const event: ToolResultEvent = { toolName: "bash", input, content: noteResult, isError: false };
-
-	for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
-		await onToolResult(event, h.ctx);
-	}
-	await h.runTimers();
-
-	assert.equal(h.sent.length, 1);
-	assert.equal(h.sent[0]!.attribution, "agent");
-	assert.ok(h.sent[0]!.content.includes(RECOVERY_MARKER));
-	assert.match(h.sent[0]!.content, /child loop task/);
-	assert.equal(h.aborted.length, 1);
-});
-
-test("guard state and recovery budget are independent between sessions", async () => {
+test("guard state is independent between sessions", async () => {
 	const first = createHook("first task");
 	const second = createHook("second task");
 	const onFirstResult = first.handlers.get("tool_result") as Handler;
 	const onSecondCall = second.handlers.get("tool_call") as Handler;
-	const onSecondResult = second.handlers.get("tool_result") as Handler;
 	const input = { command: "cat note.txt", i: "checking" };
 
 	for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
 		await onFirstResult({ toolName: "bash", input, content: noteResult, isError: false }, first.ctx);
 	}
-	await first.runTimers();
-	assert.equal(first.sent.length, 1);
-	assert.equal(second.sent.length, 0);
 
 	const allowed = await onSecondCall({ toolName: "bash", input }, second.ctx);
 	assert.equal(allowed, undefined);
-
-	for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
-		await onSecondResult({ toolName: "bash", input, content: noteResult, isError: false }, second.ctx);
-	}
-	await second.runTimers();
-	assert.equal(second.sent.length, 1);
-	assert.ok(second.sent[0]!.content.includes("second task"));
-	assert.equal(first.sent.length, 1);
+	assert.deepEqual(first.aborted, []);
+	assert.deepEqual(second.aborted, []);
 });
