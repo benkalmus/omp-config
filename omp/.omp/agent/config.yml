@@ -110,6 +110,12 @@ autolearn:
 compaction:
   experimentalContextManagement: false
   thresholdPercent: 70
+  modelThresholdsEnabled: true
+  modelThresholds:
+    "llama-cpp/*": "85%"
+    "openrouter/deepseek/deepseek-v4*": "50%"
+    "openrouter/~deepseek/deepseek-v4*": "50%"
+    "deepseek/deepseek-v4*": "50%"
   idleEnabled: false
   asyncEnabled: true
   autoContinue: true
@@ -247,7 +253,7 @@ modelPresets:
     defaultThinkingLevel: auto
 defaultThinkingLevel: auto
 colorBlindMode: false
-modelPreset: qwen4-local-w-fallback
+modelPreset: deepseek
 magicKeywords:
   chillax: true
 tts:
@@ -271,3 +277,5 @@ retry:
       - openrouter/deepseek/deepseek-v4.1-flash-1214
     task:
       - openrouter/deepseek/deepseek-v4.1-flash-1214
+    advisor:
+      - openrouter/thinkingmachines/inkling-2-small
