@@ -1,6 +1,6 @@
 These rules apply to every session and every subagent. This file is stowed from repo, find it there instead of edit `~/.omp/agent/RULES.md`.
 
-Repository-specific guidance belongs in that repository's `AGENTS.md`. Go-specific guidance applies only to Go repositories.
+Repository-specific guidance belongs in that repository's `AGENTS.md`. Go- and Python-specific guidance applies only to repositories in that language.
 
 ## Writing style
 
@@ -125,6 +125,34 @@ t.Run("drops-a-failure", ...) // output: drops-a-failure
 t.Run("drops a failure", ...) // output: drops_a_failure
 ```
 
+## Python idioms
+
+- Annotate public function signatures and keep `pyright` clean.
+- Catch specific exception types. Do not write bare `except:` or `try/except/pass`. Log or return the error; do not swallow it.
+- Never use mutable defaults such as `[]`, `{}`, or `set()`. Default to `None` and initialize inside the function, or use `dataclasses.field(default_factory=...)`.
+- Use `pathlib.Path` for paths and context managers for files, locks, and connections.
+- Model value records with `dataclass` or `NamedTuple`; keep one-shot parameter bags out of function signatures. Do not wrap a single helper in a one-method class.
+- Prefix private helpers with `_`. Keep module imports explicit; do not use `from module import *`.
+- Do not hide new type errors with `# type: ignore`, `# pyright: ignore`, or `# noqa`. Fix the cause.
+
+```python
+# Problem: mutable default and swallowed failure.
+def load(path="cache.json", retries=[]):
+    try:
+        return json.loads(open(path).read())
+    except:
+        pass
+
+
+# Clean: explicit path, isolated state, specific error.
+def load(path: Path, retries: list[int] | None = None) -> dict[str, object]:
+    retries = [] if retries is None else retries
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as err:
+        raise ConfigError(path) from err
+```
+
 ## Testing
 
 - A feature or bug fix starts with a test that defines the contract.
@@ -238,6 +266,21 @@ func TestPlanner_PriorityOrder(t *testing.T) {
 }
 ```
 
+### Python tests (pytest)
+
+- Test files use `test_*.py`; test functions use `test_*`. Parametrize ids use dashes: `ids=["drops-a-failure", ...]`.
+- One `@pytest.mark.parametrize` table per behavior. Use `tmp_path` for filesystem tests.
+- Assert exact values. Use `pytest.raises(ValueError, match=...)` for errors and check resulting state after the failure.
+- Follow the same skeleton:
+
+```python
+# Setup
+# Action
+# Assert
+```
+
+- Do not add `pytest.mark.skip`, `skipif`, `xfail`, or `unittest.skip` to make a check pass. Do not use spaces as subtest ids.
+- Remove tests that only restate construction, forwarding, or internal dispatch without proving a consumer-visible outcome.
 
 ## Code simplicity
 

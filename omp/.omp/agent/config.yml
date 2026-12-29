@@ -25,9 +25,15 @@ astGrep:
 advisor:
   enabled: true
 symbolPreset: nerd
+# TODO: re-enable recap and composer predictions once upstream lets them use smol.
+# composer predictions: https://github.com/can1357/oh-my-pi/pull/24030
+# recap has no model selector upstream; it runs on the session model.
 composer:
   shape: pi
   tokenRate: false
+  predictions: false
+recap:
+  enabled: false
 theme:
   dark: titanium
   light: light
@@ -38,6 +44,7 @@ statusLine:
   transparent: false
   compactThinkingLevel: false
   showHookStatus: true
+autoResume: true
 completion:
   notify: "off"
 bash:
@@ -85,11 +92,19 @@ checkpoint:
 autolearn:
   enabled: true
 compaction:
-  experimentalContextManagement: true
-  thresholdPercent: 75
+  experimentalContextManagement: false
+  thresholdPercent: 70
   modelThresholdsEnabled: true
   modelThresholds:
     "llama-cpp/*": "85%"
+    "openrouter/deepseek/deepseek-v4*": "50%"
+    "openrouter/~deepseek/deepseek-v4*": "50%"
+    "deepseek/deepseek-v4*": "50%"
+  idleEnabled: false
+  asyncEnabled: true
+  autoContinue: true
+display:
+  collapseCompacted: false
 dev:
   autoqaConsent: denied
 memory:
@@ -97,6 +112,8 @@ memory:
 mnemopi:
   llmMode: smol
   scoping: per-project-tagged
+power:
+  sleepPrevention: off
 modelPresets:
   deepseek:
     modelRoles:
@@ -220,3 +237,10 @@ modelPresets:
 defaultThinkingLevel: high
 colorBlindMode: false
 modelPreset: gemini4
+magicKeywords:
+  chillax: true
+steeringTarget: steer
+cycleOrder:
+  - smol
+  - default
+  - slow
