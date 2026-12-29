@@ -61,8 +61,6 @@ export async function snapshotUnits(
 	}
 }
 
-type GitSource = SnapshotSource;
-
 interface ExecResult {
 	code: number;
 	stdout: string;
@@ -85,7 +83,7 @@ async function verifyRev(pi: ExtensionAPI, repoRoot: string, rev: string): Promi
 async function snapshotSpec(
 	pi: ExtensionAPI,
 	repoRoot: string,
-	source: GitSource,
+	source: SnapshotSource,
 	spec: UnitSnapshotSpec,
 	root: string,
 ): Promise<void> {
@@ -94,9 +92,12 @@ async function snapshotSpec(
 	const files =
 		source.kind === "rev"
 			? await listRevFiles(pi, repoRoot, source.rev, spec)
-			: source.kind === "index"
-				? await listIndexFiles(pi, repoRoot, spec)
-				: await listWorktreeFiles(pi, repoRoot, spec);
+			: await listFiles(
+					pi,
+					repoRoot,
+					source.kind === "index" ? ["--cached"] : ["--cached", "--others", "--exclude-standard"],
+					spec,
+				);
 	for (const file of files) {
 		await writeSnapshotFile(pi, repoRoot, source, root, file.repoRel);
 	}
@@ -106,7 +107,7 @@ async function snapshotSpec(
 async function writeSnapshotFile(
 	pi: ExtensionAPI,
 	repoRoot: string,
-	source: GitSource,
+	source: SnapshotSource,
 	root: string,
 	repoRel: string,
 ): Promise<void> {
@@ -167,28 +168,13 @@ function parseRevFiles(stdout: string, spec: UnitSnapshotSpec): SnapshotFile[] {
 	return files;
 }
 
-async function listIndexFiles(
+async function listFiles(
 	pi: ExtensionAPI,
 	repoRoot: string,
+	selectors: string[],
 	spec: UnitSnapshotSpec,
 ): Promise<SnapshotFile[]> {
-	const args = ["ls-files", "--cached"];
-	if (spec.relDir !== ".") args.push("--", spec.relDir);
-	const res = await pi
-		.exec("git", args, { cwd: repoRoot })
-		.catch(execError);
-	if (res.code !== 0) {
-		throw new Error(`git ls-files failed: ${res.stderr?.trim() || res.stdout.trim() || `exit code ${res.code}`}`);
-	}
-	return parseIndexFiles(res.stdout, spec);
-}
-
-async function listWorktreeFiles(
-	pi: ExtensionAPI,
-	repoRoot: string,
-	spec: UnitSnapshotSpec,
-): Promise<SnapshotFile[]> {
-	const args = ["ls-files", "--cached", "--others", "--exclude-standard"];
+	const args = ["ls-files", ...selectors];
 	if (spec.relDir !== ".") args.push("--", spec.relDir);
 	const res = await pi
 		.exec("git", args, { cwd: repoRoot })
