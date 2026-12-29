@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export type SnapshotSource =
 	| { kind: "rev"; rev: string }
@@ -13,6 +13,8 @@ export interface UnitSnapshotSpec {
 	extensions: string[];
 	shallow: boolean;
 	ignoreSegments: string[];
+	includeBasenames?: string[];
+	linkDirs?: string[];
 }
 
 export interface SnapshotResult {
@@ -44,35 +46,85 @@ export async function snapshotUnits(
 		return { root: repoRoot, cleanup: () => {} };
 	}
 	if (source.kind === "rev") {
-		const verified = await pi
-			.exec("git", ["rev-parse", "--verify", `${source.rev}^{commit}`], { cwd: repoRoot })
-			.catch(err => ({ code: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) }));
-		if (verified.code !== 0) {
-			throw new Error(`invalid base revision "${source.rev}"`);
-		}
+		await verifyRev(pi, repoRoot, source.rev);
 	}
 
 	const root = mkdtempSync(join(tmpdir(), `quality-${source.kind}-`));
-	const cleanup = () => rmSync(root, { recursive: true, force: true });
+	function cleanup(): void {
+		rmSync(root, { recursive: true, force: true });
+	}
 	try {
 		for (const spec of specs) {
-			const unitDir = join(root, ...spec.relDir.split("/"));
-			mkdirSync(unitDir, { recursive: true });
-			const files =
-				source.kind === "rev"
-					? await listRevFiles(pi, repoRoot, source.rev, spec)
-					: await listIndexFiles(pi, repoRoot, spec);
-			for (const file of files) {
-				const content = await readGitFile(pi, repoRoot, source, file.repoRel);
-				const dst = join(root, ...file.repoRel.split("/"));
-				mkdirSync(join(dst, ".."), { recursive: true });
-				writeFileSync(dst, content, "utf8");
-			}
+			await snapshotSpec(pi, repoRoot, source, spec, root);
 		}
 		return { root, cleanup };
 	} catch (err) {
 		cleanup();
 		throw err;
+	}
+}
+
+type GitSource = Extract<SnapshotSource, { kind: "rev" } | { kind: "index" }>;
+
+interface ExecResult {
+	code: number;
+	stdout: string;
+	stderr: string;
+}
+
+function execError(err: unknown): ExecResult {
+	return { code: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
+}
+
+async function verifyRev(pi: ExtensionAPI, repoRoot: string, rev: string): Promise<void> {
+	const verified = await pi
+		.exec("git", ["rev-parse", "--verify", `${rev}^{commit}`], { cwd: repoRoot })
+		.catch(execError);
+	if (verified.code !== 0) {
+		throw new Error(`invalid base revision "${rev}"`);
+	}
+}
+
+async function snapshotSpec(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	source: GitSource,
+	spec: UnitSnapshotSpec,
+	root: string,
+): Promise<void> {
+	const unitDir = join(root, ...spec.relDir.split("/"));
+	mkdirSync(unitDir, { recursive: true });
+	const files =
+		source.kind === "rev"
+			? await listRevFiles(pi, repoRoot, source.rev, spec)
+			: await listIndexFiles(pi, repoRoot, spec);
+	for (const file of files) {
+		await writeSnapshotFile(pi, repoRoot, source, root, file.repoRel);
+	}
+	linkSpecDirs(repoRoot, spec, unitDir);
+}
+
+async function writeSnapshotFile(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	source: GitSource,
+	root: string,
+	repoRel: string,
+): Promise<void> {
+	const content = await readGitFile(pi, repoRoot, source, repoRel);
+	const dst = join(root, ...repoRel.split("/"));
+	mkdirSync(join(dst, ".."), { recursive: true });
+	writeFileSync(dst, content, "utf8");
+}
+
+function linkSpecDirs(repoRoot: string, spec: UnitSnapshotSpec, unitDir: string): void {
+	const specPrefix = spec.relDir === "." ? [] : spec.relDir.split("/");
+	for (const linkDir of spec.linkDirs ?? []) {
+		const src = join(repoRoot, ...specPrefix, ...linkDir.split("/"));
+		if (!existsSync(src)) continue;
+		const dst = join(unitDir, ...linkDir.split("/"));
+		mkdirSync(dirname(dst), { recursive: true });
+		symlinkSync(src, dst, "dir");
 	}
 }
 
@@ -92,10 +144,14 @@ async function listRevFiles(
 	args.push(treeSpec);
 	const res = await pi
 		.exec("git", args, { cwd: repoRoot })
-		.catch(err => ({ code: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) }));
+		.catch(execError);
 	if (res.code !== 0) return [];
+	return parseRevFiles(res.stdout, spec);
+}
+
+function parseRevFiles(stdout: string, spec: UnitSnapshotSpec): SnapshotFile[] {
 	const files: SnapshotFile[] = [];
-	for (const raw of res.stdout.split("\n")) {
+	for (const raw of stdout.split("\n")) {
 		const relInUnit = raw.trim();
 		if (!relInUnit) continue;
 		if (!matchesSpec(relInUnit, spec)) continue;
@@ -114,13 +170,17 @@ async function listIndexFiles(
 	if (spec.relDir !== ".") args.push("--", spec.relDir);
 	const res = await pi
 		.exec("git", args, { cwd: repoRoot })
-		.catch(err => ({ code: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) }));
+		.catch(execError);
 	if (res.code !== 0) {
 		throw new Error(`git ls-files failed: ${res.stderr?.trim() || res.stdout.trim() || `exit code ${res.code}`}`);
 	}
+	return parseIndexFiles(res.stdout, spec);
+}
+
+function parseIndexFiles(stdout: string, spec: UnitSnapshotSpec): SnapshotFile[] {
 	const prefix = spec.relDir === "." ? "" : `${spec.relDir}/`;
 	const files: SnapshotFile[] = [];
-	for (const raw of res.stdout.split("\n")) {
+	for (const raw of stdout.split("\n")) {
 		const repoRel = raw.trim();
 		if (!repoRel) continue;
 		if (prefix && !repoRel.startsWith(prefix)) continue;
@@ -132,10 +192,27 @@ async function listIndexFiles(
 }
 
 function matchesSpec(relInUnit: string, spec: UnitSnapshotSpec): boolean {
-	if (spec.shallow && relInUnit.includes("/")) return false;
-	if (!spec.extensions.some(ext => relInUnit.endsWith(ext))) return false;
+	const base = relInUnit.split("/").pop() ?? "";
 	const segments = relInUnit.split("/");
-	return !segments.some(seg => spec.ignoreSegments.includes(seg));
+	const ignored = includesSegment(segments, spec.ignoreSegments);
+	if (spec.includeBasenames?.includes(base)) return !ignored;
+	if (spec.shallow && relInUnit.includes("/")) return false;
+	if (!extensionMatches(relInUnit, spec.extensions)) return false;
+	return !ignored;
+}
+
+function includesSegment(segments: string[], ignored: string[]): boolean {
+	for (const seg of segments) {
+		if (ignored.includes(seg)) return true;
+	}
+	return false;
+}
+
+function extensionMatches(relInUnit: string, extensions: string[]): boolean {
+	for (const ext of extensions) {
+		if (relInUnit.endsWith(ext)) return true;
+	}
+	return false;
 }
 
 async function readGitFile(
@@ -147,7 +224,7 @@ async function readGitFile(
 	const objectSpec = source.kind === "rev" ? `${source.rev}:${repoRel}` : `:${repoRel}`;
 	const res = await pi
 		.exec("git", ["show", objectSpec], { cwd: repoRoot })
-		.catch(err => ({ code: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) }));
+		.catch(execError);
 	if (res.code !== 0) {
 		throw new Error(`git show ${objectSpec} failed: ${res.stderr?.trim() || `exit code ${res.code}`}`);
 	}

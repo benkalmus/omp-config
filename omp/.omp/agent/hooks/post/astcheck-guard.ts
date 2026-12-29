@@ -2,8 +2,9 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { adapterForPath, type LanguageAdapter } from "../lib/adapters.ts";
-import { guardViolations, type QualityReport } from "../lib/quality.ts";
-import { canonicalize, resolveGitRoot, snapshotUnits } from "../lib/snapshot.ts";
+import { guardViolations, type QualityReport, type ReferenceCorpus } from "../lib/quality.ts";
+import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
+import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 
 const EDIT_OPEN_PREFIX = "@@\u200b:open ";
 
@@ -23,26 +24,75 @@ function errorMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
-function extractEditedPaths(toolName: string, input: Record<string, unknown>): string[] {
+function editInputPaths(input: string): string[] {
 	const paths: string[] = [];
-	if (toolName === "write" && typeof input.path === "string") {
-		paths.push(input.path);
-	} else if (toolName === "edit") {
-		if (Array.isArray(input.paths)) {
-			for (const p of input.paths) {
-				if (typeof p === "string") paths.push(p);
-			}
-		} else if (typeof input.path === "string") {
-			paths.push(input.path);
-		} else if (typeof input.input === "string") {
-			for (const line of input.input.split("\n")) {
-				if (line.startsWith(EDIT_OPEN_PREFIX)) {
-					paths.push(line.slice(EDIT_OPEN_PREFIX.length).trim());
-				}
-			}
+	for (const line of input.split("\n")) {
+		if (line.startsWith(EDIT_OPEN_PREFIX)) {
+			paths.push(line.slice(EDIT_OPEN_PREFIX.length).trim());
 		}
 	}
-	return [...new Set(paths)].filter(p => adapterForPath(p) !== null);
+	return paths;
+}
+
+function collectEditedPaths(toolName: string, input: Record<string, unknown>): string[] {
+	if (toolName === "write") {
+		return typeof input.path === "string" ? [input.path] : [];
+	}
+	if (toolName !== "edit") return [];
+	if (Array.isArray(input.paths)) {
+		return input.paths.filter((p): p is string => typeof p === "string");
+	}
+	if (typeof input.path === "string") return [input.path];
+	if (typeof input.input === "string") return editInputPaths(input.input);
+	return [];
+}
+
+function snapshotSpecsFor(adapter: LanguageAdapter, repoRoot: string, unitRel: string): UnitSnapshotSpec[] {
+	const specByKey = new Map<string, UnitSnapshotSpec>();
+	for (const spec of adapterReferenceSpecs(adapter, repoRoot, unitRel)) {
+		specByKey.set(`${spec.relDir}|${spec.shallow ? "shallow" : "full"}|${spec.extensions.join(",")}`, spec);
+	}
+	return [...specByKey.values()];
+}
+
+async function headTracks(pi: ExtensionAPI, repoRoot: string, repoRel: string): Promise<{ found: boolean; error?: string }> {
+	const tracked = await pi
+		.exec("git", ["ls-files", "-z", "--full-name", "--", repoRel], { cwd: repoRoot })
+		.catch(err => ({ code: 1, stdout: "", stderr: errorMessage(err) }));
+	if (tracked.code !== 0) {
+		return { found: false, error: `git ls-files exited ${tracked.code}` };
+	}
+	return { found: tracked.stdout.split("\0")[0] !== "" };
+}
+
+async function analyzeHeadBase(
+	pi: ExtensionAPI,
+	adapter: LanguageAdapter,
+	snapshotRoot: string,
+	unitRel: string,
+	targetBase: string,
+	pkgDir: string,
+	fullCorpus: boolean,
+	repoRoot: string,
+	referenceCorpus: ReferenceCorpus,
+): Promise<BaselineResult> {
+	const baseUnitDir = join(snapshotRoot, ...unitRel.split("/"));
+	const baseFile = join(baseUnitDir, targetBase);
+	if (!existsSync(baseFile)) return { base: null };
+	const baseLines = countLines(readFileSync(baseFile, "utf8"));
+	try {
+		const base = await adapter.analyze(pi, {
+			unitDir: baseUnitDir,
+			cwd: pkgDir,
+			fileFilter: targetBase,
+			repoRoot: fullCorpus ? snapshotRoot : repoRoot,
+			referenceRoot: fullCorpus ? snapshotRoot : undefined,
+			referenceCorpus,
+		});
+		return { base, baseLines };
+	} catch (err) {
+		return { base: null, error: errorMessage(err) };
+	}
 }
 
 async function loadHeadBaseline(
@@ -53,44 +103,120 @@ async function loadHeadBaseline(
 	pkgDir: string,
 	targetBase: string,
 ): Promise<BaselineResult> {
-	const tracked = await pi
-		.exec("git", ["ls-files", "-z", "--full-name", "--", repoRel], { cwd: repoRoot })
-		.catch(err => ({ code: 1, stdout: "", stderr: errorMessage(err) }));
-	if (tracked.code !== 0) {
-		return { base: null, error: `git ls-files exited ${tracked.code}` };
+	const tracked = await headTracks(pi, repoRoot, repoRel);
+	if (tracked.error) {
+		return { base: null, error: tracked.error };
 	}
-	if (!tracked.stdout.split("\0")[0]) {
+	if (!tracked.found) {
 		return { base: null };
 	}
 
 	const unitRel = repoRel.includes("/") ? repoRel.slice(0, repoRel.lastIndexOf("/")) : ".";
+	const referenceConfig = loadReferenceConfig(repoRoot);
+	const fullCorpus = referenceConfig.corpus !== "unit";
 	let snapshot: { root: string; cleanup: () => void };
 	try {
-		snapshot = await snapshotUnits(pi, repoRoot, { kind: "rev", rev: "HEAD" }, [
-			{ relDir: unitRel, ...adapter.snapshotSpec() },
-		]);
+		snapshot = await snapshotUnits(pi, repoRoot, { kind: "rev", rev: "HEAD" }, snapshotSpecsFor(adapter, repoRoot, unitRel));
 	} catch (err) {
 		return { base: null, error: errorMessage(err) };
 	}
 	try {
-		const baseUnitDir = join(snapshot.root, ...unitRel.split("/"));
-		const baseFile = join(baseUnitDir, targetBase);
-		if (!existsSync(baseFile)) return { base: null };
-		const baseLines = countLines(readFileSync(baseFile, "utf8"));
-		try {
-			const base = await adapter.analyze(pi, {
-				unitDir: baseUnitDir,
-				cwd: pkgDir,
-				fileFilter: targetBase,
-				repoRoot,
-			});
-			return { base, baseLines };
-		} catch (err) {
-			return { base: null, error: errorMessage(err) };
-		}
+		return await analyzeHeadBase(pi, adapter, snapshot.root, unitRel, targetBase, pkgDir, fullCorpus, repoRoot, referenceConfig.corpus);
 	} finally {
 		snapshot.cleanup();
 	}
+}
+
+function adapterReferenceSpecs(adapter: LanguageAdapter, repoRoot: string, unitRel: string): UnitSnapshotSpec[] {
+	const fallback = { relDir: unitRel, ...adapter.snapshotSpec() };
+	return (adapter.referenceSpecs?.(repoRoot, unitRel) ?? [fallback]).map(spec => ({ ...spec }));
+}
+
+async function gitRootOf(pi: ExtensionAPI, pkgDir: string): Promise<string | null> {
+	const gitRoot = await resolveGitRoot(pi, pkgDir);
+	return gitRoot ? canonicalize(gitRoot) : null;
+}
+
+async function analyzeCurrent(
+	pi: ExtensionAPI,
+	adapter: LanguageAdapter,
+	pkgDir: string,
+	targetBase: string,
+	repoRoot: string | null,
+	referenceConfig: QualityReferenceConfig | undefined,
+): Promise<QualityReport> {
+	const fullCorpus = referenceConfig?.corpus !== undefined && referenceConfig.corpus !== "unit";
+	return adapter.analyze(pi, {
+		unitDir: pkgDir,
+		cwd: pkgDir,
+		fileFilter: targetBase,
+		repoRoot: repoRoot ?? undefined,
+		referenceRoot: fullCorpus ? repoRoot ?? undefined : undefined,
+		referenceCorpus: referenceConfig?.corpus,
+	});
+}
+
+async function baselineFor(
+	pi: ExtensionAPI,
+	adapter: LanguageAdapter,
+	repoRoot: string | null,
+	realAbs: string,
+	pkgDir: string,
+	targetBase: string,
+): Promise<BaselineResult> {
+	if (!repoRoot) return { base: null };
+	const repoRel = relative(repoRoot, realAbs).replace(/\\/g, "/");
+	if (repoRel.startsWith("..")) return { base: null };
+	return loadHeadBaseline(pi, adapter, repoRoot, repoRel, pkgDir, targetBase);
+}
+
+function violationNote(
+	rel: string,
+	baseline: BaselineResult,
+	current: QualityReport,
+	isTestFile: boolean,
+	src: string,
+	violations: string[],
+): string {
+	const fileLines = countLines(src);
+	const lineInfo = !isTestFile
+		? baseline.baseLines !== undefined
+			? `file_lines=${fileLines} (HEAD=${baseline.baseLines})`
+			: `file_lines=${fileLines}`
+		: "";
+	const summary = current.summary;
+	return `FIX ${rel} (${lineInfo ? lineInfo + " " : ""}max_cyc=${summary.maxCyclomatic} max_cog=${summary.maxCognitive} pass_through=${summary.passThroughCount} single_use=${summary.singleUseCount}): ${violations.slice(0, 6).join("; ")}`;
+}
+
+async function processEditedPath(pi: ExtensionAPI, cwd: string, rel: string): Promise<string | null> {
+	const absPath = resolve(cwd, rel);
+	if (!existsSync(absPath)) return null;
+
+	const realAbs = realpathSync(absPath);
+	const adapter = adapterForPath(realAbs);
+	if (!adapter) return null;
+
+	const pkgDir = dirname(realAbs);
+	const targetBase = basename(realAbs);
+	const isTestFile = adapter.isTestFile(targetBase);
+
+	const repoRoot = await gitRootOf(pi, pkgDir);
+	const referenceConfig = repoRoot ? loadReferenceConfig(repoRoot) : undefined;
+	let current: QualityReport;
+	try {
+		current = await analyzeCurrent(pi, adapter, pkgDir, targetBase, repoRoot, referenceConfig);
+	} catch (err) {
+		return `ERROR ${rel}: ${errorMessage(err)}`;
+	}
+
+	const baseline = await baselineFor(pi, adapter, repoRoot, realAbs, pkgDir, targetBase);
+	if (baseline.error) {
+		return `ERROR ${rel}: HEAD baseline failed (${baseline.error}); skipping diff check`;
+	}
+
+	const violations = guardViolations(baseline.base, current, isTestFile);
+	if (violations.length === 0) return null;
+	return violationNote(rel, baseline, current, isTestFile, readFileSync(realAbs, "utf8"), violations);
 }
 
 export default function astcheckGuard(pi: ExtensionAPI): void {
@@ -98,63 +224,13 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 		if (event.isError) return;
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
 
-		const paths = extractEditedPaths(event.toolName, event.input as Record<string, unknown>);
+		const paths = [...new Set(collectEditedPaths(event.toolName, event.input as Record<string, unknown>))].filter(p => adapterForPath(p) !== null);
 		if (paths.length === 0) return;
 
 		const notes: string[] = [];
 		for (const rel of paths) {
-			const absPath = resolve(ctx.cwd, rel);
-			if (!existsSync(absPath)) continue;
-
-			const realAbs = realpathSync(absPath);
-			const adapter = adapterForPath(realAbs);
-			if (!adapter) continue;
-
-			const pkgDir = dirname(realAbs);
-			const targetBase = basename(realAbs);
-			const isTestFile = adapter.isTestFile(targetBase);
-
-			const gitRoot = await resolveGitRoot(pi, pkgDir);
-			const repoRoot = gitRoot ? canonicalize(gitRoot) : null;
-
-			let current: QualityReport;
-			try {
-				current = await adapter.analyze(pi, {
-					unitDir: pkgDir,
-					cwd: pkgDir,
-					fileFilter: targetBase,
-					repoRoot: repoRoot ?? undefined,
-				});
-			} catch (err) {
-				notes.push(`ERROR ${rel}: ${errorMessage(err)}`);
-				continue;
-			}
-
-			let baseline: BaselineResult = { base: null };
-			if (repoRoot) {
-				const repoRel = relative(repoRoot, realAbs).replace(/\\/g, "/");
-				if (!repoRel.startsWith("..")) {
-					baseline = await loadHeadBaseline(pi, adapter, repoRoot, repoRel, pkgDir, targetBase);
-				}
-			}
-			if (baseline.error) {
-				notes.push(`ERROR ${rel}: HEAD baseline failed (${baseline.error}); skipping diff check`);
-				continue;
-			}
-
-			const violations = guardViolations(baseline.base, current, isTestFile);
-			if (violations.length === 0) continue;
-
-			const fileLines = countLines(readFileSync(realAbs, "utf8"));
-			const lineInfo = !isTestFile
-				? baseline.baseLines !== undefined
-					? `file_lines=${fileLines} (HEAD=${baseline.baseLines})`
-					: `file_lines=${fileLines}`
-				: "";
-			const summary = current.summary;
-			notes.push(
-				`FIX ${rel} (${lineInfo ? lineInfo + " " : ""}max_cyc=${summary.maxCyclomatic} max_cog=${summary.maxCognitive} pass_through=${summary.passThroughCount} single_use=${summary.singleUseCount}): ${violations.slice(0, 6).join("; ")}`,
-			);
+			const note = await processEditedPath(pi, ctx.cwd, rel);
+			if (note) notes.push(note);
 		}
 
 		if (notes.length === 0) return;

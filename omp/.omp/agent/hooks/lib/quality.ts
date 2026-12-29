@@ -1,21 +1,41 @@
 export type GateMode = "advisory" | "strict" | "refactor" | "off";
+export type ReferenceCorpus = "unit" | "package" | "repo";
+
+export interface AnalyzerMetadata {
+	language: string;
+	analyzer: string;
+	analyzerVersion: string;
+	fileScope: string;
+	referenceCorpus: ReferenceCorpus;
+	diagnosticProfile?: string;
+	durationMs?: number;
+	filesLoaded?: number;
+}
 export type Severity = "universal" | "refactor";
 
 export interface GateFinding {
 	pkg: string;
 	severity: Severity;
+	category?: string;
 	message: string;
+	details?: string[];
 }
 
 export class AnalysisError extends Error {
 	readonly tool: string;
 	readonly detail: string;
+	readonly exitCode?: number;
+	readonly command?: string;
 
-	constructor(tool: string, detail: string) {
-		super(`${tool} failed (${detail})`);
+	constructor(tool: string, detail: string, command?: string, exitCode?: number) {
+		const suffix = exitCode === undefined ? "" : ` exit=${exitCode}`;
+		const prefix = command ? `${tool} failed (${detail}; command=${command}${suffix})` : `${tool} failed (${detail})`;
+		super(prefix);
 		this.name = "AnalysisError";
 		this.tool = tool;
 		this.detail = detail;
+		this.command = command;
+		this.exitCode = exitCode;
 	}
 }
 
@@ -28,6 +48,11 @@ export interface FunctionMetric {
 	paramCount: number;
 	exported: boolean;
 	passThrough: boolean;
+	callDepth?: number;
+	callees?: number;
+	closures?: number;
+	maxDepth?: number;
+	maxNestingDepth?: number;
 }
 
 export interface SingleUseItem {
@@ -47,6 +72,7 @@ export interface DirectiveItem {
 	file: string;
 	line: number;
 	text: string;
+	source?: string;
 }
 
 export interface SymbolItem {
@@ -60,6 +86,7 @@ export interface RuleFinding {
 	file: string;
 	line: number;
 	message: string;
+	source?: string;
 }
 
 export interface QualitySummary {
@@ -79,6 +106,7 @@ export interface QualitySummary {
 }
 
 export interface QualityReport {
+	metadata?: AnalyzerMetadata;
 	summary: QualitySummary;
 	functions: FunctionMetric[];
 	singleUse: SingleUseItem[];
@@ -91,6 +119,7 @@ export interface QualityReport {
 
 export interface QualityReportInput {
 	productionLines: number;
+	metadata?: AnalyzerMetadata;
 	functions: FunctionMetric[];
 	singleUse: SingleUseItem[];
 	spacedSubtests: SubtestItem[];
@@ -154,6 +183,7 @@ export function makeQualityReport(input: QualityReportInput): QualityReport {
 		if (fn.cognitive >= HOTSPOT_COGNITIVE || fn.cyclomatic >= HOTSPOT_CYCLOMATIC) hotspotCount++;
 	}
 	return {
+		metadata: input.metadata,
 		summary: {
 			productionLines: input.productionLines,
 			totalCognitive,
@@ -219,37 +249,55 @@ export function diffReports(before: QualityReport, after: QualityReport): Qualit
 	};
 }
 
+function addedOrChangedProblemFunctions(functions: QualityDelta["functions"]): FunctionMetric[] {
+	const before = new Map(functions.changed.map(change => [functionKey(change.before), change.before]));
+	const problems = [...functions.added];
+	for (const change of functions.changed) {
+		const previous = before.get(functionKey(change.after));
+		const hotspotNow = change.after.cyclomatic >= HOTSPOT_CYCLOMATIC || change.after.cognitive >= HOTSPOT_COGNITIVE;
+		const hotspotBefore = previous ? previous.cyclomatic >= HOTSPOT_CYCLOMATIC || previous.cognitive >= HOTSPOT_COGNITIVE : false;
+		const wrapperBefore = previous?.passThrough ?? false;
+		if ((hotspotNow && !hotspotBefore) || (change.after.passThrough && !wrapperBefore)) problems.push(change.after);
+	}
+	return problems;
+}
+
 export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[] {
 	const findings: GateFinding[] = [];
 	const d = diff.delta;
+	const problemFunctions = addedOrChangedProblemFunctions(diff.functions);
+	const hotspotDetails = problemFunctions.filter(fn => fn.cyclomatic >= HOTSPOT_CYCLOMATIC || fn.cognitive >= HOTSPOT_COGNITIVE);
+	const wrapperDetails = problemFunctions.filter(fn => fn.passThrough);
 	if (d.hotspot_count > 0) {
-		findings.push({ pkg, severity: "universal", message: `+${d.hotspot_count} complexity hotspot(s) (cog>=15 or cyc>=15)` });
+		findings.push({ pkg, severity: "universal", category: "complexity", message: `+${d.hotspot_count} complexity hotspot(s) (cog>=15 or cyc>=15)`, details: hotspotDetails.map(fn => `${fn.file}:${fn.line} ${fn.name} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`) });
 	}
 	if (d.pass_through_count > 0) {
-		findings.push({ pkg, severity: "universal", message: `+${d.pass_through_count} pass-through wrapper(s)` });
+		findings.push({ pkg, severity: "universal", category: "pass-through", message: `+${d.pass_through_count} pass-through wrapper(s)`, details: wrapperDetails.map(fn => `${fn.file}:${fn.line} ${fn.name}`) });
 	}
 	if (d.single_use_count > 0) {
-		findings.push({ pkg, severity: "universal", message: `+${d.single_use_count} single-use parameter-bag type(s)` });
+		findings.push({ pkg, severity: "universal", category: "single-use", message: `+${d.single_use_count} single-use parameter-bag type(s)`, details: diff.added_single_use.map(item => `${item.file}:${item.line} ${item.name} (refs=${item.refs})`) });
 	}
 	if (d.spaced_subtest_count > 0) {
-		findings.push({ pkg, severity: "universal", message: `+${d.spaced_subtest_count} spaced subtest(s)` });
+		findings.push({ pkg, severity: "universal", category: "spaced-subtest", message: `+${d.spaced_subtest_count} spaced subtest(s)`, details: diff.added_spaced_subtests.map(item => `${item.file}:${item.line} ${JSON.stringify(item.name)}`) });
 	}
 	if (diff.added_suppressions.length > 0) {
-		findings.push({ pkg, severity: "universal", message: `+${diff.added_suppressions.length} new suppression directive(s)` });
+		findings.push({ pkg, severity: "universal", category: "suppression", message: `+${diff.added_suppressions.length} new suppression directive(s)`, details: diff.added_suppressions.map(item => `${item.file}:${item.line} ${item.text}${item.source ? ` [${item.source}]` : ""}`) });
 	}
 	if (diff.added_test_skips.length > 0) {
-		findings.push({ pkg, severity: "universal", message: `+${diff.added_test_skips.length} new test skip(s)` });
+		findings.push({ pkg, severity: "universal", category: "test-skip", message: `+${diff.added_test_skips.length} new test skip(s)`, details: diff.added_test_skips.map(item => `${item.file}:${item.line} ${item.text}${item.source ? ` [${item.source}]` : ""}`) });
 	}
 	if (diff.added_dead_private.length > 0) {
 		const names = diff.added_dead_private.map(s => s.name).join(", ");
-		findings.push({ pkg, severity: "universal", message: `unused private function(s): ${names}` });
+		findings.push({ pkg, severity: "universal", category: "dead-private", message: `unused private function(s): ${names}`, details: diff.added_dead_private.map(item => `${item.file}:${item.line} ${item.name}`) });
 	}
 	if (diff.added_rule_findings.length > 0) {
 		const rules = [...new Set(diff.added_rule_findings.map(f => f.rule))].sort().join(", ");
 		findings.push({
 			pkg,
 			severity: "universal",
+			category: "rule",
 			message: `+${diff.added_rule_findings.length} new rule finding(s) (${rules})`,
+			details: diff.added_rule_findings.map(item => `${item.file}:${item.line} ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`),
 		});
 	}
 	return findings;
@@ -268,10 +316,10 @@ export function evaluateCombinedRefactorDelta(
 	const label = reports.length === 1 ? reports[0].pkg : `combined (${reports.length} pkgs)`;
 	const findings: GateFinding[] = [];
 	if (totalLines > 0) {
-		findings.push({ pkg: label, severity: "refactor", message: `production_lines grew (+${totalLines})` });
+		findings.push({ pkg: label, severity: "refactor", message: `production_lines grew (+${totalLines})`, details: reports.filter(({ diff }) => diff.delta.production_lines > 0).map(({ pkg, diff }) => `${pkg}: +${diff.delta.production_lines} production line(s)`) });
 	}
 	if (totalCog > 0) {
-		findings.push({ pkg: label, severity: "refactor", message: `total_cognitive grew (+${totalCog})` });
+		findings.push({ pkg: label, severity: "refactor", message: `total_cognitive grew (+${totalCog})`, details: reports.filter(({ diff }) => diff.delta.total_cognitive > 0).map(({ pkg, diff }) => `${pkg}: +${diff.delta.total_cognitive} cognitive-complexity point(s)`) });
 	}
 	return findings;
 }
@@ -282,103 +330,136 @@ export function guardViolations(
 	isTestFile: boolean,
 ): string[] {
 	const violations: string[] = [];
-	const baseFuncs = new Map<string, FunctionMetric[]>();
-	for (const fn of base?.functions ?? []) {
-		const list = baseFuncs.get(fn.name);
+	if (!isTestFile) {
+		violations.push(...productionViolations(base, current));
+	}
+	violations.push(
+		...countKeyViolations(current.ruleFindings ?? [], countRuleFindings(base?.ruleFindings ?? []), ruleFindingKey, hit => `${hit.file}:${hit.line} ${hit.rule}: ${hit.message}${hit.source ? ` [${hit.source}]` : ""}`),
+		...countKeyViolations(current.suppressions, countByText(base?.suppressions ?? []), hit => hit.text, hit => `${hit.file}:${hit.line} new suppression (${hit.text})${hit.source ? ` [${hit.source}]` : ""}`),
+		...countKeyViolations(current.testSkips, countByText(base?.testSkips ?? []), hit => hit.text, hit => `${hit.file}:${hit.line} new test skip (${hit.text})${hit.source ? ` [${hit.source}]` : ""}`),
+		...countKeyViolations(current.spacedSubtests, countByName(base?.spacedSubtests ?? []), s => s.name, s => `${s.file}:${s.line} spaced subtest ${JSON.stringify(s.name)}`),
+	);
+	return violations;
+}
+
+function productionViolations(base: QualityReport | null, current: QualityReport): string[] {
+	return [
+		...functionViolations(current.functions, indexFunctionsByName(base?.functions ?? [])),
+		...newNamedViolations(current.singleUse, new Set((base?.singleUse ?? []).map(s => s.name)), s =>
+			`${s.file}:${s.line} ${s.name} (single-use type with 0 methods and ${s.refs} sig ref; remove one-shot parameter bag or give it cohesive methods)`,
+		),
+		...newNamedViolations(current.deadPrivate, new Set((base?.deadPrivate ?? []).map(d => d.name)), d =>
+			`${d.file}:${d.line} ${d.name} (unused private function in unit)`,
+		),
+	];
+}
+
+function indexFunctionsByName(functions: FunctionMetric[]): Map<string, FunctionMetric[]> {
+	const map = new Map<string, FunctionMetric[]>();
+	for (const fn of functions) {
+		const list = map.get(fn.name);
 		if (list) {
 			list.push(fn);
 		} else {
-			baseFuncs.set(fn.name, [fn]);
+			map.set(fn.name, [fn]);
 		}
 	}
-	const baseSingleUse = new Set((base?.singleUse ?? []).map(s => s.name));
-	const baseDead = new Set((base?.deadPrivate ?? []).map(d => d.name));
-	const baseSpacedCounts = countByName(base?.spacedSubtests ?? []);
-	const baseSuppressionCounts = countByText(base?.suppressions ?? []);
-	const baseSkipCounts = countByText(base?.testSkips ?? []);
-	const baseRuleCounts = countRuleFindings(base?.ruleFindings ?? []);
+	return map;
+}
 
-	if (!isTestFile) {
-		const seenFuncs = new Map<string, number>();
-		for (const fn of current.functions) {
-			const occ = seenFuncs.get(fn.name) ?? 0;
-			seenFuncs.set(fn.name, occ + 1);
-			const prev = baseFuncs.get(fn.name)?.[occ];
-			const cycBad =
-				fn.cyclomatic > GUARD_MAX_CYCLOMATIC &&
-				(!prev || prev.cyclomatic <= GUARD_MAX_CYCLOMATIC || fn.cyclomatic > prev.cyclomatic);
-			const cogBad =
-				fn.cognitive > GUARD_MAX_COGNITIVE &&
-				(!prev || prev.cognitive <= GUARD_MAX_COGNITIVE || fn.cognitive > prev.cognitive);
-			if (cycBad || cogBad) {
-				violations.push(`${fn.name}@L${fn.line} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
-			}
-			if (fn.passThrough && !prev?.passThrough) {
-				violations.push(`${fn.name}@L${fn.line} (pass-through wrapper)`);
-			}
-			if (
-				!fn.exported &&
-				fn.paramCount > GUARD_MAX_PARAMS &&
-				(!prev || prev.paramCount <= GUARD_MAX_PARAMS || fn.paramCount > prev.paramCount)
-			) {
-				violations.push(
-					`${fn.name}@L${fn.line} (params=${fn.paramCount}, max 6; use cohesive scope struct or Options/Config struct)`,
-				);
-			}
-		}
-		for (const s of current.singleUse) {
-			if (!baseSingleUse.has(s.name)) {
-				violations.push(
-					`${s.name}@L${s.line} (single-use type with 0 methods and ${s.refs} sig ref; remove one-shot parameter bag or give it cohesive methods)`,
-				);
-			}
-		}
-		for (const d of current.deadPrivate) {
-			if (!baseDead.has(d.name)) {
-				violations.push(`${d.name}@L${d.line} (unused private function in unit)`);
-			}
-		}
+function functionViolations(functions: FunctionMetric[], baseFuncs: Map<string, FunctionMetric[]>): string[] {
+	const violations: string[] = [];
+	const seen = new Map<string, number>();
+	for (const fn of functions) {
+		const occ = seen.get(fn.name) ?? 0;
+		seen.set(fn.name, occ + 1);
+		violations.push(...metricViolations(fn, baseFuncs.get(fn.name)?.[occ]));
 	}
+	return violations;
+}
 
-	const seenRule = new Map<string, number>();
-	for (const hit of current.ruleFindings ?? []) {
-		const key = ruleFindingKey(hit);
-		const count = (seenRule.get(key) ?? 0) + 1;
-		seenRule.set(key, count);
-		if (count > (baseRuleCounts.get(key) ?? 0)) {
-			violations.push(`L${hit.line} ${hit.rule}: ${hit.message}`);
-		}
+function metricViolations(fn: FunctionMetric, prev: FunctionMetric | undefined): string[] {
+	const violations: string[] = [];
+	if (complexityExceeded(fn, prev)) {
+		violations.push(`${fn.file}:${fn.line} ${fn.name} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
 	}
+	if (fn.passThrough && !prev?.passThrough) {
+		violations.push(`${fn.file}:${fn.line} ${fn.name} (pass-through wrapper)`);
+	}
+	if (paramsExceeded(fn, prev)) {
+		violations.push(
+			`${fn.file}:${fn.line} ${fn.name} (params=${fn.paramCount}, max 6; use cohesive scope struct or Options/Config struct)`,
+		);
+	}
+	return violations;
+}
 
-	const seenSuppression = new Map<string, number>();
-	for (const hit of current.suppressions) {
-		const count = (seenSuppression.get(hit.text) ?? 0) + 1;
-		seenSuppression.set(hit.text, count);
-		if (count > (baseSuppressionCounts.get(hit.text) ?? 0)) {
-			violations.push(`L${hit.line} new suppression (${hit.text})`);
-		}
+function complexityExceeded(fn: FunctionMetric, prev: FunctionMetric | undefined): boolean {
+	const cycBad =
+		fn.cyclomatic > GUARD_MAX_CYCLOMATIC &&
+		(!prev || prev.cyclomatic <= GUARD_MAX_CYCLOMATIC || fn.cyclomatic > prev.cyclomatic);
+	const cogBad =
+		fn.cognitive > GUARD_MAX_COGNITIVE &&
+		(!prev || prev.cognitive <= GUARD_MAX_COGNITIVE || fn.cognitive > prev.cognitive);
+	return cycBad || cogBad;
+}
+
+function paramsExceeded(fn: FunctionMetric, prev: FunctionMetric | undefined): boolean {
+	return (
+		!fn.exported &&
+		fn.paramCount > GUARD_MAX_PARAMS &&
+		(!prev || prev.paramCount <= GUARD_MAX_PARAMS || fn.paramCount > prev.paramCount)
+	);
+}
+
+function newNamedViolations<T extends { name: string; line: number }>(
+	items: T[],
+	baseNames: Set<string>,
+	format: (item: T) => string,
+): string[] {
+	const violations: string[] = [];
+	for (const item of items) {
+		if (!baseNames.has(item.name)) violations.push(format(item));
 	}
-	const seenSkip = new Map<string, number>();
-	for (const hit of current.testSkips) {
-		const count = (seenSkip.get(hit.text) ?? 0) + 1;
-		seenSkip.set(hit.text, count);
-		if (count > (baseSkipCounts.get(hit.text) ?? 0)) {
-			violations.push(`L${hit.line} new test skip (${hit.text})`);
-		}
-	}
-	const seenSpaced = new Map<string, number>();
-	for (const s of current.spacedSubtests) {
-		const count = (seenSpaced.get(s.name) ?? 0) + 1;
-		seenSpaced.set(s.name, count);
-		if (count > (baseSpacedCounts.get(s.name) ?? 0)) {
-			violations.push(`L${s.line} spaced subtest ${JSON.stringify(s.name)}`);
-		}
+	return violations;
+}
+
+function countKeyViolations<T>(
+	items: T[],
+	baseCounts: Map<string, number>,
+	keyOf: (item: T) => string,
+	format: (item: T) => string,
+): string[] {
+	const violations: string[] = [];
+	const seen = new Map<string, number>();
+	for (const item of items) {
+		const key = keyOf(item);
+		const count = (seen.get(key) ?? 0) + 1;
+		seen.set(key, count);
+		if (count > (baseCounts.get(key) ?? 0)) violations.push(format(item));
 	}
 	return violations;
 }
 
 export function formatFindings(findings: GateFinding[]): string {
-	return findings.map(f => `- [${f.severity}] ${f.pkg}: ${f.message}`).join("\n");
+	return findings.flatMap(f => {
+		const lines = [`- [${f.severity}] ${f.pkg}: ${f.message}`];
+		for (const detail of f.details ?? []) lines.push(`  - ${detail}`);
+		return lines;
+	}).join("\n");
+}
+
+export function isAdvisoryCategory(category: string): boolean {
+	return [
+		"complexity",
+		"pass-through",
+		"single-use",
+		"spaced-subtest",
+		"suppression",
+		"test-skip",
+		"dead-private",
+		"rule",
+	].includes(category);
 }
 
 function diffDirectives(before: DirectiveItem[], after: DirectiveItem[]): DirectiveItem[] {

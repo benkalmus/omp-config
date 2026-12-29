@@ -183,7 +183,7 @@ test("scopes chained git add, skips deleted packages, and blocks astcheck failur
 			ctx,
 		)) as { block?: boolean; reason?: string };
 		assert.equal(failRes?.block, true);
-		assert.match(failRes?.reason ?? "", /astcheck failed \(astcheck binary error\)/);
+		assert.match(failRes?.reason ?? "", /astcheck failed \(astcheck binary error; command=astcheck analyze exit=1\)/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

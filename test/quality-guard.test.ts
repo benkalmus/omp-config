@@ -45,7 +45,7 @@ test("reports guard violations for an edited Go file against HEAD", async () => 
 		assert.match(context, /^\[astcheck-guard\]/);
 		assert.match(
 			context,
-			/FIX pkg\/a\/foo\.go \(file_lines=1 \(HEAD=1\) max_cyc=12 max_cog=3 pass_through=0 single_use=0\): big@L10 \(cyc=12, cog=3\)/,
+			/FIX pkg\/a\/foo\.go \(file_lines=1 \(HEAD=1\) max_cyc=12 max_cog=3 pass_through=0 single_use=0\): foo.go:10 big \(cyc=12, cog=3\)/,
 		);
 		const astcheckCalls = calls.filter(c => c.cmd === "astcheck");
 		assert.equal(astcheckCalls.length, 2);
@@ -137,7 +137,7 @@ test("reports current and baseline adapter failures as error notes", async () =>
 			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
 			{ cwd: repo },
 		)) as { additionalContext?: string };
-		assert.match(currentFailure?.additionalContext ?? "", /- ERROR pkg\/a\/foo\.go: astcheck failed \(boom\)/);
+		assert.match(currentFailure?.additionalContext ?? "", /- ERROR pkg\/a\/foo\.go: astcheck failed \(boom; command=astcheck analyze exit=1\)/);
 
 		const baseFailurePi = makePi({
 			astcheck(args) {
@@ -155,7 +155,7 @@ test("reports current and baseline adapter failures as error notes", async () =>
 		)) as { additionalContext?: string };
 		assert.match(
 			baselineResult?.additionalContext ?? "",
-			/- ERROR pkg\/a\/foo\.go: HEAD baseline failed \(astcheck failed \(base boom\)\); skipping diff check/,
+			/- ERROR pkg\/a\/foo\.go: HEAD baseline failed \(astcheck failed \(base boom; command=astcheck analyze exit=1\)\); skipping diff check/,
 		);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });

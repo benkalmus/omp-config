@@ -77,7 +77,7 @@ test("merges pycheck metrics with ruff and pyright findings", async () => {
 		exec(cmd, args, cwd) {
 			cwdLog.push(`${cmd}@${cwd}`);
 			if (cmd === "pycheck") {
-				assert.deepEqual(args, ["-dir", unitDir]);
+				assert.deepEqual(args, ["-dir", unitDir, "-unit", ".", "-timeout-ms", "30000"]);
 				return { code: 0, stdout: JSON.stringify(pycheckReport), stderr: "" };
 			}
 			if (cmd === "ruff") {
@@ -129,15 +129,17 @@ test("merges pycheck metrics with ruff and pyright findings", async () => {
 			unitDir,
 			cwd: "/repo",
 			repoRoot: "/repo",
+			referenceCorpus: "unit",
 		});
 		assert.equal(report.summary.funcCount, 1);
 		assert.deepEqual(report.ruleFindings, [
-			{ rule: "ruff:E722", file: "foo.py", line: 4, message: "Do not use bare `except`" },
+			{ rule: "ruff:E722", file: "foo.py", line: 4, message: "Do not use bare `except`", source: "python:ruff" },
 			{
 				rule: "pyright:reportReturnType",
 				file: "foo.py",
 				line: 2,
 				message: 'Type "int" is not assignable to "str"',
+				source: "python:pyright",
 			},
 		]);
 		assert.ok(cwdLog.includes("ruff@/repo"));
@@ -172,7 +174,7 @@ test("reports ruff failures with tool context", async () => {
 		});
 		await assert.rejects(
 			() => pythonAdapter.analyze(pi as never, { unitDir: join(repo, "pkg/a"), cwd: repo, repoRoot: repo }),
-			/ruff failed \(ruff exploded\)/,
+			/ruff failed \(ruff exploded; command=ruff check/,
 		);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
@@ -182,6 +184,7 @@ test("reports ruff failures with tool context", async () => {
 test("gate blocks new Python rule findings and guard reports them", async () => {
 	const repo = initRepo({ "pkg/a/foo.py": "def run():\n    return 1\n" });
 	try {
+		writeRepoFile(repo, ".omp-quality.json", JSON.stringify({ enforcement: "block" }));
 		stageRepoFile(repo, "pkg/a/foo.py", "def run():\n    try:\n        return 1\n    except:\n        pass\n");
 		writeRepoFile(repo, ".venv/bin/python", "");
 		const pyrightArgs: string[][] = [];
@@ -246,7 +249,7 @@ test("gate blocks new Python rule findings and guard reports them", async () => 
 		const context = guardRes?.additionalContext ?? "";
 		assert.match(context, /^\[astcheck-guard\]/);
 		assert.match(context, /FIX pkg\/a\/foo\.py/);
-		assert.match(context, /L4 ruff:E722: Do not use bare `except`/);
+		assert.match(context, /foo\.py:4 ruff:E722: Do not use bare `except`/);
 		assertProjectArgs(pyrightArgs);
 		assert.ok(pyrightArgs.some(args => args.some(arg => arg.includes("quality-rev-"))));
 		assert.ok(pyrightArgs.some(args => args.some(arg => arg.endsWith("pkg/a/foo.py"))));

@@ -14,12 +14,12 @@ function runPycheck(root: string, extra: string[] = []) {
 	return runCommand(root, "python3", [SCRIPT, "-dir", root, ...extra]);
 }
 
-const MODULE_SOURCE = `class OnlyOnce:
+const MODULE_SOURCE = `class _OnlyOnce:
     value: str
     other: int
 
 
-def uses(bag: OnlyOnce) -> int:
+def uses(bag: _OnlyOnce) -> int:
     return bag.other
 
 
@@ -97,13 +97,13 @@ test("reports production function metrics, single-use classes, and private dead 
 		assert.equal(publicMany.exported, true);
 
 		assert.deepEqual(report.singleUse, [
-			{ file: "module.py", line: 1, name: "OnlyOnce", refs: 1 },
+			{ file: "module.py", line: 1, name: "_OnlyOnce", refs: 1 },
 		]);
 		assert.deepEqual(report.deadPrivate, [
 			{ file: "module.py", line: 27, name: "_unused" },
 		]);
 		assert.deepEqual(report.suppressions, [
-			{ file: "module.py", line: 32, text: "# noqa: E501" },
+			{ file: "module.py", line: 32, text: "# noqa: E501", source: "pycheck:noqa" },
 		]);
 		assert.equal(report.summary.funcCount, 6);
 		assert.equal(report.summary.passThroughCount, 1);

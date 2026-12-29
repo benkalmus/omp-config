@@ -42,6 +42,7 @@ unstow:
 install-tools:
 	go -C tools/astcheck install .
 	install -Dm755 tools/pycheck/pycheck.py "$(TOOLS_BIN)/pycheck"
+	npm --prefix tools/tscheck ci --no-audit --no-fund
 
 collab:
 	./tools/build-collab.sh

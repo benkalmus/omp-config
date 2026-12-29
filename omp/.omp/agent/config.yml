@@ -313,7 +313,7 @@ modelPresets:
     defaultThinkingLevel: auto
 defaultThinkingLevel: auto
 colorBlindMode: false
-modelPreset: qwen4-local-llamacpp-w-fallback
+modelPreset: inkling
 magicKeywords:
   chillax: true
 tts:

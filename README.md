@@ -10,7 +10,7 @@ cd omp-config
 make stow
 ```
 
-`make stow` also runs `make install-tools`, which installs `astcheck` and `pycheck` to `$(go env GOPATH)/bin` or `GOBIN`. Keep that directory on `PATH` so the global workflow can run them in any repository. The Go hooks also rebuild `astcheck` at session start and when `tools/astcheck` changes. Python repositories also need `python3`, `ruff`, `pyright`, and `pytest` on `PATH`; the Python adapter invokes them directly.
+`make stow` also runs `make install-tools`, which installs `astcheck` and `pycheck` to `$(go env GOPATH)/bin` or `GOBIN`, and installs the pinned `typescript` dependency for `tscheck`. Keep that directory on `PATH` so the global workflow can run the analyzers in any repository. The Go hooks rebuild `astcheck` when `tools/astcheck` changes, and `pycheck-install` refreshes `pycheck` when `tools/pycheck/pycheck.py` changes. Python repositories need `python3`, `ruff`, and `pyright` on `PATH`. Install them with your package manager or, typically, `python3 -m pip install ruff pyright`; `npm install --save-dev pyright` also provides a project-local pyright binary if `node_modules/.bin` is on `PATH`. The harness does not install them. TypeScript repositories need their project dependencies installed at the repository or package root; the adapter invokes `node_modules/.bin/tsc` directly. The harness never downloads dependencies during analysis.
 
 ## Layout
 
@@ -33,6 +33,7 @@ omp/.omp/agent/hooks/lib/adapters/python.ts
 omp/.omp/agent/hooks/lib/quality.ts
 omp/.omp/agent/hooks/lib/snapshot.ts
 omp/.omp/agent/hooks/post/astcheck-guard.ts
+omp/.omp/agent/hooks/post/pycheck-install.ts
 omp/.omp/agent/hooks/post/quality-gate.ts
 omp/.omp/agent/keybindings.yml
 omp/.omp/agent/agents/critic-behavior.md
@@ -43,6 +44,9 @@ tools/astcheck/go.mod
 tools/astcheck/main.go
 tools/astcheck/main_test.go
 tools/pycheck/pycheck.py
+tools/tscheck/package.json
+tools/tscheck/tscheck.js
+tools/tscheck/README.md
 tools/build-collab.sh
 ```
 
@@ -193,11 +197,74 @@ omp has no `permissions` block. It restricts a task agent by its `tools` list. T
 
 The advisor roster defines two entries. The `Mid-run trajectory advisor` uses `reviewMode: turn`, `reviewInterval: 20`, `syncBacklog: 1`, `maxNotesPerUpdate: 1`, and `tools: [read]`. It checks every 20 primary turns, raises `concern` for material risk, and raises `blocker` for clear wasted work or broken output so it can interrupt a live turn. The `Final senior code advisor` uses `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the final review priorities live in `WATCHDOG.md`.
 
-`omp/.omp/agent/hooks/post/astcheck-guard.ts` runs the language adapter layer after each supported `edit` or `write`. The Go adapter in `hooks/lib/adapters/go.ts` runs `astcheck -dir <unit> -file <file> -shallow` on the working tree and compares against a `HEAD` snapshot from `hooks/lib/snapshot.ts`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `omp/.omp/agent/hooks/post/astcheck-install.ts` uses `hooks/lib/astcheck.ts` to rebuild `astcheck` at session start and after edits to `tools/astcheck`. `make stow` also runs `make install-tools`.
+`omp/.omp/agent/hooks/post/astcheck-guard.ts` runs the language adapter layer after each supported `edit` or `write`. The Go adapter in `hooks/lib/adapters/go.ts` runs `astcheck -dir <unit> -file <file> -shallow` on the working tree and compares against a `HEAD` snapshot from `hooks/lib/snapshot.ts`. The Python adapter in `hooks/lib/adapters/python.ts` runs `pycheck`, `ruff check`, and `pyright --outputjson --project <repo root>`. The TypeScript/JavaScript adapter in `hooks/lib/adapters/ts.ts` runs `tools/tscheck/tscheck.js` with the project's pinned TypeScript compiler library and adds findings from the project's local `node_modules/.bin/tsc` and ESLint binary when present. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `omp/.omp/agent/hooks/post/pycheck-install.ts` uses `hooks/lib/pycheck.ts` to refresh `pycheck` at session start and after edits to `tools/pycheck`. `make stow` also runs `make install-tools`.
 
 `omp/.omp/agent/hooks/post/quality-gate.ts` intercepts main-session commits, maps touched files to adapter units, snapshots `HEAD` and the staged index (or working tree), and diffs normalized reports from `hooks/lib/quality.ts`. It defaults to `strict`, which blocks universal findings such as new hotspots, pass-through wrappers, single-use types, spaced subtests, new suppression directives, test skips, unused private functions, and adapter failures. Refactor-only findings warn in `strict` mode. `/gate <advisory|strict|refactor|off>` or `OMP_GATE_MODE` selects the mode.
 
-The Python adapter in `hooks/lib/adapters/python.ts` runs `pycheck` for the AST metrics and the four design detectors, `ruff check` for mechanical rules (`E722`, `B006`, `S110`, `F401`, `F841`, `PT006`), and `pyright --outputjson --project <repo root>` for new type errors, with the repository venv interpreter passed via `--pythonpath` when present. Python runs cover direct `.py` files in each touched unit directory, mirroring Go's shallow package scan.
+Python and TypeScript/JavaScript findings are blocking by default in `strict` mode:
+
+```json
+{ "enforcement": "block" }
+```
+
+Set `enforcement` to `advisory` in `.omp-quality.json` to migrate an existing repository without blocking on its current findings. An explicit advisory category list can restrict blocking further.
+
+The optional settings file also tunes analyzer behavior:
+
+```json
+{
+  "referenceCorpus": "unit",
+  "referenceRoots": ["src", "tests"],
+  "pyrightProfile": "basic",
+  "ruffProfile": "default",
+  "privateUnderscore": false,
+  "enforcement": "block",
+  "testSkipWrappers": ["stressTest"],
+  "analysisTimeoutMs": 30000,
+  "blockingCategories": [
+    "complexity",
+    "pass-through",
+    "single-use",
+    "spaced-subtest",
+    "suppression",
+    "test-skip",
+    "dead-private",
+    "rule"
+  ]
+}
+```
+
+`analysisTimeoutMs` bounds Python and TypeScript analysis. The default is 30 seconds; `0` disables the timeout. A timeout is reported as an analyzer failure with the tool name and timeout message rather than producing a partial result.
+
+`referenceCorpus` chooses the reference scope:
+
+- `unit`, the default: only touched unit files plus their direct module siblings.
+- `package`: files under the nearest project manifest, such as `pyproject.toml`, `package.json`, `tsconfig.json`, or `jsconfig.json`.
+- `repo`: explicit repository-wide reference analysis under `referenceRoots`; global packages and virtual environments remain excluded unless their directories are configured as roots.
+
+Both the base snapshot and the current corpus use the chosen reference scope. The gate reports the scope in failure output and does not silently scan `node_modules`, `.venv`, `dist`, or build output.
+
+Python and TS/JS use `block` enforcement by default in `strict` mode. All supported category findings block a commit: complexity, pass-through wrappers, single-use parameter bags, spaced subtests, suppressions, test skips, dead private symbols, and type/lint rule findings. Set `enforcement: "advisory"` and a narrower `blockingCategories` list while migrating an existing repository that already contains findings. After its cleanup commit, remove the advisory escape or widen `blockingCategories`.
+
+Pyright mode is part of the analyzer profile. Basic mode blocks errors. Strict mode also reports configured warning categories as findings. Ruff's profile is controlled by the documented `ruffProfile` value, not ambient global config.
+
+TypeScript projects are declared when they contain `tsconfig.json` or a package using TypeScript. A declared project without `node_modules/.bin/tsc` produces a hard error that names the missing compiler. External linters are not downloaded; if ESLint is configured locally and its binary is present, it supplies JSON findings. JS-only repositories do not need a TypeScript compiler unless the project manifest requires it.
+
+Python runs cover direct `.py` and `.pyi` files in each touched unit directory by default, mirroring Go's shallow package scan. Check `tools/tscheck/README.md` for analyzer output and limitations.
+
+### Pilot results and known limits
+
+Advisory scans completed without crashes over two real projects:
+
+- `llm-inference/livekit-omp`: Python analyzer reported 367 production functions and no dead-private, single-use, suppression, or test-skip findings. It reported six complexity hotspots and one pass-through wrapper; all are legacy/refactor candidates rather than new blocking proof.
+- `llm-inference/llama-swap/ui`: TypeScript analyzer reported 856 production functions and ten wrapper candidates, two single-use candidates (`SdcppJob`, `StoredConversation`), ten suppressions, and one possible dead-private candidate in framework-generated Svelte code. The Svelte sidebar finding is a known false positive because `.svelte` files are outside the TypeScript/JavaScript source contract.
+
+Both pilots were initially run advisory. The final configuration promotes Python and TS/JS findings to blocking by default, so an adoption migration in an existing repository should either clean those findings in a refactor commit or set `.omp-quality.json` to `{ "enforcement": "advisory" }` temporarily. The limitations to expect are:
+
+- TS/JS symbol references are identifier-level, not binding-resolved. Same-name symbols in unrelated files can mask dead-private candidates.
+- TS/JS does not parse Svelte component source. A symbol used only by Svelte templates can look unused.
+- Python dynamic behavior, including `getattr`, `setattr`, star imports, and importlib registration, is not resolved.
+- Cross-language reference modes require the same corpus for the base and current reports. Repo-wide checks are opt-in; ordinary post-edit analysis remains scoped.
 
 `omp/.omp/agent/hooks/post/tool-loop-guard.ts` stops repeated tool-call loops. It keeps a rolling window of the last `OBSERVATION_WINDOW` tool results: a call repeated with the same result `IDENTICAL_CALL_LIMIT` times, a result repeated `UNCHANGED_RESULT_LIMIT` times across different arguments or tools, or a cycle of distinct calls each repeating stops the turn. Counters do not reset when another tool or call is interleaved, the per-call intent field (`i`) is excluded from call identity, and digit-normalized command shapes catch drifting arguments such as changing `sed` line ranges (excluding distinct successful silent non-search `bash` commands and `wait` calls). Each session, including each subagent, has its own guard state, blocked calls, and recovery budget. On a trip the guard blocks the repeated calls and shapes until operator input, aborts the turn, and auto-continues by sending a user-role message with `attribution: "agent"` that quotes the last operator request, or the subagent's task prompt when it has no operator message. Auto-continue is capped at `MAX_LOOP_RECOVERIES` (3) per operator prompt or task; after the cap the guard stops the turn without another message. Run its unit tests with `node --test test/tool-loop-guard.test.ts`; real-session fake-model scenarios are in `test/tool-loop-guard-real/run.ts`.
 
