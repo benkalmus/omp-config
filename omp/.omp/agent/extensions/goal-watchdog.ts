@@ -117,6 +117,17 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		};
 	};
 
+	const takeNudgeTarget = (ctx: ExtensionContext): { kind: GoalNudgeKind; objective?: string } | undefined => {
+		if (completedGoal) {
+			const objective = completedGoal.objective;
+			completedGoal = undefined;
+			armed = false;
+			return { kind: "completed", objective };
+		}
+		const state = eligibleGoal(ctx);
+		return state ? { kind: "active", objective: state.goal.objective } : undefined;
+	};
+
 	const checkAndNudge = async (ctx: ExtensionContext) => {
 		if (!isMainTui(ctx) || ctx.agent?.kind === "sub") return;
 		if (!armed || limitReached || !ctx.isIdle() || ctx.hasPendingMessages()) return;
@@ -124,17 +135,11 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 			stopAtLimit(ctx);
 			return;
 		}
-		const state = completedGoal ? undefined : eligibleGoal(ctx);
-		const kind = completedGoal ? "completed" : state ? "active" : undefined;
-		if (!kind) return;
-		const objective = completedGoal?.objective ?? state?.goal.objective;
+		const target = takeNudgeTarget(ctx);
+		if (!target) return;
 		goalNudges++;
-		if (kind === "completed") {
-			completedGoal = undefined;
-			armed = false;
-		}
 		try {
-			await pi.sendUserMessage(buildGoalWatchdogNudge(objective, kind), { attribution: "agent" });
+			await pi.sendUserMessage(buildGoalWatchdogNudge(target.objective, target.kind), { attribution: "agent" });
 		} catch (error) {
 			limitReached = true;
 			ctx.ui.notify(`${WATCHDOG_TAG} Failed to send goal nudge: ${String(error)}`, "error");
