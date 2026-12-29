@@ -144,6 +144,13 @@ providers:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
+      qwen4-unbound-strata-vision:
+        reasoning: true
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
       qwen4-swift-strata:
         reasoning: true
         maxTokens: 32768
