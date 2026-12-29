@@ -97,6 +97,7 @@ compaction:
   modelThresholdsEnabled: true
   modelThresholds:
     "llama-cpp/*": "85%"
+    "github-copilot/*": "50%"
     "openrouter/deepseek/deepseek-v4*": "50%"
     "openrouter/~deepseek/deepseek-v4*": "50%"
     "deepseek/deepseek-v4*": "50%"
