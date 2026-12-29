@@ -211,6 +211,46 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
+  muse-strata-fast-decode-w-fallback:
+    modelRoles:
+      default: llama-cpp/muse-glimmer-1.5-strata
+      slow: llama-cpp/muse-glimmer-1.5-strata
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  muse-llama-fast-decode-w-fallback:
+    modelRoles:
+      default: llama-cpp/muse-glimmer-1.5-llamacpp
+      slow: llama-cpp/muse-glimmer-1.5-llamacpp
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  muse-llama-best-bench-w-fallback:
+    modelRoles:
+      default: llama-cpp/muse-glimmer-1.5-ora
+      slow: llama-cpp/muse-glimmer-1.5-ora
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  muse-llama-second-bench-w-fallback:
+    modelRoles:
+      default: llama-cpp/muse-glimmer-1.5-iq3s
+      slow: llama-cpp/muse-glimmer-1.5-iq3s
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
   local-flint-1.1-polystrata:
     modelRoles:
       default: llama-cpp/flint-1.1-polystrata
