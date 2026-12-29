@@ -241,6 +241,16 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
+  qwen4-local-llamacpp-w-fallback:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-llamacpp
+      slow: llama-cpp/qwen4-unbound-llamacpp
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
   qwen4-main-deepseek-task:
     modelRoles:
       default: llama-cpp/qwen4-unbound-strata
@@ -251,9 +261,19 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
+  inkling:
+    modelRoles:
+      default: openrouter/thinkingmachines/inkling-2-small:auto
+      slow: openrouter/thinkingmachines/inkling-2-small:auto
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214:auto
+      task: "@default"
+      plan: "@slow"
+      vision: "openrouter/thinkingmachines/inkling-2-small:auto"
+    defaultThinkingLevel: auto
 defaultThinkingLevel: auto
 colorBlindMode: false
-modelPreset: deepseek
+modelPreset: qwen4-local-llamacpp-w-fallback
 magicKeywords:
   chillax: true
 tts:
@@ -278,4 +298,4 @@ retry:
     task:
       - openrouter/deepseek/deepseek-v4.1-flash-1214
     advisor:
-      - openrouter/thinkingmachines/inkling-2-small
+      - openrouter/z-ai/glm-5.3-flash
