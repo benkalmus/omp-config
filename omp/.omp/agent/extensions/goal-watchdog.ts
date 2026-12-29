@@ -24,8 +24,20 @@ function endedWithUserInterrupt(messages: readonly unknown[] | undefined): boole
 	return false;
 }
 
-export function buildGoalWatchdogNudge(objective: string | undefined): string {
+export function buildGoalWatchdogNudge(
+	objective: string | undefined,
+	kind: "active" | "completed" = "active",
+): string {
 	const goal = objective?.trim() || "(objective unavailable)";
+	if (kind === "completed") {
+		return [
+			`${WATCHDOG_TAG} The agent marked the goal complete. Audit your results before treating it as finished.`,
+			`Objective: ${goal}`,
+			"Compare your results against the objective's success criteria using the current repository state and command output.",
+			"If any criterion is unmet or unverified, say so explicitly and continue the remaining work.",
+			"Do not report completion without direct evidence for every criterion.",
+		].join("\n");
+	}
 	return [
 		`${WATCHDOG_TAG} The goal is still active, but the agent stopped before completion.`,
 		`Objective: ${goal}`,
@@ -45,6 +57,7 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 	let sessionId = "";
 	let goalId: string | undefined;
 	let goalStatus: string | undefined;
+	let completedGoal: { id: string; objective?: string } | undefined;
 	let armed = false;
 	let goalNudges = 0;
 	let limitReached = false;
@@ -59,6 +72,7 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		sessionId = "";
 		goalId = undefined;
 		goalStatus = undefined;
+		completedGoal = undefined;
 		armed = false;
 		goalNudges = 0;
 		limitReached = false;
@@ -91,7 +105,8 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 
 	const schedule = (ctx: ExtensionContext) => {
 		cancelTimer();
-		if (!armed || limitReached || !eligibleGoal(ctx)) return;
+		if (!armed || limitReached) return;
+		if (!completedGoal && !eligibleGoal(ctx)) return;
 		const handle = ctx.setTimeout(() => {
 			cancelScheduled = undefined;
 			void checkAndNudge(ctx);
@@ -109,11 +124,13 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 			stopAtLimit(ctx);
 			return;
 		}
-		const state = eligibleGoal(ctx);
-		if (!state) return;
+		const state = completedGoal ? undefined : eligibleGoal(ctx);
+		const kind = completedGoal ? "completed" : state ? "active" : undefined;
+		if (!kind) return;
+		const objective = completedGoal?.objective ?? state?.goal.objective;
 		goalNudges++;
 		try {
-			await pi.sendUserMessage(buildGoalWatchdogNudge(state.goal.objective), { attribution: "agent" });
+			await pi.sendUserMessage(buildGoalWatchdogNudge(objective, kind), { attribution: "agent" });
 		} catch (error) {
 			limitReached = true;
 			ctx.ui.notify(`${WATCHDOG_TAG} Failed to send goal nudge: ${String(error)}`, "error");
@@ -122,6 +139,7 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 
 	const armGoal = (ctx: ExtensionContext) => {
 		cancelTimer();
+		completedGoal = undefined;
 		armed = true;
 		goalNudges = 0;
 		limitReached = false;
@@ -154,6 +172,7 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 	pi.on("input", (event, ctx) => {
 		if (!isMainTui(ctx) || event.source === "extension") return;
 		syncSession(ctx);
+		completedGoal = undefined;
 		cancelTimer();
 	});
 
@@ -167,12 +186,22 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		const previousStatus = goalStatus;
 		goalId = nextGoalId;
 		goalStatus = status;
+		if (status === "complete") {
+			// Keep the current nudge budget and arm state: completion is a stop the
+			// watchdog audits against the objective until the cap is reached.
+			completedGoal =
+				nextGoalId === undefined ? undefined : { id: nextGoalId, objective: event.goal?.objective };
+			if (armed && nextGoalId !== undefined) schedule(ctx);
+			return;
+		}
 		if (status !== "active") {
 			cancelTimer();
+			completedGoal = undefined;
 			armed = false;
 			limitReached = false;
 			return;
 		}
+		completedGoal = undefined;
 		const newGoal = previousGoalId !== nextGoalId;
 		const manuallyResumed = previousStatus !== "active";
 		if (newGoal || manuallyResumed) armGoal(ctx);

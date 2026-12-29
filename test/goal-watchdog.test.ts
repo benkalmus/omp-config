@@ -182,7 +182,7 @@ test("user input neither resets the nudge budget nor arms the watchdog", async (
 	assert.equal(paused.timers.size, 0);
 });
 
-test("ignores paused goals, conflicts, non-TUI sessions, and completed goals", () => {
+test("ignores paused goals, conflicts, non-TUI sessions, and restored completed goals", () => {
 	const paused = makeHarness({ goal: { status: "paused", objective: "Paused" } });
 	paused.emit("agent_end", { type: "agent_end", messages: [] });
 	assert.equal(paused.timers.size, 0);
@@ -192,23 +192,71 @@ test("ignores paused goals, conflicts, non-TUI sessions, and completed goals", (
 	assert.equal(looped.timers.size, 0);
 
 	const h = makeHarness();
-	h.emit("agent_end", { type: "agent_end", messages: [] });
-	assert.equal(h.timers.size, 1);
-	h.emit("goal_updated", {
-		type: "goal_updated",
-		goal: { id: "g1", status: "complete" },
-	});
-	assert.equal(h.timers.size, 0);
-
-	h.state.goal.status = "active";
 	h.ctx.mode = "print";
 	h.emit("agent_end", { type: "agent_end", messages: [] });
 	assert.equal(h.timers.size, 0);
 
-	const stale = makeHarness();
+	const stale = makeHarness({ goal: { status: "inactive" } });
 	stale.emit("goal_updated", { type: "goal_updated", goal: { id: "g1", status: "complete" } });
 	stale.emit("mode_changed");
 	assert.equal(stale.timers.size, 0);
+});
+
+test("a completed goal is audited until the nudge cap, and a new goal resets the budget", async () => {
+	const h = makeHarness();
+
+	h.emit("agent_end", { type: "agent_end", messages: [] });
+	await h.fireTimer();
+	assert.equal(h.sent.length, 1);
+
+	h.emit("goal_updated", {
+		type: "goal_updated",
+		goal: { id: "g0", status: "complete", objective: "Finish feature X" },
+	});
+	assert.equal(h.timers.size, 1);
+	await h.fireTimer();
+	assert.equal(h.sent.length, 2);
+	assert.match(h.sent[1].text, /marked the goal complete/);
+	assert.match(h.sent[1].text, /Finish feature X/);
+
+	h.emit("agent_start");
+	h.emit("agent_end", { type: "agent_end", messages: [] });
+	await h.fireTimer();
+	assert.equal(h.sent.length, 3);
+	h.emit("agent_start");
+	h.emit("agent_end", { type: "agent_end", messages: [] });
+	assert.equal(h.notifications.length, 1);
+	assert.equal(h.timers.size, 0);
+
+	h.state.goal.objective = "New goal";
+	h.emit("goal_updated", {
+		type: "goal_updated",
+		goal: { id: "g1", status: "active", objective: "New goal" },
+		state: { enabled: true, mode: "active", goal: { status: "active", objective: "New goal" } },
+	});
+	assert.equal(h.timers.size, 1);
+	await h.fireTimer();
+	assert.equal(h.sent.length, 4);
+	assert.match(h.sent[3].text, /New goal/);
+});
+
+test("user follow-up stops completion-audit nudges", async () => {
+	const h = makeHarness();
+	h.emit("goal_updated", {
+		type: "goal_updated",
+		goal: { id: "g0", status: "complete", objective: "Finish feature X" },
+	});
+	assert.equal(h.timers.size, 1);
+	await h.fireTimer();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0].text, /marked the goal complete/);
+
+	h.state.goal.status = "inactive";
+	h.emit("input", { type: "input", source: "interactive" });
+	h.emit("agent_end", { type: "agent_end", messages: [] });
+	assert.equal(h.timers.size, 0);
+	await h.fireTimer();
+	assert.equal(h.sent.length, 1);
 });
 
 test("does not nudge while busy or when messages are pending", async () => {
@@ -283,6 +331,19 @@ test("does not nudge after a user interrupt", async () => {
 		state: { enabled: true, mode: "active", goal: { status: "active", objective: "Finish feature X" } },
 	});
 	assert.equal(nextSession.timers.size, 1);
+
+	const completed = makeHarness();
+	completed.emit("goal_updated", {
+		type: "goal_updated",
+		goal: { id: "g0", status: "complete", objective: "Finish feature X" },
+	});
+	assert.equal(completed.timers.size, 1);
+	completed.emit("agent_end", aborted);
+	assert.equal(completed.timers.size, 0);
+	await completed.fireTimer();
+	assert.equal(completed.sent.length, 0);
+	completed.emit("agent_end", { type: "agent_end", messages: [] });
+	assert.equal(completed.timers.size, 0);
 });
 
 test("cancels a pending nudge when the goal pauses", async () => {

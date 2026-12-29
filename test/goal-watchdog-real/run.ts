@@ -13,8 +13,8 @@ const REPO_ROOT = resolve(HARNESS_DIR, "../..");
 const EXTENSION_REL = "omp/.omp/agent/extensions/goal-watchdog.ts";
 const TMUX_SESSION = "goal";
 
-type Scenario = "baseline" | "esc" | "cap" | "resumed";
-type ScriptedMode = "cap-tool" | "goal-complete" | "stream-text";
+type Scenario = "baseline" | "esc" | "cap" | "resumed" | "cycle-complete" | "cycle-drop";
+type ScriptedMode = "cap-tool" | "goal-complete" | "stream-text" | "cycle-complete" | "cycle-drop";
 
 interface SessionMessage {
 	timestamp: string;
@@ -308,31 +308,51 @@ async function startScriptedServer(runDir: string, initialMode: ScriptedMode): P
 		const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
 			model?: string;
 			stream?: boolean;
-			messages?: { role?: string }[];
+			messages?: { role?: string; content?: unknown }[];
 		};
 		const messages = body.messages ?? [];
 		const lastRole = messages[messages.length - 1]?.role ?? "";
+		const lastUser = [...messages].reverse().find(message => message.role === "user");
+		const lastUserText =
+			typeof lastUser?.content === "string"
+				? lastUser.content
+				: Array.isArray(lastUser?.content)
+					? lastUser.content
+							.map(part =>
+								part && typeof part === "object" && "text" in part && typeof part.text === "string" ? part.text : "",
+							)
+							.join("\n")
+					: "";
 		const model = body.model ?? "fake-model";
 		const action =
 			mode === "stream-text"
 				? "stream"
-				: mode === "goal-complete" && lastRole === "user"
-					? "goal-complete"
-					: mode === "cap-tool" && lastRole === "user"
-						? "read"
-						: "text";
+				: mode === "cycle-complete" || mode === "cycle-drop"
+					? lastRole === "user" && lastUserText.includes("[goal-watchdog]")
+						? mode === "cycle-drop"
+							? "goal-drop"
+							: "goal-complete"
+						: "text"
+					: mode === "goal-complete" && lastRole === "user"
+						? "goal-complete"
+						: mode === "cap-tool" && lastRole === "user"
+							? "read"
+							: "text";
 		const toolCall =
 			action === "read"
 				? { name: "read", arguments: '{"path":"note.txt"}' }
 				: action === "goal-complete"
 					? { name: "goal", arguments: '{"op":"complete"}' }
-					: undefined;
+					: action === "goal-drop"
+						? { name: "goal", arguments: '{"op":"drop"}' }
+						: undefined;
 		callNumber++;
 		logLines.push(
 			`${new Date().toISOString()} call=${callNumber} mode=${mode} lastRole=${lastRole || "(none)"} action=${action}\n`,
 		);
 		writeFileSync(logPath, logLines.join(""));
 		if (mode === "goal-complete" && action === "text") await sleep(5000);
+		if ((mode === "cycle-complete" || mode === "cycle-drop") && lastRole !== "user") await sleep(4000);
 		if (res.destroyed) return;
 		if (!body.stream) {
 			res.writeHead(200, { "content-type": "application/json" });
@@ -653,6 +673,91 @@ function lastModeChange(path: string): Record<string, unknown> | undefined {
 		.at(-1);
 }
 
+async function runCycle(
+	runDir: string,
+	extensionPath: string,
+	drop: boolean,
+): Promise<ScenarioResult> {
+	const scenario = drop ? "cycle-drop" : "cycle-complete";
+	const model = await startScriptedServer(runDir, scenario);
+	let socketPath = "";
+	try {
+		const dirs = writeAgentDir(runDir, model.port);
+		socketPath = launchOmp(runDir, dirs.agentDir, dirs.sessionsDir, dirs.cwd, extensionPath, {
+			kind: "goal",
+			objective: "First goal",
+		});
+		const sessionPath = await waitForSessionFile(dirs.sessionsDir);
+		await waitFor(
+			() => {
+				const count = watchdogNudges(readSessionMessages(sessionPath)).length;
+				return count >= 1 ? count : undefined;
+			},
+			15_000,
+		);
+		// The nudge turn asks the scripted model to complete the first goal.
+		const beforeGoals = new Set(
+			readJsonLines(sessionPath)
+				.filter(entry => entry.type === "mode_change" && entry.mode === "goal")
+				.map(entry => (entry.data as { goal?: { id?: string } } | undefined)?.goal?.id)
+				.filter((id): id is string => typeof id === "string"),
+		);
+		await waitFor(
+			() => {
+				const mode = lastModeChange(sessionPath);
+				const goal = (mode?.data as { goal?: { status?: string } } | undefined)?.goal;
+				return goal?.status === "complete" || goal?.status === "dropped" || mode?.mode === "none"
+					? true
+					: undefined;
+			},
+			15_000,
+		);
+		const hasNewGoal = () => {
+			const mode = lastModeChange(sessionPath);
+			const goal = (mode?.data as { goal?: { id?: string; status?: string } } | undefined)?.goal;
+			return mode?.mode === "goal" && goal?.status === "active" && goal.id !== undefined && !beforeGoals.has(goal.id);
+		};
+		await sleep(200);
+		tmux(socketPath, ["send-keys", "-t", TMUX_SESSION, "-l", "/goal Second goal"]);
+		await sleep(500);
+		tmux(socketPath, ["send-keys", "-t", TMUX_SESSION, "Enter"]);
+		await sleep(800);
+		if (!hasNewGoal()) tmux(socketPath, ["send-keys", "-t", TMUX_SESSION, "Enter"]);
+		await waitFor(() => (hasNewGoal() ? true : undefined), 15_000);
+		let secondNudgeCount = 0;
+		try {
+			secondNudgeCount = await waitFor(
+				() => {
+					const count = watchdogNudges(readSessionMessages(sessionPath)).length;
+					return count >= 2 ? count : undefined;
+				},
+				8_000,
+			);
+		} catch {
+			secondNudgeCount = watchdogNudges(readSessionMessages(sessionPath)).length;
+		}
+		const messages = readSessionMessages(sessionPath);
+		const nudgeCount = watchdogNudges(messages).length;
+		return {
+			scenario,
+			extension: extensionPath,
+			status: nudgeCount >= 2 ? "clean" : "reproduced",
+			details: {
+				session: sessionPath,
+				nudgeCount,
+				secondNudgeCount,
+				messageCount: messages.length,
+				paneTail: capturePane(socketPath).slice(-1000),
+			},
+		};
+	} catch (err) {
+		throw new Error(`${err instanceof Error ? err.message : String(err)}\nPane:\n${capturePane(socketPath)}`);
+	} finally {
+		if (socketPath) stopTmux(socketPath);
+		await model.stop();
+	}
+}
+
 async function runResumed(runDir: string, extensionPath: string): Promise<ScenarioResult> {
 	const model = await startScriptedServer(runDir, "goal-complete");
 	let socketPath = "";
@@ -756,7 +861,7 @@ async function main(): Promise<void> {
 		},
 	});
 	const scenario = values.scenario as Scenario;
-	if (!["baseline", "esc", "cap", "resumed"].includes(scenario)) {
+	if (!["baseline", "esc", "cap", "resumed", "cycle-complete", "cycle-drop"].includes(scenario)) {
 		throw new Error(`Unknown scenario: ${scenario}`);
 	}
 	const llamaSwapDir = values["llama-swap-dir"]
@@ -777,6 +882,10 @@ async function main(): Promise<void> {
 		result = await runEsc(runDir, extensionPath, llamaSwapDir);
 	} else if (scenario === "cap") {
 		result = await runCap(runDir, extensionPath);
+	} else if (scenario === "cycle-complete") {
+		result = await runCycle(runDir, extensionPath, false);
+	} else if (scenario === "cycle-drop") {
+		result = await runCycle(runDir, extensionPath, true);
 	} else {
 		result = await runResumed(runDir, extensionPath);
 	}
