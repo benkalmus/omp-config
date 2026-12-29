@@ -129,6 +129,10 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		if (!kind) return;
 		const objective = completedGoal?.objective ?? state?.goal.objective;
 		goalNudges++;
+		if (kind === "completed") {
+			completedGoal = undefined;
+			armed = false;
+		}
 		try {
 			await pi.sendUserMessage(buildGoalWatchdogNudge(objective, kind), { attribution: "agent" });
 		} catch (error) {
