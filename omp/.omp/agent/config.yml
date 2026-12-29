@@ -188,17 +188,7 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
-  qwen4-local-w-fallback:
-    modelRoles:
-      default: llama-cpp/qwen4-unbound-strata
-      slow: llama-cpp/qwen4-unbound-strata
-      smol: llama-cpp/qwen4-unbound-strata
-      advisor: github-copilot/gpt-6.1-terra-1m:high
-      task: "@default"
-      plan: "@slow"
-      vision: "@default"
-    defaultThinkingLevel: auto
-  qwen4-local-llamacpp-w-fallback:
+  local-qwen4-llamacpp:
     modelRoles:
       default: llama-cpp/qwen4-unbound-llamacpp
       slow: llama-cpp/qwen4-unbound-llamacpp

@@ -191,8 +191,8 @@ export default function goalWatchdog(pi: ExtensionAPI): void {
 		goalId = nextGoalId;
 		goalStatus = status;
 		if (status === "complete") {
-			// Keep the current nudge budget and arm state: completion is a stop the
-			// watchdog audits against the objective until the cap is reached.
+			// Schedule one completion audit against the objective (within the remaining
+			// nudge budget), then disarm once that audit fires.
 			completedGoal =
 				nextGoalId === undefined ? undefined : { id: nextGoalId, objective: event.goal?.objective };
 			if (armed && nextGoalId !== undefined) schedule(ctx);

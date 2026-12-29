@@ -30,18 +30,12 @@ interface ToolCallEvent {
 }
 
 interface TestContext {
-	agent: { kind: "main" | "sub" };
 	sessionManager: {
 		getSessionId(): string;
-		getBranch(): unknown[];
 	};
 	hasUI: boolean;
 	ui: { notify(message: string, kind?: string): void };
 	abort(): void;
-	isIdle(): boolean;
-	hasPendingMessages(): boolean;
-	setTimeout(callback: () => void, ms?: number): number;
-	clearTimer(timer: number): void;
 }
 
 interface HookResult {
@@ -54,40 +48,18 @@ interface HookResult {
 
 type Handler = (event: unknown, ctx: TestContext) => Promise<unknown> | unknown;
 
-function createHook(goal: string | null = "fix the loop bug", agentKind: "main" | "sub" = "main") {
+function createHook() {
 	const handlers = new Map<string, Handler>();
-	const sent: Array<{ content: string; attribution?: string }> = [];
 	const pi = {
 		on(name: string, handler: Handler) {
 			handlers.set(name, handler);
-		},
-		async sendUserMessage(content: unknown, options?: { attribution?: string }) {
-			sent.push({ content: String(content), attribution: options?.attribution });
 		},
 	};
 	toolLoopGuard(pi as unknown as ExtensionAPI);
 	const aborted: string[] = [];
 	const notices: Array<[string, string | undefined]> = [];
-	let idle = true;
-	let pending = false;
-	let nextTimer = 0;
-	const timers = new Map<number, () => void>();
-	const branch =
-		goal === null
-			? []
-			: [
-					{
-						type: "message",
-						message: {
-							role: "user",
-							content: [{ type: "text", text: goal }],
-							attribution: agentKind === "sub" ? "agent" : "user",
-						},
-					},
-				];
 	const ctx: TestContext = {
-		agent: { kind: agentKind },
-		sessionManager: { getSessionId: () => "session-1", getBranch: () => branch },
+		sessionManager: { getSessionId: () => "session-1" },
 		hasUI: true,
 		ui: {
 			notify(message: string, kind?: string) {
@@ -97,28 +69,8 @@ function createHook(goal: string | null = "fix the loop bug", agentKind: "main" 
 		abort() {
 			aborted.push("aborted");
 		},
-		isIdle: () => idle,
-		hasPendingMessages: () => pending,
-		setTimeout(callback: () => void, _ms?: number) {
-			nextTimer += 1;
-			timers.set(nextTimer, callback);
-			return nextTimer;
-		},
-		clearTimer(timer: number) {
-			timers.delete(timer);
-		},
 	};
-	const runTimers = async () => {
-		let steps = 0;
-		while (timers.size > 0 && steps < 100) {
-			const next = timers.entries().next().value as [number, () => void];
-			timers.delete(next[0]);
-			next[1]();
-			steps += 1;
-			await Promise.resolve();
-		}
-	};
-	return { handlers, sent, aborted, notices, ctx, runTimers };
+	return { handlers, aborted, notices, ctx };
 }
 
 test("same call and result stops at IDENTICAL_CALL_LIMIT", () => {
@@ -377,8 +329,44 @@ test("distinct edit and go build cycles do not trip the identical-call limit", (
 	}
 });
 
+test("alternating A/B/A/B edits still trip IDENTICAL_CALL_LIMIT", () => {
+	const state = createGuardState();
+	const editA = { toolName: "edit", input: { input: "open a.go\nfind x\nrep y" }, content: [{ type: "text", text: "ok" }], isError: false };
+	const editB = { toolName: "edit", input: { input: "open a.go\nfind y\nrep x" }, content: [{ type: "text", text: "ok" }], isError: false };
+
+	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
+		assert.equal(observeToolResult(state, editA).stop, false);
+		assert.equal(observeToolResult(state, editB).stop, false);
+	}
+	assert.equal(observeToolResult(state, editA).stop, true);
+});
+
+test("repeated failing edits with distinct arguments trip UNCHANGED_RESULT_LIMIT", () => {
+	const state = createGuardState();
+	const errContent = [{ type: "text", text: "hunk failed to match target file" }];
+
+	for (let i = 1; i < UNCHANGED_RESULT_LIMIT; i += 1) {
+		const decision = observeToolResult(state, {
+			toolName: "edit",
+			input: { input: `open a.go\nfind line ${i}\nrep updated ${i}` },
+			content: errContent,
+			isError: true,
+		});
+		assert.equal(decision.stop, false);
+	}
+
+	const finalDecision = observeToolResult(state, {
+		toolName: "edit",
+		input: { input: `open a.go\nfind line ${UNCHANGED_RESULT_LIMIT}\nrep updated ${UNCHANGED_RESULT_LIMIT}` },
+		content: errContent,
+		isError: true,
+	});
+	assert.equal(finalDecision.stop, true);
+	assert.match(finalDecision.notice ?? "", /same result 6 times/);
+});
+
 test("trip steers and blocks exact retry without aborting, and allows different read ranges", async () => {
-	const h = createHook("please fix the task");
+	const h = createHook();
 	const onToolResult = h.handlers.get("tool_result") as Handler;
 	const onToolCall = h.handlers.get("tool_call") as Handler;
 	const input = { path: "foo.go:1-50", i: "reading" };
@@ -431,15 +419,28 @@ test("drifting-argument trip blocks matching shape until a distinct edit or oper
 	assert.equal(blocked.block, true);
 	assert.deepEqual(h.aborted, []);
 
-	// Operator input resets blocked calls/shapes.
+	// A different unblocked successful call clears the block so headless sessions recover.
+	await onToolResult(
+		{ toolName: "bash", input: { command: "gofmt -w main.go" }, content: emptyResult, isError: false },
+		h.ctx,
+	);
+	const allowedAfterDifferent = await onToolCall(
+		{ toolName: "bash", input: { command: "cat note.txt # pass 999" } },
+		h.ctx,
+	);
+	assert.equal(allowedAfterDifferent, undefined);
+
+	// Operator input also resets blocked calls/shapes.
 	await onInput({ source: "interactive", text: "new task" }, h.ctx);
-	const allowed = await onToolCall({ toolName: "bash", input: { command: "cat note.txt # pass 999" } }, h.ctx);
-	assert.equal(allowed, undefined);
+	assert.equal(
+		await onToolCall({ toolName: "bash", input: { command: "cat note.txt # pass 999" } }, h.ctx),
+		undefined,
+	);
 });
 
 test("guard state is independent between sessions", async () => {
-	const first = createHook("first task");
-	const second = createHook("second task");
+	const first = createHook();
+	const second = createHook();
 	const onFirstResult = first.handlers.get("tool_result") as Handler;
 	const onSecondCall = second.handlers.get("tool_call") as Handler;
 	const input = { command: "cat note.txt", i: "checking" };

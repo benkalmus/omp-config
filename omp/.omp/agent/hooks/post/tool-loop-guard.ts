@@ -9,6 +9,7 @@ const IGNORED_TOOLS = new Set(["wait"]);
 const MUTATING_FILE_TOOLS: Record<string, true> = { edit: true, write: true };
 
 interface Observation {
+	toolName: string;
 	callKey: string;
 	shapeKey: string;
 	identicalKey: string;
@@ -124,15 +125,9 @@ function pushObservation(state: GuardState, observation: Observation): void {
 	if (state.window.length > OBSERVATION_WINDOW) state.window.shift();
 }
 
-function trip(
-	state: GuardState,
-	repeated: Observation[],
-	notice: string,
-	blockShape: boolean,
-): GuardDecision {
+function trip(state: GuardState, repeated: Observation[], notice: string): GuardDecision {
 	for (const entry of repeated) {
 		state.blockedCalls.add(entry.callKey);
-		if (blockShape) state.blockedShapes.add(entry.shapeKey);
 	}
 	state.window = [];
 	return { stop: true, notice };
@@ -150,17 +145,17 @@ function detectLoop(
 			state,
 			sameCall,
 			`${toolName} repeated the same call with the same result ${sameCall.length} times`,
-			false,
 		);
 	}
 	const sameResult = state.window.filter(entry => entry.countsResult && entry.resultHash === resultHash);
 	if (sameResult.length >= UNCHANGED_RESULT_LIMIT) {
-		const distinctCalls = new Set(sameResult.map(entry => entry.callKey));
+		for (const entry of sameResult) {
+			state.blockedShapes.add(entry.shapeKey);
+		}
 		return trip(
 			state,
 			sameResult,
 			`${toolName} returned the same result ${sameResult.length} times in a row with different arguments`,
-			distinctCalls.size > 1,
 		);
 	}
 	return { stop: false };
@@ -176,19 +171,39 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	const resultHash = resultFingerprint(normalized, observation.isError);
 	const identicalKey = `${callKey}\n${resultHash}`;
 
-	// A distinct successful file edit/write changes workspace state, so prior
-	// build/test/read observations are not a stuck loop.
+	// Any different, unblocked successful call clears prior blocks so headless
+	// sessions recover once strategy changes, while keeping window for cycles.
+	if (!observation.isError && !state.blockedCalls.has(callKey) && !state.blockedShapes.has(shapeKey)) {
+		state.blockedCalls.clear();
+		state.blockedShapes.clear();
+	}
+
+	// A distinct successful file edit/write invalidates prior read/build/test
+	// observations, while keeping prior edit/write entries so A->B->A->B still trips.
+	const isMutatingFileTool = Boolean(MUTATING_FILE_TOOLS[observation.toolName]);
 	if (
 		!observation.isError &&
-		MUTATING_FILE_TOOLS[observation.toolName] &&
+		isMutatingFileTool &&
 		!state.window.some(entry => entry.callKey === callKey)
 	) {
-		resetRunState(state);
+		state.window = state.window
+			.filter(entry => MUTATING_FILE_TOOLS[entry.toolName])
+			.map(entry => ({ ...entry, countsResult: false }));
 	}
 
 	const repeatedShape = state.window.some(entry => entry.shapeKey === shapeKey);
-	const countsResult = !isSilentBashSuccess(observation, normalized) || repeatedShape;
-	pushObservation(state, { callKey, shapeKey, identicalKey, resultHash, countsResult });
+	const countsResult =
+		isMutatingFileTool && !observation.isError
+			? false
+			: !isSilentBashSuccess(observation, normalized) || repeatedShape;
+	pushObservation(state, {
+		toolName: observation.toolName,
+		callKey,
+		shapeKey,
+		identicalKey,
+		resultHash,
+		countsResult,
+	});
 	return detectLoop(state, observation.toolName, identicalKey, resultHash);
 }
 
