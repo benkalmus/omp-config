@@ -1,7 +1,11 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { isHandledPath, listAdapters, type LanguageAdapter } from "../lib/adapters.ts";
+import {
+	isHandledPath,
+	listAdapters,
+	type LanguageAdapter,
+} from "../lib/adapters.ts";
 import {
 	diffReports,
 	evaluateCombinedRefactorDelta,
@@ -13,6 +17,8 @@ import {
 	type GateMode,
 	type QualityDelta,
 } from "../lib/quality.ts";
+import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
+import { isAdvisoryCategory } from "../lib/quality.ts";
 import {
 	canonicalize,
 	resolveGitRoot,
@@ -57,25 +63,26 @@ export function usesStagedIndex(toolName: string, input: unknown): boolean {
 	return true;
 }
 
+function applyInputCwd(dir: string, input: object): string {
+	if ("cwd" in input && typeof input.cwd === "string" && input.cwd.trim()) {
+		return resolve(dir, input.cwd.trim());
+	}
+	return dir;
+}
+
+function applyMatch(dir: string, match: RegExpExecArray | null): string {
+	const target = match?.[1] ?? match?.[2] ?? match?.[3];
+	return target ? resolve(dir, target) : dir;
+}
+
 export function resolveTargetDir(toolName: string, input: unknown, fallbackCwd: string): string {
 	let dir = fallbackCwd;
 	if (!input || typeof input !== "object") return dir;
-	if ("cwd" in input && typeof input.cwd === "string" && input.cwd.trim()) {
-		dir = resolve(dir, input.cwd.trim());
-	}
+	dir = applyInputCwd(dir, input);
 	if (toolName !== "bash" || !("command" in input)) return dir;
 	const cmd = String(input.command ?? "");
-	const cdMatch = LEADING_CD_RE.exec(cmd);
-	if (cdMatch) {
-		const cdTarget = cdMatch[1] ?? cdMatch[2] ?? cdMatch[3];
-		if (cdTarget) dir = resolve(dir, cdTarget);
-	}
-	const gitCMatch = GIT_C_DIR_RE.exec(cmd);
-	if (gitCMatch) {
-		const cTarget = gitCMatch[1] ?? gitCMatch[2] ?? gitCMatch[3];
-		if (cTarget) dir = resolve(dir, cTarget);
-	}
-	return dir;
+	dir = applyMatch(dir, LEADING_CD_RE.exec(cmd));
+	return applyMatch(dir, GIT_C_DIR_RE.exec(cmd));
 }
 
 function tokenizeArgs(raw: string): string[] {
@@ -88,6 +95,40 @@ function tokenizeArgs(raw: string): string[] {
 	return tokens;
 }
 
+const BROAD_ADD_FLAGS: Record<string, true> = { "-A": true, "--all": true, "-u": true, "--update": true, "-p": true, "--patch": true };
+
+type AddToken =
+	| { kind: "double-dash" }
+	| { kind: "skip" }
+	| { kind: "broad" }
+	| { kind: "glob" }
+	| { kind: "path"; path: string };
+
+function classifyAddToken(tok: string, afterDoubleDash: boolean): AddToken {
+	if (!afterDoubleDash && tok === "--") return { kind: "double-dash" };
+	if (!afterDoubleDash && tok.startsWith("-")) {
+		return BROAD_ADD_FLAGS[tok] ? { kind: "broad" } : { kind: "skip" };
+	}
+	if (tok === "." || tok === "./" || tok === "/" || /[*?[\]]/.test(tok)) return { kind: "glob" };
+	return { kind: "path", path: tok };
+}
+
+function parseAddSegment(segment: string): string[] | null {
+	const paths: string[] = [];
+	let afterDoubleDash = false;
+	for (const tok of tokenizeArgs(segment)) {
+		const verdict = classifyAddToken(tok, afterDoubleDash);
+		if (verdict.kind === "double-dash") {
+			afterDoubleDash = true;
+			continue;
+		}
+		if (verdict.kind === "broad" || verdict.kind === "glob") return null;
+		if (verdict.kind === "skip") continue;
+		paths.push(verdict.path);
+	}
+	return paths.length > 0 ? paths : null;
+}
+
 export function extractScopedAddPaths(toolName: string, input: unknown): string[] | null {
 	if (toolName !== "bash" || !input || typeof input !== "object" || !("command" in input)) {
 		return null;
@@ -97,29 +138,16 @@ export function extractScopedAddPaths(toolName: string, input: unknown): string[
 
 	const paths: string[] = [];
 	for (const m of cmd.matchAll(GIT_ADD_SEGMENT_RE)) {
-		const tokens = tokenizeArgs(m[1] ?? "");
-		let afterDoubleDash = false;
-		let segPaths = 0;
-		for (const tok of tokens) {
-			if (!afterDoubleDash && tok === "--") {
-				afterDoubleDash = true;
-				continue;
-			}
-			if (!afterDoubleDash && tok.startsWith("-")) {
-				if (tok === "-A" || tok === "--all" || tok === "-u" || tok === "--update" || tok === "-p" || tok === "--patch") {
-					return null;
-				}
-				continue;
-			}
-			if (tok === "." || tok === "./" || tok === "/" || /[*?[\]]/.test(tok)) {
-				return null;
-			}
-			paths.push(tok);
-			segPaths++;
-		}
-		if (segPaths === 0) return null;
+		const segment = parseAddSegment(m[1] ?? "");
+		if (!segment) return null;
+		paths.push(...segment);
 	}
 	return paths.length > 0 ? paths : null;
+}
+
+function adapterReferenceSpecs(adapter: LanguageAdapter, repoRoot: string, unitRel: string): UnitSnapshotSpec[] {
+	const fallback = { relDir: unitRel, ...adapter.snapshotSpec() };
+	return (adapter.referenceSpecs?.(repoRoot, unitRel) ?? [fallback]).map(spec => ({ ...spec }));
 }
 
 function collectTouchedUnits(files: string[]): TouchedUnit[] {
@@ -147,22 +175,76 @@ function addUnits(units: Map<string, TouchedUnit>, touchedPaths: string[]): void
 	}
 }
 
-async function listGitFiles(pi: ExtensionAPI, repoRoot: string, stagedOnly: boolean): Promise<string[]> {
+async function listGitFiles(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	stagedOnly: boolean,
+): Promise<{ files: string[]; error?: string }> {
 	const args = stagedOnly
 		? ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]
 		: ["status", "--porcelain", "--untracked-files=all"];
-	const res = await pi.exec("git", args, { cwd: repoRoot }).catch(() => ({
+	const res = await pi.exec("git", args, { cwd: repoRoot }).catch(err => ({
 		code: 1,
 		stdout: "",
+		stderr: err instanceof Error ? err.message : String(err),
 	}));
-	if (res.code !== 0 || !res.stdout.trim()) return [];
+	if (res.code !== 0) {
+		const detail = (res.stderr || res.stdout || `exit code ${res.code}`).trim().split("\n")[0];
+		return { files: [], error: `git ${args[0]} failed (${detail})` };
+	}
+	if (!res.stdout.trim()) return { files: [] };
 	const files: string[] = [];
 	for (const line of res.stdout.split("\n")) {
 		const rawPath = stagedOnly ? line.trim() : line.slice(3).trim();
 		const path = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop()!.trim() : rawPath;
 		if (path) files.push(path);
 	}
-	return files;
+	return { files };
+}
+
+function relToRoot(canonRoot: string, canonTarget: string, rawAdd: string): string | null {
+	const resolvedAdd = resolve(canonTarget, rawAdd);
+	const rel = relative(canonRoot, resolvedAdd).replace(/\\/g, "/").replace(/\/+$/, "");
+	if (!rel || rel.startsWith("..")) return null;
+	return rel;
+}
+
+function addDirtyUnder(units: Map<string, TouchedUnit>, dirtyFiles: string[], rel: string): void {
+	const prefix = `${rel}/`;
+	for (const file of dirtyFiles) {
+		if (file === rel || file.startsWith(prefix)) addUnits(units, [file]);
+	}
+}
+
+async function scopedAddUnits(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	targetDir: string,
+	scopedAddPaths: string[],
+): Promise<{ units: Map<string, TouchedUnit>; error?: string }> {
+	const units = new Map<string, TouchedUnit>();
+	const canonRoot = canonicalize(repoRoot);
+	const canonTarget = canonicalize(targetDir);
+	const staged = await listGitFiles(pi, canonRoot, true);
+	if (staged.error) return { units, error: staged.error };
+	addUnits(units, staged.files);
+	const dirty = await listGitFiles(pi, canonRoot, false);
+	if (dirty.error) return { units, error: dirty.error };
+	let fellOutsideRoot = false;
+	for (const rawAdd of scopedAddPaths) {
+		const rel = relToRoot(canonRoot, canonTarget, rawAdd);
+		if (rel === null) {
+			fellOutsideRoot = true;
+			break;
+		}
+		if (isHandledPath(rel)) {
+			addUnits(units, [rel]);
+			continue;
+		}
+		addDirtyUnder(units, dirty.files, rel);
+	}
+	if (fellOutsideRoot) addUnits(units, dirty.files);
+	return { units };
 }
 
 async function listTouchedUnits(
@@ -171,38 +253,95 @@ async function listTouchedUnits(
 	targetDir: string,
 	stagedOnly: boolean,
 	scopedAddPaths: string[] | null,
-): Promise<TouchedUnit[]> {
-	const units = new Map<string, TouchedUnit>();
+): Promise<{ units: TouchedUnit[]; error?: string }> {
 	if (scopedAddPaths && scopedAddPaths.length > 0) {
-		const canonRoot = canonicalize(repoRoot);
-		const canonTarget = canonicalize(targetDir);
-		const stagedFiles = await listGitFiles(pi, canonRoot, true);
-		addUnits(units, stagedFiles);
-		const dirtyFiles = await listGitFiles(pi, canonRoot, false);
-		let fellOutsideRoot = false;
-		for (const rawAdd of scopedAddPaths) {
-			const resolvedAdd = resolve(canonTarget, rawAdd);
-			const rel = relative(canonRoot, resolvedAdd).replace(/\\/g, "/").replace(/\/+$/, "");
-			if (!rel || rel.startsWith("..")) {
-				fellOutsideRoot = true;
-				break;
-			}
-			if (isHandledPath(rel)) {
-				addUnits(units, [rel]);
-				continue;
-			}
-			const prefix = `${rel}/`;
-			for (const file of dirtyFiles) {
-				if (file === rel || file.startsWith(prefix)) addUnits(units, [file]);
-			}
-		}
-		if (fellOutsideRoot) addUnits(units, dirtyFiles);
-		return sortUnits(units);
+		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths);
+		return { units: sortUnits(scoped.units), error: scoped.error };
 	}
+	const listed = await listGitFiles(pi, repoRoot, stagedOnly);
+	if (listed.error) return { units: [], error: listed.error };
+	const units = new Map<string, TouchedUnit>();
+	addUnits(units, listed.files);
+	return { units: sortUnits(units) };
+}
 
-	const files = await listGitFiles(pi, repoRoot, stagedOnly);
-	addUnits(units, files);
-	return sortUnits(units);
+function collectSpecs(units: TouchedUnit[], repoRoot: string): UnitSnapshotSpec[] {
+	const specByKey = new Map<string, UnitSnapshotSpec>();
+	for (const unit of units) {
+		for (const spec of adapterReferenceSpecs(unit.adapter, repoRoot, unit.relDir)) {
+			specByKey.set(`${spec.relDir}|${spec.shallow ? "shallow" : "full"}|${spec.extensions.join(",")}`, spec);
+		}
+	}
+	return [...specByKey.values()];
+}
+
+async function tryAnalyze(
+	pi: ExtensionAPI,
+	unit: TouchedUnit,
+	req: Parameters<LanguageAdapter["analyze"]>[1],
+): Promise<{ report?: Awaited<ReturnType<LanguageAdapter["analyze"]>>; error?: string }> {
+	try {
+		const report = await unit.adapter.analyze(pi, req);
+		return { report };
+	} catch (err) {
+		return { error: err instanceof Error ? err.message : String(err) };
+	}
+}
+
+function unitError(unit: TouchedUnit, message: string): GateFinding {
+	return { pkg: unit.relDir, severity: "universal", message };
+}
+
+function downgradeAdvisory(
+	findings: GateFinding[],
+	adapterId: string,
+	referenceConfig: QualityReferenceConfig,
+): GateFinding[] {
+	if (!["python", "ts"].includes(adapterId) || referenceConfig.enforcement === "block") {
+		return findings;
+	}
+	const blocking = new Set(referenceConfig.blockingCategories);
+	return findings.map(finding =>
+		finding.category && isAdvisoryCategory(finding.category) && !blocking.has(finding.category)
+			? { ...finding, severity: "refactor" as const }
+			: finding,
+	);
+}
+
+async function analyzeUnit(
+	pi: ExtensionAPI,
+	unit: TouchedUnit,
+	baseRoot: string,
+	currentRoot: string,
+	repoRoot: string,
+	referenceConfig: QualityReferenceConfig,
+): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }> }> {
+	const fullCorpus = referenceConfig.corpus !== "unit";
+	const parts = unit.relDir.split("/");
+	const unitExists = fullCorpus ? existsSync(join(currentRoot, ...parts)) : existsSync(resolve(repoRoot, unit.relDir));
+	if (!unitExists) return { findings: [], reports: [] };
+
+	const base = await tryAnalyze(pi, unit, {
+		unitDir: join(baseRoot, ...parts),
+		cwd: repoRoot,
+		repoRoot: fullCorpus ? baseRoot : repoRoot,
+		referenceRoot: fullCorpus ? baseRoot : undefined,
+		referenceCorpus: referenceConfig.corpus,
+	});
+	if (base.error || !base.report) return { findings: [unitError(unit, base.error ?? "base analyze failed")], reports: [] };
+
+	const current = await tryAnalyze(pi, unit, {
+		unitDir: join(currentRoot, ...parts),
+		cwd: repoRoot,
+		repoRoot: fullCorpus ? currentRoot : repoRoot,
+		referenceRoot: fullCorpus ? currentRoot : undefined,
+		referenceCorpus: referenceConfig.corpus,
+	});
+	if (current.error || !current.report) return { findings: [unitError(unit, current.error ?? "current analyze failed")], reports: [] };
+
+	const diff = diffReports(base.report, current.report);
+	const unitFindings = downgradeAdvisory(evaluateGateDelta(unit.relDir, diff), unit.adapter.id, referenceConfig);
+	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }] };
 }
 
 async function analyzeCommit(
@@ -211,12 +350,8 @@ async function analyzeCommit(
 	units: TouchedUnit[],
 	stagedOnly: boolean,
 ): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }> }> {
-	const findings: GateFinding[] = [];
-	const reports: Array<{ pkg: string; diff: QualityDelta }> = [];
-	const specs: UnitSnapshotSpec[] = units.map(unit => ({
-		relDir: unit.relDir,
-		...unit.adapter.snapshotSpec(),
-	}));
+	const referenceConfig = loadReferenceConfig(repoRoot);
+	const specs = collectSpecs(units, repoRoot);
 
 	let baseSnapshot: SnapshotResult;
 	let currentSnapshot: SnapshotResult;
@@ -227,50 +362,21 @@ async function analyzeCommit(
 			: await snapshotUnits(pi, repoRoot, { kind: "worktree" }, specs);
 	} catch (err) {
 		const detail = err instanceof Error ? err.message : String(err);
-		for (const unit of units) {
-			findings.push({ pkg: unit.relDir, severity: "universal", message: `snapshot failed (${detail})` });
-		}
-		return { findings, reports };
+		const findings = units.map(unit => ({
+			pkg: unit.relDir,
+			severity: "universal" as const,
+			message: `snapshot failed (${detail})`,
+		}));
+		return { findings, reports: [] };
 	}
 
+	const findings: GateFinding[] = [];
+	const reports: Array<{ pkg: string; diff: QualityDelta }> = [];
 	try {
 		for (const unit of units) {
-			if (!existsSync(resolve(repoRoot, unit.relDir))) continue;
-			const baseDir = join(baseSnapshot.root, ...unit.relDir.split("/"));
-			const currentDir = join(currentSnapshot.root, ...unit.relDir.split("/"));
-			let baseReport;
-			try {
-				baseReport = await unit.adapter.analyze(pi, {
-					unitDir: baseDir,
-					cwd: repoRoot,
-					repoRoot,
-				});
-			} catch (err) {
-				findings.push({
-					pkg: unit.relDir,
-					severity: "universal",
-					message: err instanceof Error ? err.message : String(err),
-				});
-				continue;
-			}
-			let currentReport;
-			try {
-				currentReport = await unit.adapter.analyze(pi, {
-					unitDir: currentDir,
-					cwd: repoRoot,
-					repoRoot,
-				});
-			} catch (err) {
-				findings.push({
-					pkg: unit.relDir,
-					severity: "universal",
-					message: err instanceof Error ? err.message : String(err),
-				});
-				continue;
-			}
-			const diff = diffReports(baseReport, currentReport);
-			reports.push({ pkg: unit.relDir, diff });
-			findings.push(...evaluateGateDelta(unit.relDir, diff));
+			const result = await analyzeUnit(pi, unit, baseSnapshot.root, currentSnapshot.root, repoRoot, referenceConfig);
+			findings.push(...result.findings);
+			reports.push(...result.reports);
 		}
 	} finally {
 		baseSnapshot.cleanup();
@@ -285,8 +391,7 @@ async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<str
 }
 
 export default function qualityGate(pi: ExtensionAPI): void {
-	let mode: GateMode =
-		parseGateMode(process.env.OMP_GATE_MODE ?? process.env.OMP_GO_GATE_MODE ?? "") ?? "strict";
+	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE || process.env.OMP_GO_GATE_MODE || "") ?? "strict";
 	let pendingAdvisory: string | null = null;
 
 	pi.registerCommand("gate", {
@@ -319,12 +424,16 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		const repoRoot = await resolveRepoRoot(pi, targetDir);
 		const stagedOnly = usesStagedIndex(event.toolName, event.input);
 		const scopedAddPaths = extractScopedAddPaths(event.toolName, event.input);
-		const units = await listTouchedUnits(pi, repoRoot, targetDir, stagedOnly, scopedAddPaths);
-		if (units.length === 0) return;
-
-		const { findings: unitFindings, reports } = await analyzeCommit(pi, repoRoot, units, stagedOnly);
-		const findings = [...unitFindings, ...evaluateCombinedRefactorDelta(reports)];
-		if (findings.length === 0) return;
+		const listed = await listTouchedUnits(pi, repoRoot, targetDir, stagedOnly, scopedAddPaths);
+		let findings: GateFinding[];
+		if (listed.error) {
+			findings = [{ pkg: ".", severity: "universal", message: listed.error }];
+		} else {
+			if (listed.units.length === 0) return;
+			const { findings: unitFindings, reports } = await analyzeCommit(pi, repoRoot, listed.units, stagedOnly);
+			findings = [...unitFindings, ...evaluateCombinedRefactorDelta(reports)];
+			if (findings.length === 0) return;
+		}
 
 		const summary = formatFindings(findings);
 		if (shouldBlock(mode, findings)) {

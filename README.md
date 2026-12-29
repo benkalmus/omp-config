@@ -8,10 +8,9 @@ Stow package for [omp](https://omp.sh), the `oh-my-pi` coding agent. It holds th
 git clone git@github.com:benkalmus/omp-config.git
 cd omp-config
 make stow
-make install-tools
 ```
 
-`make install-tools` installs `astcheck` to `$(go env GOPATH)/bin` or `GOBIN`. Keep that directory on `PATH` so the global workflow can run `astcheck` in any repository.
+`make stow` also runs `make install-tools`, which installs `astcheck` and `pycheck` to `$(go env GOPATH)/bin` or `GOBIN`, and installs the pinned `typescript` dependency for `tscheck`. Keep that directory on `PATH` so the global workflow can run the analyzers in any repository. `astcheck-install` rebuilds `astcheck` when `tools/astcheck` changes, and `pycheck-install` refreshes `pycheck` when `tools/pycheck/pycheck.py` changes. Python repositories require `python3`, `ruff`, and `pyright` on `PATH` (for example `python3 -m pip install ruff pyright`); the harness does not install them.
 
 ## Layout
 
@@ -24,7 +23,20 @@ omp/.omp/agent/RULES.md
 omp/.omp/agent/WATCHDOG.md
 omp/.omp/agent/WATCHDOG.yml
 omp/.omp/agent/config.yml
+omp/.omp/agent/extensions/goal-watchdog.ts
+omp/.omp/agent/hooks/lib/adapters.ts
+omp/.omp/agent/hooks/lib/adapters/go.ts
+omp/.omp/agent/hooks/lib/adapters/python.ts
+omp/.omp/agent/hooks/lib/adapters/ts.ts
+omp/.omp/agent/hooks/lib/pycheck.ts
+omp/.omp/agent/hooks/lib/quality.ts
+omp/.omp/agent/hooks/lib/reference.ts
+omp/.omp/agent/hooks/lib/snapshot.ts
 omp/.omp/agent/hooks/post/astcheck-guard.ts
+omp/.omp/agent/hooks/post/astcheck-install.ts
+omp/.omp/agent/hooks/post/pycheck-install.ts
+omp/.omp/agent/hooks/post/quality-gate.ts
+omp/.omp/agent/hooks/post/tool-loop-guard.ts
 omp/.omp/agent/keybindings.yml
 omp/.omp/agent/agents/critic-behavior.md
 omp/.omp/agent/agents/critic-style.md
@@ -33,6 +45,10 @@ omp/.omp/agent/skills/rule-harvest/SKILL.md
 tools/astcheck/go.mod
 tools/astcheck/main.go
 tools/astcheck/main_test.go
+tools/pycheck/pycheck.py
+tools/tscheck/package.json
+tools/tscheck/tscheck.js
+tools/tscheck/README.md
 ```
 
 Stow links each file into `~/.omp/agent/` and `~/.config/hindsight/`. The Makefile passes `--no-folding`, so both parents stay real directories. omp writes databases and caches beside the stowed files.
@@ -147,7 +163,7 @@ Troubleshooting:
 
 ## Lean implementer loop
 
-The default loop is one main session with deterministic verification gates, post-edit Go AST feedback, and a final read-only advisor. omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
+The default loop is one main session with deterministic Go, Python, and TypeScript verification gates (`quality-gate.ts`), post-edit AST/linter feedback (`astcheck-guard.ts`), abort + auto-continue tool-loop recovery (`tool-loop-guard.ts`), and a final read-only advisor (`WATCHDOG.md`). omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
 
 | Role | omp | Why |
 |---|---|---|

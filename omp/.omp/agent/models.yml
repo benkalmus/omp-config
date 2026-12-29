@@ -221,6 +221,20 @@ providers:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
+      muse-glimmer-1.5-ora:
+        reasoning: true
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [low, medium, high, xhigh]
+          defaultLevel: high
+      muse-glimmer-1.5-iq3s:
+        reasoning: true
+        maxTokens: 32768
+        thinking:
+          mode: effort
+          efforts: [low, medium, high, xhigh]
+          defaultLevel: high
       flint-1.1-llamacpp:
         reasoning: true
         maxTokens: 32768

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic Python AST metrics matching the quality harness report schema."""
+"""Deterministic Python module-level analyzer matching the quality harness report schema."""
 
 from __future__ import annotations
 
@@ -7,53 +7,102 @@ import argparse
 import ast
 import io
 import json
+import os
 import re
 import sys
 import tokenize
+import time
 from pathlib import Path
 from typing import Any
 
+__version__ = "2.0.0"
+
 IGNORE_DIRS = {".git", "node_modules", "vendor", "testdata", ".venv", "venv", "__pycache__", ".tox"}
-SUPPRESSION_RE = re.compile(r"#\s*(?:noqa|type:\s*ignore|pyright:\s*ignore)")
-SKIP_DECORATORS = {
-    "skip",
-    "skipif",
-    "skipIf",
-    "skipUnless",
-    "xfail",
-    "expectedFailure",
-}
-SKIP_CALLS = {"skip", "skipTest", "xfail"}
-SKIP_BASES = {"BaseModel", "TypedDict", "NamedTuple", "Enum", "IntEnum", "StrEnum"}
+PY_SUFFIXES = {".py", ".pyi"}
+SUPPRESSION_RE = re.compile(
+    r"#\s*(?:"
+    r"noqa\b(?::\s*[A-Za-z0-9_,\s\-]+)?"
+    r"|ruff\s*:\s*noqa\b(?::\s*[A-Za-z0-9_,\s\-]+)?"
+    r"|type\s*:\s*ignore\b(?:\[[^\]]*\])?"
+    r"|pyright\s*:\s*ignore\b(?:\[[^\]]*\])?"
+    r"|mypy\s*:\s*ignore-errors\b"
+    r"|mypy\s*:\s*disable-error-code\b(?:\[[^\]]*\]|=\s*[A-Za-z0-9_,\s\-]+)?"
+    r")"
+)
+SKIP_DECORATOR_LEAVES = {"skip", "skipIf", "skipUnless", "skipif", "skipUnlessCase"}
+PYTEST_MARK_SKIPS = {"skip", "skipif", "xfail"}
+SKIP_BASES = {"BaseModel", "TypedDict", "NamedTuple", "Enum", "IntEnum", "StrEnum", "Protocol"}
+BOUNDARY_DECORATOR_PARTS = (
+    "dataclass", "serialize", "pydantic", "dataclass_json", "schema", "model_config",
+    "route", "endpoint", "command", "fixture", "task", "shared_task",
+)
 BRANCH_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.IfExp)
+
+
+def is_dunder(name: str) -> bool:
+    return len(name) > 4 and name.startswith("__") and name.endswith("__")
 
 
 def is_test_file(path: Path) -> bool:
     name = path.name
-    return name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"
+    return (
+        name.startswith("test_")
+        or name.endswith("_test.py")
+        or name.endswith("_test.pyi")
+        or name == "conftest.py"
+        or name == "conftest.pyi"
+    )
 
 
-def iter_python_files(root: Path, file_filter: str | None) -> list[Path]:
+def iter_python_files(root: Path, timeout_ms: int = 0, started_at: float | None = None) -> list[Path]:
     if not root.is_dir():
         return []
-    files = sorted(
-        path
-        for path in root.iterdir()
-        if path.is_file()
-        and path.suffix == ".py"
-        and not any(part in IGNORE_DIRS for part in path.parts)
-    )
-    if file_filter:
-        files = [path for path in files if path.name == file_filter]
-    return files
+    files: list[Path] = []
+    started_timer = started_at if started_at is not None else time.monotonic()
+
+    def check_deadline() -> None:
+        if timeout_ms > 0 and (time.monotonic() - started_timer) * 1000 > timeout_ms:
+            raise TimeoutError(f"python analyzer exceeded analysisTimeoutMs {timeout_ms}")
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        check_deadline()
+        dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS and not d.startswith(".git")]
+        for filename in filenames:
+            check_deadline()
+            path = Path(dirpath) / filename
+            if path.suffix in PY_SUFFIXES:
+                files.append(path)
+    return sorted(files)
 
 
-def dotted_name(node: ast.AST) -> str | None:
+def module_name_for(path: Path, root: Path) -> str:
+    rel = path.relative_to(root).with_suffix("")
+    parts = list(rel.parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def package_of(module: str, path: Path) -> str:
+    if path.name.startswith("__init__."):
+        return module
+    if "." in module:
+        return module.rsplit(".", 1)[0]
+    return ""
+
+
+def dotted_name(node: ast.AST | None) -> str | None:
+    if node is None:
+        return None
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
         prefix = dotted_name(node.value)
         return f"{prefix}.{node.attr}" if prefix else node.attr
+    if isinstance(node, ast.Call):
+        return dotted_name(node.func)
+    if isinstance(node, ast.Subscript):
+        return dotted_name(node.value)
     return None
 
 
@@ -64,26 +113,38 @@ def line_count(source: str) -> int:
     return len(lines) - 1 if source.endswith("\n") else len(lines)
 
 
+def is_private(name: str) -> bool:
+    return name.startswith("_") and not is_dunder(name)
+
+
 def collect_annotation_names(node: ast.AST | None, names: set[str]) -> None:
     if node is None:
         return
     for child in ast.walk(node):
         if isinstance(child, ast.Name):
             names.add(child.id)
+        elif isinstance(child, ast.Attribute):
+            names.add(child.attr)
 
 
-def count_names(tree: ast.AST) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            counts[node.id] = counts.get(node.id, 0) + 1
-        elif isinstance(node, ast.Attribute):
-            counts[node.attr] = counts.get(node.attr, 0) + 1
-    return counts
-
-
-def is_dunder(name: str) -> bool:
-    return len(name) > 4 and name.startswith("__") and name.endswith("__")
+def direct_annotation_name(node: ast.AST | None) -> str | None:
+    if node is None:
+        return None
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            parsed = ast.parse(node.value, mode="eval")
+        except SyntaxError:
+            return None
+        return direct_annotation_name(parsed.body)
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Subscript):
+        return direct_annotation_name(node.value)
+    if isinstance(node, ast.BinOp):  # X | Y unions: first operand only for directness
+        return direct_annotation_name(node.left)
+    return None
 
 
 def function_params(args: ast.arguments, first_is_receiver: bool) -> int:
@@ -97,111 +158,213 @@ def function_params(args: ast.arguments, first_is_receiver: bool) -> int:
     return len(params)
 
 
-def cyclomatic_of(node: ast.AST) -> int:
-    score = 1
+def _cyclomatic_increment(current: ast.AST) -> int:
+    if isinstance(current, BRANCH_NODES):
+        return 1
+    if isinstance(current, ast.BoolOp):
+        return len(current.values) - 1
+    if isinstance(current, ast.Match):
+        return len(current.cases)
+    if isinstance(current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        return sum(1 + len(generator.ifs) for generator in current.generators)
+    return 0
 
-    def visit(current: ast.AST) -> None:
-        nonlocal score
-        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)) and current is not node:
-            return
-        if isinstance(current, BRANCH_NODES):
-            score += 1
-        if isinstance(current, ast.ExceptHandler):
-            score += 0
-        if isinstance(current, ast.BoolOp):
-            score += len(current.values) - 1
-        if isinstance(current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            for generator in current.generators:
-                score += 1
-                score += len(generator.ifs)
-        if isinstance(current, ast.Match):
-            score += len(current.cases)
-        for child in ast.iter_child_nodes(current):
-            visit(child)
 
-    for stmt in getattr(node, "body", []):
-        visit(stmt)
+def _cyclomatic_walk(current: ast.AST, root: ast.AST) -> int:
+    if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and current is not root:
+        return 0
+    score = _cyclomatic_increment(current)
+    for child in ast.iter_child_nodes(current):
+        score += _cyclomatic_walk(child, root)
     return score
 
 
+def cyclomatic_of(node: ast.AST) -> int:
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        return 1
+    body = [ast.Expr(node.body)] if isinstance(node, ast.Lambda) else getattr(node, "body", [])
+    return 1 + sum(_cyclomatic_walk(stmt, node) for stmt in body)
+
+
+def _cognitive_expr(expr: ast.AST | None, nesting: int) -> int:
+    if expr is None:
+        return 0
+    cost = 0
+    if isinstance(expr, ast.BoolOp):
+        cost += len(expr.values) - 1
+        for value in expr.values:
+            cost += _cognitive_expr(value, nesting)
+        return cost
+    if isinstance(expr, ast.IfExp):
+        cost += 1 + nesting
+        cost += _cognitive_expr(expr.test, nesting)
+        cost += _cognitive_expr(expr.body, nesting + 1)
+        cost += _cognitive_expr(expr.orelse, nesting + 1)
+        return cost
+    if isinstance(expr, ast.Lambda):
+        return _cognitive_expr(expr.body, nesting + 1)
+    for child in ast.iter_child_nodes(expr):
+        if isinstance(child, ast.expr):
+            cost += _cognitive_expr(child, nesting)
+    return cost
+
+
+def _cognitive_stmts(stmts: list[ast.stmt], nesting: int) -> int:
+    return sum(_cognitive_stmt(stmt, nesting) for stmt in stmts)
+
+
+def _cognitive_if(stmt: ast.If, nesting: int) -> int:
+    cost = 1 + nesting + _cognitive_expr(stmt.test, nesting)
+    cost += _cognitive_stmts(stmt.body, nesting + 1)
+    orelse = stmt.orelse
+    if len(orelse) == 1 and isinstance(orelse[0], ast.If):
+        return cost + _cognitive_stmt(orelse[0], nesting)
+    if orelse:
+        cost += 1 + _cognitive_stmts(orelse, nesting + 1)
+    return cost
+
+
+def _cognitive_loop(stmt: ast.For | ast.AsyncFor | ast.While, nesting: int) -> int:
+    test = stmt.iter if not isinstance(stmt, ast.While) else stmt.test
+    cost = 1 + nesting + _cognitive_expr(test, nesting)
+    cost += _cognitive_stmts(stmt.body, nesting + 1)
+    if stmt.orelse:
+        cost += 1 + _cognitive_stmts(stmt.orelse, nesting + 1)
+    return cost
+
+
+def _cognitive_try(stmt: ast.Try, nesting: int) -> int:
+    cost = _cognitive_stmts(stmt.body, nesting + 1)
+    for handler in stmt.handlers:
+        cost += 1 + nesting + _cognitive_expr(handler.type, nesting)
+        cost += _cognitive_stmts(handler.body, nesting + 1)
+    if stmt.orelse:
+        cost += _cognitive_stmts(stmt.orelse, nesting)
+    if stmt.finalbody:
+        cost += _cognitive_stmts(stmt.finalbody, nesting)
+    return cost
+
+
+def _cognitive_match(stmt: ast.Match, nesting: int) -> int:
+    cost = _cognitive_expr(stmt.subject, nesting)
+    for case in stmt.cases:
+        cost += 1 + nesting + _cognitive_expr(case.guard, nesting)
+        cost += _cognitive_stmts(case.body, nesting + 1)
+    return cost
+
+
+def _cognitive_with(stmt: ast.With | ast.AsyncWith, nesting: int) -> int:
+    cost = sum(_cognitive_expr(item.context_expr, nesting) for item in stmt.items)
+    return cost + _cognitive_stmts(stmt.body, nesting)
+
+
+def _cognitive_raise_assert(stmt: ast.Raise | ast.Assert, nesting: int) -> int:
+    cost = 0
+    for child in ast.iter_child_nodes(stmt):
+        if isinstance(child, ast.expr):
+            cost += _cognitive_expr(child, nesting)
+    return cost
+
+
+def _cognitive_fallback(stmt: ast.stmt, nesting: int) -> int:
+    cost = 0
+    for child in ast.iter_child_nodes(stmt):
+        if isinstance(child, ast.stmt):
+            cost += _cognitive_stmt(child, nesting)
+        elif isinstance(child, ast.expr):
+            cost += _cognitive_expr(child, nesting)
+    return cost
+
+
+def _cognitive_stmt(stmt: ast.stmt, nesting: int) -> int:
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return _cognitive_stmts(stmt.body, nesting + 1)
+    if isinstance(stmt, ast.If):
+        return _cognitive_if(stmt, nesting)
+    if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+        return _cognitive_loop(stmt, nesting)
+    if isinstance(stmt, ast.Try):
+        return _cognitive_try(stmt, nesting)
+    if isinstance(stmt, ast.Match):
+        return _cognitive_match(stmt, nesting)
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return _cognitive_with(stmt, nesting)
+    if isinstance(stmt, (ast.Raise, ast.Assert)):
+        return _cognitive_raise_assert(stmt, nesting)
+    return _cognitive_fallback(stmt, nesting)
+
+
 def cognitive_of(node: ast.AST) -> int:
-    total = 0
+    return _cognitive_stmts(getattr(node, "body", []), 0)
 
-    def visit_expr(expr: ast.AST | None, nesting: int) -> int:
-        if expr is None:
-            return 0
-        cost = 0
-        if isinstance(expr, ast.BoolOp):
-            cost += len(expr.values) - 1
-            for value in expr.values:
-                cost += visit_expr(value, nesting)
-            return cost
-        if isinstance(expr, ast.IfExp):
-            cost += 1 + nesting
-            cost += visit_expr(expr.test, nesting)
-            cost += visit_expr(expr.body, nesting + 1)
-            cost += visit_expr(expr.orelse, nesting + 1)
-            return cost
-        if isinstance(expr, (ast.Lambda,)):
-            return 0
-        for child in ast.iter_child_nodes(expr):
-            if isinstance(child, ast.expr):
-                cost += visit_expr(child, nesting)
-        return cost
 
-    def visit_stmts(stmts: list[ast.stmt], nesting: int) -> int:
-        cost = 0
-        for stmt in stmts:
-            cost += visit_stmt(stmt, nesting)
-        return cost
+def _max_depth_stmts(stmts: list[ast.stmt], depth: int) -> int:
+    return max((_max_depth_stmt(stmt, depth) for stmt in stmts), default=depth)
 
-    def visit_stmt(stmt: ast.stmt, nesting: int) -> int:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return 0
-        if isinstance(stmt, ast.If):
-            cost = 1 + nesting + visit_expr(stmt.test, nesting)
-            cost += visit_stmts(stmt.body, nesting + 1)
-            orelse = stmt.orelse
-            if len(orelse) == 1 and isinstance(orelse[0], ast.If):
-                cost += visit_stmt(orelse[0], nesting)
-            elif orelse:
-                cost += 1 + visit_stmts(orelse, nesting + 1)
-            return cost
-        if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
-            cost = 1 + nesting + visit_expr(getattr(stmt, "iter", None) or getattr(stmt, "test", None), nesting)
-            cost += visit_stmts(stmt.body, nesting + 1)
-            if stmt.orelse:
-                cost += 1 + visit_stmts(stmt.orelse, nesting + 1)
-            return cost
-        if isinstance(stmt, ast.Try):
-            cost = visit_stmts(stmt.body, nesting + 1)
-            for handler in stmt.handlers:
-                cost += 1 + nesting
-                cost += visit_stmts(handler.body, nesting + 1)
-            if stmt.orelse:
-                cost += visit_stmts(stmt.orelse, nesting)
-            if stmt.finalbody:
-                cost += visit_stmts(stmt.finalbody, nesting)
-            return cost
-        if isinstance(stmt, ast.Match):
-            cost = visit_expr(stmt.subject, nesting)
-            for case in stmt.cases:
-                cost += 1 + nesting
-                cost += visit_stmts(case.body, nesting + 1)
-            return cost
-        if isinstance(stmt, (ast.With, ast.AsyncWith)):
-            return visit_stmts(stmt.body, nesting)
-        cost = 0
-        for child in ast.iter_child_nodes(stmt):
-            if isinstance(child, ast.stmt):
-                cost += visit_stmt(child, nesting)
-            elif isinstance(child, ast.expr):
-                cost += visit_expr(child, nesting)
-        return cost
 
-    for stmt in getattr(node, "body", []):
-        total += visit_stmt(stmt, 0)
-    return total
+def _max_depth_if(stmt: ast.If, depth: int) -> int:
+    best = _max_depth_stmts(stmt.body, depth + 1)
+    if not stmt.orelse:
+        return best
+    if len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
+        return max(best, _max_depth_stmt(stmt.orelse[0], depth))
+    return max(best, _max_depth_stmts(stmt.orelse, depth + 1))
+
+
+def _max_depth_loop(stmt: ast.For | ast.AsyncFor | ast.While, depth: int) -> int:
+    best = _max_depth_stmts(stmt.body, depth + 1)
+    if stmt.orelse:
+        best = max(best, _max_depth_stmts(stmt.orelse, depth + 1))
+    return best
+
+
+def _max_depth_try(stmt: ast.Try, depth: int) -> int:
+    best = _max_depth_stmts(stmt.body, depth + 1)
+    for handler in stmt.handlers:
+        best = max(best, _max_depth_stmts(handler.body, depth + 1))
+    if stmt.orelse:
+        best = max(best, _max_depth_stmts(stmt.orelse, depth))
+    if stmt.finalbody:
+        best = max(best, _max_depth_stmts(stmt.finalbody, depth))
+    return best
+
+
+def _max_depth_nested_func(stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, depth: int) -> int:
+    if isinstance(stmt, ast.Lambda):
+        return depth + 1
+    return _max_depth_stmts(getattr(stmt, "body", []), depth + 1)
+
+
+def _max_depth_fallback(stmt: ast.stmt, depth: int) -> int:
+    best = depth
+    for child in ast.iter_child_nodes(stmt):
+        if isinstance(child, ast.stmt):
+            best = max(best, _max_depth_stmt(child, depth))
+        elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            best = max(best, depth + 1)
+    return best
+
+
+def _max_depth_stmt(stmt: ast.stmt, depth: int) -> int:
+    if isinstance(stmt, ast.If):
+        return _max_depth_if(stmt, depth)
+    if isinstance(stmt, ast.Match):
+        return max((_max_depth_stmts(case.body, depth + 1) for case in stmt.cases), default=depth + 1)
+    if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+        return _max_depth_loop(stmt, depth)
+    if isinstance(stmt, ast.Try):
+        return _max_depth_try(stmt, depth)
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return _max_depth_stmts(stmt.body, depth)
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        return _max_depth_nested_func(stmt, depth)
+    return _max_depth_fallback(stmt, depth)
+
+
+def max_depth_of(node: ast.AST) -> int:
+    if isinstance(node, ast.Lambda):
+        return 1
+    return _max_depth_stmts(getattr(node, "body", []), 0)
 
 
 def is_single_call_body(body: list[ast.stmt]) -> bool:
@@ -224,291 +387,330 @@ def is_single_call_body(body: list[ast.stmt]) -> bool:
     return False
 
 
-def collect_classes(tree: ast.Module) -> list[ast.ClassDef]:
-    classes: list[ast.ClassDef] = []
+def count_closures(body: list[ast.stmt]) -> int:
+    closures = 0
+    for stmt in body:
+        for child in ast.walk(stmt):
+            if isinstance(child, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef)):
+                closures += 1
+    return closures
+
+
+def _all_target_value(node: ast.stmt) -> tuple[str, ast.expr | None] | None:
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+        return node.targets[0].id, node.value
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return node.target.id, node.value
+    return None
+
+
+def module_all_names(tree: ast.Module) -> set[str] | None:
     for node in tree.body:
-        if isinstance(node, ast.ClassDef):
-            classes.append(node)
-    return classes
+        target_value = _all_target_value(node)
+        if target_value is None:
+            continue
+        target, value = target_value
+        if target != "__all__" or value is None:
+            continue
+        if not isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+            return None
+        return {element.value for element in value.elts
+                if isinstance(element, ast.Constant) and isinstance(element.value, str)}
+    return None
+
+
+def class_base_names(node: ast.ClassDef) -> list[str]:
+    names: list[str] = []
+    for base in node.bases:
+        dotted = dotted_name(base)
+        if dotted:
+            names.append(dotted)
+    return names
+
+
+def decorator_names(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> list[str]:
+    names: list[str] = []
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        dotted = dotted_name(target)
+        if dotted:
+            names.append(dotted)
+    return names
+
+
+def is_boundary_class(node: ast.ClassDef) -> bool:
+    for base in class_base_names(node):
+        if base.rsplit(".", 1)[-1] in SKIP_BASES:
+            return True
+    for dec in decorator_names(node):
+        lowered = dec.lower()
+        if any(part in lowered for part in BOUNDARY_DECORATOR_PARTS):
+            return True
+    return False
+
+
+def class_field_names(node: ast.ClassDef) -> bool:
+    for child in node.body:
+        if isinstance(child, (ast.AnnAssign, ast.Assign)):
+            return True
+    return False
 
 
 def class_has_methods(node: ast.ClassDef) -> bool:
     return any(isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) for child in node.body)
 
 
-def class_has_fields(node: ast.ClassDef) -> bool:
-    return any(isinstance(child, (ast.AnnAssign, ast.Assign)) for child in node.body)
-
-
-def class_skipped(node: ast.ClassDef) -> bool:
-    for base in node.bases:
-        name = dotted_name(base)
-        if name and name.split(".")[-1] in SKIP_BASES:
-            return True
-    return False
-
-
-def count_sig_refs(trees: list[ast.Module], name: str) -> int:
-    refs = 0
-    for tree in trees:
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                annotations: list[ast.AST] = [node.returns] if node.returns else []
-                annotations.extend(arg.annotation for arg in node.args.args if arg.annotation)
-                annotations.extend(arg.annotation for arg in node.args.posonlyargs if arg.annotation)
-                annotations.extend(arg.annotation for arg in node.args.kwonlyargs if arg.annotation)
-                if node.args.vararg and node.args.vararg.annotation:
-                    annotations.append(node.args.vararg.annotation)
-                if node.args.kwarg and node.args.kwarg.annotation:
-                    annotations.append(node.args.kwarg.annotation)
-                for annotation in annotations:
-                    names: set[str] = set()
-                    collect_annotation_names(annotation, names)
-                    if name in names:
-                        refs += 1
-            elif isinstance(node, ast.AnnAssign):
-                names: set[str] = set()
-                collect_annotation_names(node.annotation, names)
-                if name in names:
-                    refs += 1
-    return refs
-
-
-def nested_functions(node: ast.AST):
-    for child in ast.iter_child_nodes(node):
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            yield child
-        else:
-            yield from nested_functions(child)
-
-
-def collect_functions(
-    tree: ast.Module,
-    rel_file: str,
-    ref_counts: dict[str, int],
-) -> list[dict[str, Any]]:
-    functions: list[dict[str, Any]] = []
-
-    def add_function(node: ast.FunctionDef | ast.AsyncFunctionDef, qualified: str, in_class: bool) -> None:
-        bare = node.name
-        exported = not bare.startswith("_") or is_dunder(bare)
-        metrics = {
-            "file": rel_file,
-            "name": qualified,
-            "line": node.lineno,
-            "cyclomatic": cyclomatic_of(node),
-            "cognitive": cognitive_of(node),
-            "paramCount": function_params(node.args, in_class),
-            "exported": exported,
-            "passThrough": (
-                bare.startswith("_")
-                and not is_dunder(bare)
-                and is_single_call_body(node.body)
-                and ref_counts.get(bare, 0) <= 1
-            ),
-        }
-        functions.append(metrics)
-        for child in nested_functions(node):
-            add_function(child, f"{qualified}.{child.name}", in_class)
-
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            add_function(node, node.name, False)
-        elif isinstance(node, ast.ClassDef):
-            for child in node.body:
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    add_function(child, f"{node.name}.{child.name}", True)
-    return functions
-
-
-def collect_dead_private(
-    tree: ast.Module,
-    rel_file: str,
-    ref_counts: dict[str, int],
-) -> list[dict[str, Any]]:
-    dead: list[dict[str, Any]] = []
-
-    def consider(node: ast.FunctionDef | ast.AsyncFunctionDef, qualified: str) -> None:
-        bare = node.name
-        if not bare.startswith("_") or is_dunder(bare):
-            return
-        if node.decorator_list:
-            return
-        if ref_counts.get(bare, 0) > 0:
-            return
-        dead.append({"file": rel_file, "line": node.lineno, "name": qualified})
-
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            consider(node, node.name)
-        elif isinstance(node, ast.ClassDef):
-            for child in node.body:
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    consider(child, f"{node.name}.{child.name}")
-    return dead
-
-
-def collect_single_use(
-    all_trees: list[ast.Module],
-    production_trees: list[tuple[ast.Module, str]],
-) -> list[dict[str, Any]]:
-    single: list[dict[str, Any]] = []
-    for tree, rel_file in production_trees:
-        for node in collect_classes(tree):
-            if class_has_methods(node) or class_skipped(node) or not class_has_fields(node):
-                continue
-            refs = count_sig_refs(all_trees, node.name)
-            if refs == 1:
-                single.append({"file": rel_file, "line": node.lineno, "name": node.name, "refs": refs})
-    return single
-
-
-def collect_suppressions(rel_file: str, source: str) -> list[dict[str, Any]]:
-    hits: list[dict[str, Any]] = []
-    try:
-        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-        for token in tokens:
-            if token.type == tokenize.COMMENT:
-                comment = token.string.strip()
-                if SUPPRESSION_RE.search(comment):
-                    hits.append({"file": rel_file, "line": token.start[0], "text": comment})
-    except tokenize.TokenError:
-        pass
-    return hits
-
-
-def collect_test_skips(tree: ast.Module, rel_file: str) -> list[dict[str, Any]]:
-    hits: list[dict[str, Any]] = []
-    decorator_calls: set[int] = set()
-
-    def add(node: ast.AST, text: str) -> None:
-        hits.append({"file": rel_file, "line": getattr(node, "lineno", 1), "text": text})
-
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            for decorator in node.decorator_list:
-                if isinstance(decorator, ast.Call):
-                    decorator_calls.add(id(decorator))
-                target = decorator.func if isinstance(decorator, ast.Call) else decorator
-                name = dotted_name(target) or ""
-                leaf = name.split(".")[-1]
-                if leaf in SKIP_DECORATORS:
-                    add(decorator, name or leaf)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and id(node) not in decorator_calls:
-            name = dotted_name(node.func) or ""
-            leaf = name.split(".")[-1]
-            if leaf in SKIP_CALLS and (
-                name.startswith("pytest.") or name.startswith("self.") or name.startswith("unittest.") or "." not in name
-            ):
-                add(node, f"{name}()")
-    return hits
-
-
-def collect_spaced_subtests(tree: ast.Module, rel_file: str) -> list[dict[str, Any]]:
-    hits: list[dict[str, Any]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "subTest":
-            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                if " " in node.args[0].value:
-                    hits.append({"file": rel_file, "line": node.lineno, "name": node.args[0].value})
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            for decorator in node.decorator_list:
-                if not isinstance(decorator, ast.Call):
-                    continue
-                name = dotted_name(decorator.func) or ""
-                if not name.endswith("parametrize") and name != "parametrize":
-                    continue
-                for keyword in decorator.keywords:
-                    if keyword.arg != "ids":
-                        continue
-                    if not isinstance(keyword.value, (ast.List, ast.Tuple)):
-                        continue
-                    for element in keyword.value.elts:
-                        if isinstance(element, ast.Constant) and isinstance(element.value, str) and " " in element.value:
-                            hits.append({
-                                "file": rel_file,
-                                "line": getattr(element, "lineno", decorator.lineno),
-                                "name": element.value,
-                            })
-    return hits
-
-
-def build_report(
-    root: Path,
-    source_files: list[Path],
-    file_filter: str | None,
-) -> dict[str, Any]:
-    rel_files: list[str] = []
-    sources: list[str] = []
-    trees: list[ast.Module] = []
-    production_lines = 0
-    for path in source_files:
-        source = path.read_text(encoding="utf-8")
-        try:
-            tree = ast.parse(source, filename=str(path))
-        except SyntaxError as err:
-            raise ValueError(f"parse {path.name}: {err.msg}") from err
-        rel = path.relative_to(root).as_posix()
-        rel_files.append(rel)
-        sources.append(source)
-        trees.append(tree)
-        if not is_test_file(path):
-            production_lines += line_count(source)
-
-    if file_filter:
-        selected = [index for index, rel in enumerate(rel_files) if Path(rel).name == file_filter or rel == file_filter]
+def _absolute_import_from(level: int, module_part: str, base_parts: list[str]) -> str:
+    if not level:
+        return module_part
+    up = level - 1
+    if up > len(base_parts):
+        parts: list[str] = []
+    elif up:
+        parts = base_parts[: len(base_parts) - up]
     else:
-        selected = list(range(len(rel_files)))
+        parts = list(base_parts)
+    tail = [module_part] if module_part else []
+    return ".".join(p for p in parts + tail if p)
 
-    all_ref_counts: dict[str, int] = {}
-    for tree in trees:
-        for name, count in count_names(tree).items():
-            all_ref_counts[name] = all_ref_counts.get(name, 0) + count
 
-    functions: list[dict[str, Any]] = []
-    suppressions: list[dict[str, Any]] = []
-    test_skips: list[dict[str, Any]] = []
-    spaced_subtests: list[dict[str, Any]] = []
-    dead_private: list[dict[str, Any]] = []
-    production_trees: list[tuple[ast.Module, str]] = []
-    for index in selected:
-        path = source_files[index]
-        rel = rel_files[index]
-        tree = trees[index]
-        suppressions.extend(collect_suppressions(rel, sources[index]))
-        if is_test_file(path):
-            test_skips.extend(collect_test_skips(tree, rel))
-            spaced_subtests.extend(collect_spaced_subtests(tree, rel))
+class FunctionInfo:
+    def __init__(self, index: int, path: Path, module: str, rel_unit: str, node: ast.FunctionDef | ast.AsyncFunctionDef,
+                 qualified: str, bare: str, in_class: str | None, is_method: bool) -> None:
+        self.index = index
+        self.path = path
+        self.module = module
+        self.rel_unit = rel_unit
+        self.node = node
+        self.qualified = qualified
+        self.bare = bare
+        self.in_class = in_class
+        self.is_method = is_method
+        self.calls: list[tuple[str, str]] = []  # ("name", bare) or ("module", "mod.attr") resolved later
+        self.resolved: list[int] = []
+
+
+class Corpus:
+    def __init__(self, root: Path, unit: str, reference_roots: list[str] | None, files: list[Path] | None = None, timeout_ms: int = 0, started_at: float | None = None) -> None:
+        self.root = root
+        self.unit = unit.strip("./") or "."
+        self.timeout_ms = timeout_ms
+        self.started_at = started_at if started_at is not None else time.monotonic()
+        self.unit_path = root if self.unit == "." else root / self.unit
+        all_files = files if files is not None else iter_python_files(root)
+        if reference_roots is not None:
+            roots = [r.strip("./") for r in reference_roots]
+            prefixes = [self.unit] if self.unit != "." else []
+            prefixes.extend(roots)
+            files = [f for f in all_files if self._under_any(f, prefixes)]
         else:
-            functions.extend(collect_functions(tree, rel, all_ref_counts))
-            dead_private.extend(collect_dead_private(tree, rel, all_ref_counts))
-            production_trees.append((tree, rel))
+            files = all_files
+        self.files = files
+        self.unit_files = [f for f in files if self._in_unit(f)]
+        self.trees: dict[Path, ast.Module] = {}
+        self.sources: dict[Path, str] = {}
+        self.modules: dict[Path, str] = {}
+        self.packages: dict[Path, str] = {}
+        self.module_map: dict[str, Path] = {}
+        self.class_map: dict[tuple[str, str], Path] = {}  # (module, class) -> file
+        self.all_markers: dict[Path, set[str] | None] = {}
+        self.functions: list[FunctionInfo] = []
+        self.top_level: dict[tuple[str, str], int] = {}
+        self.class_methods: dict[tuple[str, str, str], int] = {}  # (module, class, method)
+        self.bare_methods: dict[str, list[int]] = {}
+        self.import_map: dict[Path, dict[str, str]] = {}  # alias -> absolute dotted target
+        self.parse_errors: list[str] = []
 
-    single_use = collect_single_use(trees, production_trees)
+    def _check_deadline(self) -> None:
+        if self.timeout_ms > 0 and (time.monotonic() - self.started_at) * 1000 > self.timeout_ms:
+            raise TimeoutError(f"python analyzer exceeded analysisTimeoutMs {self.timeout_ms}")
 
-    total_cognitive = sum(fn["cognitive"] for fn in functions)
-    total_cyclomatic = sum(fn["cyclomatic"] for fn in functions)
-    summary = {
-        "productionLines": production_lines,
-        "totalCognitive": total_cognitive,
-        "totalCyclomatic": total_cyclomatic,
-        "funcCount": len(functions),
-        "maxCyclomatic": max((fn["cyclomatic"] for fn in functions), default=0),
-        "maxCognitive": max((fn["cognitive"] for fn in functions), default=0),
-        "passThroughCount": sum(1 for fn in functions if fn["passThrough"]),
-        "singleUseCount": len(single_use),
-        "spacedSubtestCount": len(spaced_subtests),
-        "suppressionCount": len(suppressions),
-        "testSkipCount": len(test_skips),
-        "deadPrivateCount": len(dead_private),
-        "hotspotCount": sum(
-            1 for fn in functions if fn["cognitive"] >= 15 or fn["cyclomatic"] >= 15
-        ),
-    }
+    def _in_unit(self, path: Path) -> bool:
+        if self.unit == ".":
+            return True
+        try:
+            path.relative_to(self.unit_path)
+            return True
+        except ValueError:
+            return False
+
+    def _under_any(self, path: Path, prefixes: list[str]) -> bool:
+        rel = path.relative_to(self.root).as_posix()
+        for prefix in prefixes:
+            if prefix in ("", ".") or rel == prefix or rel.startswith(prefix.rstrip("/") + "/"):
+                return True
+        return False
+
+    def rel_to_unit(self, path: Path) -> str:
+        base = self.unit_path if self.unit != "." else self.root
+        return path.relative_to(base).as_posix()
+
+    def load(self) -> None:
+        for path in self.files:
+            self._check_deadline()
+            try:
+                source = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as err:
+                self.parse_errors.append(f"{path.name}: {err}")
+                continue
+            try:
+                self._check_deadline()
+                tree = ast.parse(source, filename=str(path))
+            except (SyntaxError, ValueError) as err:
+                self.parse_errors.append(f"{path.name}: {err}")
+                continue
+            self.sources[path] = source
+            self.trees[path] = tree
+            module = module_name_for(path, self.root)
+            self.modules[path] = module
+            self.packages[path] = package_of(module, path)
+            self.module_map[module] = path
+            self.all_markers[path] = module_all_names(tree)
+        self._build_symbols()
+
+    def _build_symbols(self) -> None:
+        for path, tree in self.trees.items():
+            self._check_deadline()
+            module = self.modules[path]
+            self.import_map[path] = self._resolve_imports(path, tree)
+            for node in tree.body:
+                self._build_top_level_node(path, module, node)
+
+    def _build_top_level_node(self, path: Path, module: str, node: ast.stmt) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self._add_function(path, node, node.name, node.name, None, False)
+            return
+        if isinstance(node, ast.ClassDef):
+            self._build_class_symbols(path, module, node, node.name, node.name, 1)
+
+    def _build_class_symbols(self, path: Path, module: str, node: ast.ClassDef,
+                             qualified_prefix: str, in_class: str, depth: int) -> None:
+        self.class_map[(module, qualified_prefix)] = path
+        for child in node.body:
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qualified = f"{qualified_prefix}.{child.name}"
+                self._add_function(path, child, qualified, child.name, in_class, True)
+            elif isinstance(child, ast.ClassDef) and depth < 2:
+                nested_prefix = f"{qualified_prefix}.{child.name}"
+                self._build_class_symbols(path, module, child, nested_prefix, nested_prefix, depth + 1)
+
+    def _add_function(self, path: Path, node: ast.FunctionDef | ast.AsyncFunctionDef,
+                      qualified: str, bare: str, in_class: str | None, is_method: bool) -> None:
+        index = len(self.functions)
+        info = FunctionInfo(index, path, self.modules[path], self.rel_to_unit(path) if self._in_unit(path) else "",
+                            node, qualified, bare, in_class, is_method)
+        self.functions.append(info)
+        module = self.modules[path]
+        if is_method and in_class:
+            self.class_methods[(module, in_class, bare)] = index
+            self.bare_methods.setdefault(bare, []).append(index)
+        else:
+            self.top_level[(module, bare)] = index
+        # Nested functions are reported as separate metric entries but share the top-level index space poorly;
+        # track them as local entries for reporting only.
+
+    def _resolve_imports(self, path: Path, tree: ast.Module) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        package = self.packages[path]
+        base_parts = package.split(".") if package else []
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                self._resolve_plain_import(node, mapping)
+            elif isinstance(node, ast.ImportFrom):
+                self._resolve_import_from(node, base_parts, mapping)
+        return mapping
+
+    def _resolve_plain_import(self, node: ast.Import, mapping: dict[str, str]) -> None:
+        for alias in node.names:
+            head = alias.name.split(".")[0]
+            name = alias.asname or head
+            target = alias.name if alias.asname else head
+            mapping[name] = target
+
+    def _resolve_import_from(self, node: ast.ImportFrom, base_parts: list[str], mapping: dict[str, str]) -> None:
+        absolute = _absolute_import_from(node.level or 0, node.module or "", base_parts)
+        for alias in node.names:
+            if alias.name == "*":
+                continue
+            name = alias.asname or alias.name
+            mapping[name] = self._import_from_target(absolute, alias.name)
+
+    def _import_from_target(self, absolute: str, alias_name: str) -> str:
+        candidate_module = f"{absolute}.{alias_name}" if absolute else alias_name
+        if candidate_module in self.module_map or self._module_known(candidate_module):
+            return f"module:{candidate_module}"
+        return f"symbol:{absolute}:{alias_name}" if absolute else f"symbol::{alias_name}"
+
+    def _module_known(self, module: str) -> bool:
+        if module in self.module_map:
+            return True
+        # package import: module.__init__ maps to module name itself
+        return any(m == module for m in self.module_map)
+
+    def resolve_name(self, path: Path, name: str) -> tuple[str, str] | None:
+        """Resolve a bare name in the given module. Returns ('module', module) or ('func'|'class', f'{module}:{name}')."""
+        mapping = self.import_map.get(path, {})
+        target = mapping.get(name)
+        if target:
+            if target.startswith("module:"):
+                return ("module", target[len("module:"):])
+            if target.startswith("symbol:"):
+                rest = target[len("symbol:"):]
+                module, _, symbol = rest.partition(":")
+                if (module, symbol) in self.top_level or (module, symbol) in self.class_map:
+                    return ("symbol", f"{module}:{symbol}")
+                return ("symbol", f"{module}:{symbol}")
+            return ("module", target)
+        module = self.modules[path]
+        if (module, name) in self.top_level:
+            return ("symbol", f"{module}:{name}")
+        if (module, name) in self.class_map:
+            return ("class", f"{module}:{name}")
+        return None
+
+def build_report(root: Path, unit: str, reference_roots: list[str] | None, file_filter: str, corpus_files: list[Path] | None = None, timeout_ms: int = 0, started_at: float | None = None) -> dict[str, Any]:
+    corpus = Corpus(root, unit, reference_roots, corpus_files, timeout_ms, started_at)
+    corpus.load()
+    if corpus.parse_errors:
+        message = "; ".join(corpus.parse_errors)
+        raise ValueError(message)
+
+    unit_paths = corpus.unit_files
+    selected = _select_unit_files(corpus, file_filter)
+    selected_set = set(selected)
+
+    production_lines = sum(line_count(corpus.sources[path]) for path in unit_paths if not is_test_file(path))
+
+    corpus._check_deadline()
+    # Reference counters for functions use the module/symbol resolver.
+    reference_counts = _reference_key_counts(corpus)
+    corpus._check_deadline()
+    # Parameter-bag collection still uses direct class-name occurrence counts.
+    bare_ref_counts = _bare_reference_counts(corpus)
+    _resolve_corpus_calls(corpus)
+    callers = _caller_counts(corpus)
+
+    outputs = _gather_outputs(corpus, selected_set, callers, reference_counts)
+    functions_out = outputs["functions"]
+    single_use_candidates = outputs["single_use_candidates"]
+    dead_private = outputs["dead_private"]
+    suppressions = outputs["suppressions"]
+    test_skips = outputs["test_skips"]
+    spaced_subtests = outputs["spaced_subtests"]
+
+    corpus._check_deadline()
+    single_use = collect_single_use(corpus, single_use_candidates, bare_ref_counts)
+    corpus._check_deadline()
+
+    # Filter single_use to selected files
+    if file_filter:
+        single_use = [item for item in single_use if _single_use_in_selected(item, corpus, selected_set)]
+
+    summary = _build_summary(production_lines, functions_out, single_use, spaced_subtests,
+                             suppressions, test_skips, dead_private)
     return {
         "summary": summary,
-        "functions": functions,
+        "functions": functions_out,
         "singleUse": single_use,
         "spacedSubtests": spaced_subtests,
         "suppressions": suppressions,
@@ -518,23 +720,782 @@ def build_report(
     }
 
 
+def _select_unit_files(corpus: Corpus, file_filter: str) -> list[Path]:
+    unit_paths = corpus.unit_files
+    if not file_filter:
+        return list(unit_paths)
+    norm = file_filter.strip()
+
+    def matches(path: Path) -> bool:
+        rel = corpus.rel_to_unit(path)
+        return rel == norm or norm.endswith(rel) or rel.endswith("/" + norm) or path.name == norm
+
+    selected = [path for path in unit_paths if matches(path)]
+    if not selected:
+        raise ValueError(f'file filter "{file_filter}" matched no Python files in unit')
+    return selected
+
+
+def _bare_reference_counts(corpus: Corpus) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for tree in corpus.trees.values():
+        corpus._check_deadline()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                counts[node.id] = counts.get(node.id, 0) + 1
+            elif isinstance(node, ast.Attribute):
+                counts[node.attr] = counts.get(node.attr, 0) + 1
+    return counts
+
+
+def _resolve_corpus_calls(corpus: Corpus) -> None:
+    for info in corpus.functions:
+        corpus._check_deadline()
+        info.calls = _extract_call_refs(info.node, info.path, info, corpus)
+    index_by_key = _index_functions(corpus)
+    for info in corpus.functions:
+        info.resolved = _resolve_info_calls(info, index_by_key)
+
+
+def _resolve_info_calls(info: FunctionInfo, index_by_key: dict[tuple[str, str], int]) -> list[int]:
+    resolved: list[int] = []
+    for kind, key in info.calls:
+        target = index_by_key.get((kind, key))
+        if target is None or target == info.index or target in resolved:
+            continue
+        resolved.append(target)
+    return resolved
+
+
+def _caller_counts(corpus: Corpus) -> list[int]:
+    callers = [0] * len(corpus.functions)
+    for info in corpus.functions:
+        for target in info.resolved:
+            callers[target] += 1
+    return callers
+
+
+def _gather_file(corpus: Corpus, path: Path, callers: list[int], adjacency: list[list[int]],
+                 reference_counts: dict[tuple[str, str], int]) -> dict[str, Any]:
+    tree = corpus.trees[path]
+    rel = corpus.rel_to_unit(path)
+    result: dict[str, Any] = {
+        "functions": [],
+        "single_use_candidates": [],
+        "dead_private": [],
+        "suppressions": collect_suppressions(rel, corpus.sources[path]),
+        "test_skips": [],
+        "spaced_subtests": [],
+    }
+    if is_test_file(path):
+        result["test_skips"] = collect_test_skips(tree, rel)
+        result["spaced_subtests"] = collect_spaced_subtests(tree, rel)
+        return result
+    for info in corpus.functions:
+        if info.path == path:
+            result["functions"].append(_function_metric(corpus, info, path, rel, callers, adjacency))
+    all_names = corpus.all_markers.get(path)
+    result["dead_private"] = _dead_private(corpus, path, rel, reference_counts, all_names)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            result["single_use_candidates"].append((path, node))
+    return result
+
+
+def _gather_outputs(corpus: Corpus, selected_set: set[Path], callers: list[int],
+                    reference_counts: dict[tuple[str, str], int]) -> dict[str, Any]:
+    outputs: dict[str, Any] = {
+        "functions": [],
+        "single_use_candidates": [],
+        "dead_private": [],
+        "suppressions": [],
+        "test_skips": [],
+        "spaced_subtests": [],
+    }
+    adjacency = [f.resolved for f in corpus.functions]
+    for path in corpus.unit_files:
+        corpus._check_deadline()
+        if path not in selected_set:
+            continue
+        part = _gather_file(corpus, path, callers, adjacency, reference_counts)
+        for key, value in part.items():
+            outputs[key].extend(value)
+    return outputs
+
+
+def _build_summary(production_lines: int, functions_out: list[dict[str, Any]], single_use: list[dict[str, Any]],
+                   spaced_subtests: list[dict[str, Any]], suppressions: list[dict[str, Any]],
+                   test_skips: list[dict[str, Any]], dead_private: list[dict[str, Any]]) -> dict[str, Any]:
+    total_cyclomatic = sum(fn["cyclomatic"] for fn in functions_out)
+    total_cognitive = sum(fn["cognitive"] for fn in functions_out)
+    return {
+        "productionLines": production_lines,
+        "totalCognitive": total_cognitive,
+        "totalCyclomatic": total_cyclomatic,
+        "funcCount": len(functions_out),
+        "maxCyclomatic": max((fn["cyclomatic"] for fn in functions_out), default=0),
+        "maxCognitive": max((fn["cognitive"] for fn in functions_out), default=0),
+        "passThroughCount": sum(1 for fn in functions_out if fn["passThrough"]),
+        "singleUseCount": len(single_use),
+        "spacedSubtestCount": len(spaced_subtests),
+        "suppressionCount": len(suppressions),
+        "testSkipCount": len(test_skips),
+        "deadPrivateCount": len(dead_private),
+        "hotspotCount": sum(1 for fn in functions_out if fn["cognitive"] >= 15 or fn["cyclomatic"] >= 15),
+    }
+
+
+def _index_functions(corpus: Corpus) -> dict[tuple[str, str], int]:
+    index: dict[tuple[str, str], int] = {}
+    for info in corpus.functions:
+        if info.is_method and info.in_class:
+            key = ("func", f"{info.module}:{info.in_class}:{info.bare}")
+            index[key] = info.index
+        else:
+            key = ("symbol", f"{info.module}:{info.bare}")
+            index[key] = info.index
+    return index
+
+
+class _ReferenceCounter:
+    def __init__(self, corpus: Corpus) -> None:
+        self.corpus = corpus
+        self.counts: dict[tuple[str, str], int] = {}
+        self.visited = 0
+        self.path: Path | None = None
+
+    def increment(self, key: tuple[str, str] | None) -> None:
+        if key is None:
+            return
+        self.counts[key] = self.counts.get(key, 0) + 1
+
+    def visit(self, node: ast.AST, in_class: str | None) -> None:
+        self.visited += 1
+        if self.visited % 512 == 0:
+            self.corpus._check_deadline()
+        if isinstance(node, ast.ClassDef):
+            self._visit_class(node, in_class)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self._visit_function(node, in_class)
+            return
+        if isinstance(node, ast.Name):
+            assert self.path is not None
+            self.increment(self.corpus.resolve_name(self.path, node.id))
+        elif isinstance(node, ast.Attribute):
+            dotted = dotted_name(node)
+            if dotted:
+                assert self.path is not None
+                self.increment(_resolve_call(self.corpus, self.path, dotted, in_class))
+        for child in ast.iter_child_nodes(node):
+            self.visit(child, in_class)
+
+    def _visit_class(self, node: ast.ClassDef, in_class: str | None) -> None:
+        class_name = f"{in_class}.{node.name}" if in_class else node.name
+        for decorator in node.decorator_list:
+            self.visit(decorator, in_class)
+        for base in node.bases:
+            self.visit(base, in_class)
+        for keyword in node.keywords:
+            self.visit(keyword, in_class)
+        for child in node.body:
+            self.visit(child, class_name)
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef, in_class: str | None) -> None:
+        for decorator in node.decorator_list:
+            self.visit(decorator, in_class)
+        self._visit_arguments(node.args, in_class)
+        if node.returns is not None:
+            self.visit(node.returns, in_class)
+        for child in node.body:
+            self.visit(child, in_class)
+
+    def _visit_arguments(self, args: ast.arguments, in_class: str | None) -> None:
+        position_args = list(args.posonlyargs) + list(args.args)
+        default_start = len(position_args) - len(args.defaults)
+        for index, arg in enumerate(position_args):
+            default = args.defaults[index - default_start] if index >= default_start else None
+            self._visit_arg(arg, default, in_class)
+        for index, arg in enumerate(args.kwonlyargs):
+            default = args.kw_defaults[index] if index < len(args.kw_defaults) else None
+            self._visit_arg(arg, default, in_class)
+        for arg in (args.vararg, args.kwarg):
+            if arg is not None and arg.annotation is not None:
+                self.visit(arg.annotation, in_class)
+
+    def _visit_arg(self, arg: ast.arg, default: ast.expr | None, in_class: str | None) -> None:
+        if arg.annotation is not None:
+            self.visit(arg.annotation, in_class)
+        if default is not None:
+            self.visit(default, in_class)
+
+
+def _reference_key_counts(corpus: Corpus) -> dict[tuple[str, str], int]:
+    """Count references using the module/symbol resolver rather than bare identifiers."""
+    counter = _ReferenceCounter(corpus)
+    for path, tree in corpus.trees.items():
+        counter.path = path
+        for node in tree.body:
+            counter.visit(node, None)
+    return counter.counts
+
+
+def _resolve_single(corpus: Corpus, path: Path, name: str) -> tuple[str, str] | None:
+    resolved = corpus.resolve_name(path, name)
+    if resolved is None:
+        return None
+    kind, key = resolved
+    if kind != "symbol":
+        return None
+    mod, _, symbol = key.partition(":")
+    if (mod, symbol) in corpus.top_level:
+        return ("symbol", key)
+    return None  # constructor or module call: not a function callee
+
+
+def _resolve_module_target(corpus: Corpus, target: str, parts: list[str]) -> tuple[str, str] | None:
+    base_module = target[len("module:"):]
+    full = ".".join([base_module, *parts[1:]])
+    pieces = full.split(".")
+    mod = ".".join(pieces[:-1])
+    name = pieces[-1]
+    if (mod, name) in corpus.top_level:
+        return ("symbol", f"{mod}:{name}")
+    return None
+
+
+def _resolve_symbol_target(corpus: Corpus, target: str, attr: str) -> tuple[str, str] | None:
+    rest = target[len("symbol:"):]
+    mod, _, sym = rest.partition(":")
+    if (mod, sym) in corpus.class_map and (mod, sym, attr) in corpus.class_methods:
+        return ("func", f"{mod}:{sym}:{attr}")
+    return None
+
+
+def _resolve_import_target(corpus: Corpus, target: str, parts: list[str], attr: str) -> tuple[str, str] | None:
+    if target.startswith("module:"):
+        return _resolve_module_target(corpus, target, parts)
+    if target.startswith("symbol:"):
+        return _resolve_symbol_target(corpus, target, attr)
+    return None
+
+
+def _resolve_self_attr(corpus: Corpus, module: str, in_class: str, attr: str) -> tuple[str, str] | None:
+    parts_cls = in_class.split(".")
+    for i in range(len(parts_cls), 0, -1):
+        prefix = ".".join(parts_cls[:i])
+        if (module, prefix, attr) in corpus.class_methods:
+            return ("func", f"{module}:{prefix}:{attr}")
+    return None
+
+
+def _resolve_bare_method(corpus: Corpus, attr: str) -> tuple[str, str] | None:
+    candidates = corpus.bare_methods.get(attr, [])
+    if len(candidates) == 1:
+        info = corpus.functions[candidates[0]]
+        return ("func", f"{info.module}:{info.in_class}:{attr}")
+    return None
+
+
+def _resolve_call(corpus: Corpus, path: Path, dotted: str, in_class: str | None) -> tuple[str, str] | None:
+    parts = dotted.split(".")
+    if len(parts) == 1:
+        return _resolve_single(corpus, path, parts[0])
+    head = parts[0]
+    attr = parts[-1]
+    module = corpus.modules[path]
+    target = corpus.import_map.get(path, {}).get(head)
+    if target is not None:
+        return _resolve_import_target(corpus, target, parts, attr)
+    if head in ("self", "cls") and in_class:
+        return _resolve_self_attr(corpus, module, in_class, attr)
+    if (module, head) in corpus.class_map and len(parts) == 2:
+        if (module, head, attr) in corpus.class_methods:
+            return ("func", f"{module}:{head}:{attr}")
+        return None
+    return _resolve_bare_method(corpus, attr)
+
+
+def _extract_call_refs(node: ast.FunctionDef | ast.AsyncFunctionDef, path: Path,
+                       info: FunctionInfo, corpus: Corpus) -> list[tuple[str, str]]:
+    refs: list[tuple[str, str]] = []
+    for child in ast.walk(node):
+        if not isinstance(child, ast.Call):
+            continue
+        dotted = dotted_name(child.func)
+        if not dotted:
+            continue
+        resolved = _resolve_call(corpus, path, dotted, info.in_class)
+        if resolved is not None:
+            refs.append(resolved)
+    # Deduplicate preserving order
+    seen: set[tuple[str, str]] = set()
+    unique: list[tuple[str, str]] = []
+    for ref in refs:
+        if ref not in seen:
+            seen.add(ref)
+            unique.append(ref)
+    return unique
+
+
+def _function_metric(corpus: Corpus, info: FunctionInfo, path: Path, rel: str,
+                     callers: list[int], adjacency: list[list[int]]) -> dict[str, Any]:
+    node = info.node
+    bare = info.bare
+    all_names = corpus.all_markers.get(path)
+    exported = _is_exported(bare, all_names)
+    call_depth = _max_call_depth(info.index, adjacency)
+    metrics = {
+        "file": rel,
+        "name": info.qualified,
+        "line": node.lineno,
+        "cyclomatic": cyclomatic_of(node),
+        "cognitive": cognitive_of(node),
+        "maxDepth": max_depth_of(node),
+        "callees": len(info.resolved),
+        "callDepth": call_depth,
+        "paramCount": function_params(node.args, info.is_method),
+        "closures": count_closures(node.body),
+        "exported": exported,
+        "passThrough": (
+            is_private(bare)
+            and not node.decorator_list
+            and is_single_call_body(node.body)
+            and callers[info.index] <= 1
+        ),
+    }
+    return metrics
+
+
+def _max_call_depth(start: int, adjacency: list[list[int]]) -> int:
+    def depth(node: int, seen: frozenset[int]) -> int:
+        best = 0
+        for target in adjacency[node]:
+            if target in seen:
+                continue
+            best = max(best, 1 + depth(target, seen | {target}))
+        return best
+
+    return depth(start, frozenset({start}))
+
+
+def _is_exported(bare: str, all_names: set[str] | None) -> bool:
+    if all_names is not None and bare in all_names:
+        return True
+    if is_dunder(bare):
+        return True
+    return not bare.startswith("_")
+
+
+class _DeadPrivateFinder:
+    def __init__(self, corpus: Corpus, path: Path, rel: str,
+                 reference_counts: dict[tuple[str, str], int], all_names: set[str] | None) -> None:
+        self.module = corpus.modules[path]
+        self.rel = rel
+        self.reference_counts = reference_counts
+        self.all_names = all_names
+        self.dead: list[dict[str, Any]] = []
+
+    def consider(self, node: ast.FunctionDef | ast.AsyncFunctionDef, qualified: str, in_class: str | None) -> None:
+        bare = node.name
+        if not is_private(bare):
+            return
+        if node.decorator_list:
+            return
+        if self.all_names is not None and bare in self.all_names:
+            return
+        key = ("func", f"{self.module}:{in_class}:{bare}") if in_class is not None else ("symbol", f"{self.module}:{bare}")
+        if self.reference_counts.get(key, 0) > 0:
+            return
+        self.dead.append({"file": self.rel, "line": node.lineno, "name": qualified})
+
+    def visit_body(self, body: list[ast.stmt], class_name: str | None) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                scoped = f"{class_name}.{node.name}" if class_name else node.name
+                self.visit_body(node.body, scoped)
+                continue
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if class_name is None:
+                    self.consider(node, node.name, None)
+                else:
+                    self.consider(node, f"{class_name}.{node.name}", class_name)
+
+
+def _dead_private(corpus: Corpus, path: Path, rel: str, reference_counts: dict[tuple[str, str], int],
+                  all_names: set[str] | None) -> list[dict[str, Any]]:
+    finder = _DeadPrivateFinder(corpus, path, rel, reference_counts, all_names)
+    finder.visit_body(corpus.trees[path].body, None)
+    return finder.dead
+
+
+class _SingleUseCounters:
+    def __init__(self) -> None:
+        self.method_receivers: dict[str, int] = {}
+        self.field_type_refs: dict[str, int] = {}
+        self.param_type_refs: dict[str, int] = {}
+        self.direct_param_type_refs: dict[str, int] = {}
+        self.result_type_refs: dict[str, int] = {}
+        self.body_type_users: dict[str, int] = {}
+        self.var_type_refs: dict[str, int] = {}
+
+    @staticmethod
+    def _bump(counts: dict[str, int], names: Any) -> None:
+        for name in names:
+            counts[name] = counts.get(name, 0) + 1
+
+    def count_class(self, tree: ast.Module) -> None:
+        for class_node in ast.walk(tree):
+            if not isinstance(class_node, ast.ClassDef):
+                continue
+            method_count = sum(
+                1 for child in class_node.body
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+            )
+            if method_count:
+                self.method_receivers[class_node.name] = self.method_receivers.get(class_node.name, 0) + method_count
+            self._count_field_refs(class_node)
+
+    def _count_field_refs(self, class_node: ast.ClassDef) -> None:
+        for child in class_node.body:
+            annotation = child.annotation if isinstance(child, ast.AnnAssign) else None
+            if annotation is None:
+                continue
+            names: set[str] = set()
+            collect_annotation_names(annotation, names)
+            self._bump(self.field_type_refs, names)
+
+    def count_function(self, func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        param_names, direct_names = self._param_ref_names(func.args)
+        self._bump(self.param_type_refs, param_names)
+        self._bump(self.direct_param_type_refs, direct_names)
+        result_names: set[str] = set()
+        if func.returns is not None:
+            collect_annotation_names(func.returns, result_names)
+        self._bump(self.result_type_refs, result_names)
+        self._bump(self.body_type_users, self._body_name_set(func))
+
+    def _param_ref_names(self, args: ast.arguments) -> tuple[set[str], set[str]]:
+        param_names: set[str] = set()
+        direct_names: set[str] = set()
+        for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+            if arg.annotation is not None:
+                collect_annotation_names(arg.annotation, param_names)
+                direct = direct_annotation_name(arg.annotation)
+                if direct:
+                    direct_names.add(direct)
+        for extra in (args.vararg, args.kwarg):
+            if extra is not None and extra.annotation is not None:
+                collect_annotation_names(extra.annotation, param_names)
+        return param_names, direct_names
+
+    @staticmethod
+    def _body_name_set(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+        body_names: set[str] = set()
+        for stmt in func.body:
+            for child in ast.walk(stmt):
+                if isinstance(child, ast.Name):
+                    body_names.add(child.id)
+        return body_names
+
+    def count_var_refs(self, tree: ast.Module) -> None:
+        for node in tree.body:
+            if isinstance(node, ast.AnnAssign):
+                self._count_annassign_var_ref(node)
+            elif isinstance(node, ast.Assign):
+                self._count_assign_var_ref(node)
+
+    def _count_annassign_var_ref(self, node: ast.AnnAssign) -> None:
+        names: set[str] = set()
+        collect_annotation_names(node.annotation, names)
+        if node.value is not None:
+            collect_annotation_names(node.value, names)
+        self._bump(self.var_type_refs, names)
+
+    def _count_assign_var_ref(self, node: ast.Assign) -> None:
+        names: set[str] = set()
+        values = node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
+        for value in values:
+            collect_annotation_names(value, names)
+        self._bump(self.var_type_refs, names)
+
+    def count_tree(self, corpus: Corpus, tree: ast.Module) -> None:
+        self.count_class(tree)
+        corpus._check_deadline()
+        for func in ast.walk(tree):
+            if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.count_function(func)
+        self.count_var_refs(tree)
+
+
+def _single_use_eligible(name: str, node: ast.ClassDef, counters: _SingleUseCounters) -> bool:
+    if not is_private(name) or is_dunder(name):
+        return False
+    if is_boundary_class(node):
+        return False
+    if class_has_methods(node):
+        return False
+    if not class_field_names(node):
+        return False
+    if counters.method_receivers.get(name, 0) > 0:
+        return False
+    if counters.field_type_refs.get(name, 0) > 0:
+        return False
+    if counters.var_type_refs.get(name, 0) > 0:
+        return False
+    if counters.param_type_refs.get(name, 0) != 1:
+        return False
+    if counters.direct_param_type_refs.get(name, 0) < 1:
+        return False
+    if counters.result_type_refs.get(name, 0) > 0:
+        return False
+    if counters.body_type_users.get(name, 0) > 1:
+        return False
+    return True
+
+
+def collect_single_use(corpus: Corpus, candidates: list[tuple[Path, ast.ClassDef]],
+                       bare_ref_counts: dict[str, int]) -> list[dict[str, Any]]:
+    counters = _SingleUseCounters()
+    for tree in corpus.trees.values():
+        corpus._check_deadline()
+        counters.count_tree(corpus, tree)
+
+    single: list[dict[str, Any]] = []
+    for path, node in candidates:
+        name = node.name
+        if not _single_use_eligible(name, node, counters):
+            continue
+        # properties: AnnAssign with value Attribute/Call? properties are methods; class has no methods, fine.
+        single.append({"file": corpus.rel_to_unit(path), "line": node.lineno, "name": name,
+                       "refs": counters.param_type_refs.get(name, 0)})
+    return single
+
+
+def _single_use_in_selected(item: dict[str, Any], corpus: Corpus, selected: set[Path]) -> bool:
+    for path in selected:
+        if corpus.rel_to_unit(path) == item["file"]:
+            return True
+    return False
+
+
+def collect_suppressions(rel_file: str, source: str) -> list[dict[str, Any]]:
+    hits: list[dict[str, Any]] = []
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        for token in tokens:
+            if token.type != tokenize.COMMENT:
+                continue
+            comment = token.string.strip()
+            match = SUPPRESSION_RE.search(comment)
+            if match:
+                hits.append({
+                    "file": rel_file,
+                    "line": token.start[0],
+                    "text": comment,
+                    "source": f"pycheck:{_suppression_source(match.group(0))}",
+                })
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return hits
+
+
+def _suppression_source(matched: str) -> str:
+    lowered = matched.lower().lstrip("# ").strip()
+    if lowered.startswith("noqa"):
+        return "noqa"
+    if lowered.startswith("ruff"):
+        return "ruff-noqa"
+    if lowered.startswith("type"):
+        return "type-ignore"
+    if lowered.startswith("pyright"):
+        return "pyright-ignore"
+    if "disable-error-code" in lowered:
+        return "mypy-disable-error-code"
+    return "mypy-ignore-errors"
+
+
+def _decorator_skip_hit(decorator: ast.expr, rel_file: str, hits: list[dict[str, Any]]) -> None:
+    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+    dotted = dotted_name(target) or ""
+    leaf = dotted.rsplit(".", 1)[-1]
+    parts = dotted.split(".")
+    if len(parts) >= 2 and parts[-2] == "mark" and leaf in PYTEST_MARK_SKIPS:
+        hits.append({"file": rel_file, "line": getattr(decorator, "lineno", 1), "text": dotted, "source": "pycheck:test-skip"})
+        return
+    if leaf in {"skip", "skipIf", "skipUnless"} and _looks_unittest(dotted):
+        hits.append({"file": rel_file, "line": getattr(decorator, "lineno", 1), "text": dotted, "source": "pycheck:test-skip"})
+
+
+def _call_skip_hit(node: ast.Call, rel_file: str, hits: list[dict[str, Any]]) -> None:
+    dotted = dotted_name(node.func) or ""
+    leaf = dotted.rsplit(".", 1)[-1]
+    if leaf in {"skip", "xfail", "importorskip"} and (dotted.startswith("pytest.") or dotted == leaf):
+        hits.append({"file": rel_file, "line": getattr(node, "lineno", 1), "text": f"{dotted}()", "source": "pycheck:test-skip"})
+
+
+def _raise_skip_hit(node: ast.Raise, rel_file: str, hits: list[dict[str, Any]]) -> None:
+    dotted = dotted_name(node.exc) or ""
+    leaf = dotted.rsplit(".", 1)[-1] if dotted else ""
+    if leaf == "SkipTest":
+        hits.append({"file": rel_file, "line": getattr(node, "lineno", 1), "text": dotted or "SkipTest", "source": "pycheck:test-skip"})
+
+
+def collect_test_skips(tree: ast.Module, rel_file: str) -> list[dict[str, Any]]:
+    hits: list[dict[str, Any]] = []
+    decorator_call_ids: set[int] = set()
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for decorator in node.decorator_list:
+            if isinstance(decorator, ast.Call):
+                decorator_call_ids.add(id(decorator))
+            _decorator_skip_hit(decorator, rel_file, hits)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and id(node) not in decorator_call_ids:
+            _call_skip_hit(node, rel_file, hits)
+        elif isinstance(node, ast.Raise):
+            _raise_skip_hit(node, rel_file, hits)
+    return hits
+
+
+def _looks_unittest(dotted: str) -> bool:
+    parts = dotted.split(".")
+    if parts[0] == "unittest":
+        return True
+    return len(parts) == 1  # imported directly via `from unittest import skip`
+
+
+def _param_id_hits(node: ast.Call, add: Any) -> None:
+    for keyword in node.keywords:
+        if keyword.arg != "id":
+            continue
+        value = keyword.value
+        if isinstance(value, ast.Constant) and isinstance(value.value, str) and " " in value.value:
+            add(value.lineno, value.value)
+
+
+def _subtest_msg_hits(node: ast.Call, add: Any) -> None:
+    msg: ast.expr | None = None
+    for keyword in node.keywords:
+        if keyword.arg == "msg":
+            msg = keyword.value
+    if msg is None and node.args:
+        msg = node.args[0]
+    if isinstance(msg, ast.Constant) and isinstance(msg.value, str) and " " in msg.value:
+        add(msg.lineno, msg.value)
+
+
+def _parametrize_ids_node(args: list[ast.expr], keywords: list[ast.keyword]) -> ast.expr | None:
+    ids_node: ast.expr | None = args[2] if len(args) >= 3 else None
+    for keyword in keywords:
+        if keyword.arg == "ids":
+            ids_node = keyword.value
+    return ids_node
+
+
+def _call_subtest_hits(node: ast.Call, decorator_call_ids: set[int], add: Any) -> None:
+    if id(node) in decorator_call_ids:
+        return
+    dotted = dotted_name(node.func) or ""
+    leaf = dotted.rsplit(".", 1)[-1]
+    if leaf == "param":
+        _param_id_hits(node, add)
+    elif leaf == "subTest":
+        _subtest_msg_hits(node, add)
+    elif leaf == "parametrize":
+        _collect_id_strings(_parametrize_ids_node(node.args, node.keywords), add)
+
+
+def _parametrize_decorator_hits(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, add: Any) -> None:
+    for decorator in node.decorator_list:
+        if not isinstance(decorator, ast.Call):
+            continue
+        dotted = dotted_name(decorator.func) or ""
+        if dotted.rsplit(".", 1)[-1] != "parametrize":
+            continue
+        _collect_id_strings(_parametrize_ids_node(decorator.args, decorator.keywords), add)
+
+
+def _spaced_subtest_add(hits: list[dict[str, Any]], rel_file: str) -> Any:
+    def add(line: int, name: str) -> None:
+        hits.append({"file": rel_file, "line": line, "name": name, "source": "pycheck:spaced-subtest"})
+    return add
+
+
+def _decorator_call_ids(tree: ast.Module) -> set[int]:
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for decorator in node.decorator_list:
+                if isinstance(decorator, ast.Call):
+                    ids.add(id(decorator))
+    return ids
+
+
+def collect_spaced_subtests(tree: ast.Module, rel_file: str) -> list[dict[str, Any]]:
+    hits: list[dict[str, Any]] = []
+    add = _spaced_subtest_add(hits, rel_file)
+    decorator_call_ids = _decorator_call_ids(tree)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            _call_subtest_hits(node, decorator_call_ids, add)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            _parametrize_decorator_hits(node, add)
+    return hits
+
+
+def _collect_id_strings(ids_node: ast.expr | None, add: Any) -> None:
+    if ids_node is None:
+        return
+    if not isinstance(ids_node, (ast.List, ast.Tuple)):
+        return
+    for element in ids_node.elts:
+        if isinstance(element, ast.Constant) and isinstance(element.value, str) and " " in element.value:
+            add(element.lineno, element.value)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Report Python AST quality metrics as JSON.")
+    parser.add_argument("--version", action="version", version=f"pycheck {__version__}")
     parser.add_argument("-dir", default=".", dest="directory")
+    parser.add_argument("-unit", default=".", dest="unit")
     parser.add_argument("-file", default="", dest="file_filter")
-    parser.add_argument("-shallow", action="store_true", help="accepted for adapter symmetry")
+    parser.add_argument("-timeout-ms", type=int, default=0, dest="timeout_ms")
+    parser.add_argument("-reference-roots", dest="reference_roots", nargs="*", default=None)
+    parser.add_argument("-shallow", action="store_true", help="accepted for adapter symmetry; shallow analysis is the default")
     args = parser.parse_args()
+    if args.timeout_ms < 0:
+        print("pycheck: timeout-ms must be zero or greater", file=sys.stderr)
+        return 1
 
+    started_at = time.monotonic()
     root = Path(args.directory).resolve()
-    files = iter_python_files(root, args.file_filter or None)
-    if args.file_filter and not files:
-        print(f'pycheck: file filter "{args.file_filter}" matched no Python files', file=sys.stderr)
+    if not root.is_dir():
+        print(f"pycheck: analysis directory not found: {root}", file=sys.stderr)
+        return 1
+    unit = (args.unit or ".").strip() or "."
+    unit_path = root if unit == "." else (root / unit).resolve()
+    if not unit_path.is_dir():
+        print(f"pycheck: unit path not found under analysis directory: {unit}", file=sys.stderr)
         return 1
     try:
-        report = build_report(root, files, args.file_filter or None)
+        corpus_files = iter_python_files(root, args.timeout_ms, started_at)
+        report = build_report(root, unit, args.reference_roots, args.file_filter or "", corpus_files, args.timeout_ms, started_at)
+    except TimeoutError as err:
+        print(f"pycheck: {err}", file=sys.stderr)
+        return 1
     except ValueError as err:
         print(f"pycheck: {err}", file=sys.stderr)
         return 1
+    elapsed_ms = int((time.monotonic() - started_at) * 1000)
+    report["summary"]["elapsedMs"] = elapsed_ms
+    report["summary"]["filesLoaded"] = len(corpus_files)
+    report["elapsedMs"] = elapsed_ms
+    report["filesLoaded"] = len(corpus_files)
     json.dump(report, sys.stdout, indent=2)
     sys.stdout.write("\n")
     return 0

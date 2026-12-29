@@ -1,0 +1,16 @@
+{
+  "name": "tscheck",
+  "version": "1.0.0",
+  "description": "Deterministic TypeScript/JavaScript quality metrics for the OMP quality harness",
+  "license": "MIT",
+  "private": true,
+  "bin": {
+    "tscheck": "tscheck.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "typescript": "5.6.3"
+  }
+}

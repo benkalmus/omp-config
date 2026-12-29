@@ -23,6 +23,10 @@ interface RawFuncMetric {
 	param_count?: number;
 	exported?: boolean;
 	pass_through?: boolean;
+	max_depth?: number;
+	callees?: number;
+	call_depth?: number;
+	closures?: number;
 }
 
 interface RawSingleUse {
@@ -105,16 +109,16 @@ const goAdapter: LanguageAdapter = {
 		if (req.fileFilter) args.push("-file", req.fileFilter);
 		let res: { code: number; stdout: string; stderr?: string };
 		try {
-			res = await pi.exec("astcheck", args, { cwd: req.cwd });
-		} catch (err) {
-			throw new AnalysisError("astcheck", `failed to run: ${err instanceof Error ? err.message : String(err)}`);
-		}
-		if (res.code !== 0 || !res.stdout) {
-			const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
-			const detail =
-				stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
-			throw new AnalysisError("astcheck", detail);
-		}
+		res = await pi.exec("astcheck", args, { cwd: req.cwd });
+	} catch (err) {
+		throw new AnalysisError("astcheck", err instanceof Error ? err.message : String(err), "astcheck analyze");
+	}
+	if (res.code !== 0 || !res.stdout) {
+		const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
+		const detail =
+			stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
+		throw new AnalysisError("astcheck", detail, "astcheck analyze", res.code);
+	}
 		let parsed: RawReport;
 		try {
 			parsed = JSON.parse(res.stdout) as RawReport;
@@ -135,6 +139,11 @@ function mapReport(parsed: RawReport): QualityReport {
 		paramCount: fn.param_count ?? 0,
 		exported: Boolean(fn.exported),
 		passThrough: Boolean(fn.pass_through),
+		callDepth: fn.call_depth ?? 0,
+		callees: fn.callees ?? 0,
+		closures: fn.closures ?? 0,
+		maxDepth: fn.max_depth ?? 0,
+		maxNestingDepth: fn.max_depth ?? 0,
 	}));
 	const singleUse: SingleUseItem[] = (parsed.single_use_structs ?? []).map(s => ({
 		file: s.file,
@@ -151,26 +160,38 @@ function mapReport(parsed: RawReport): QualityReport {
 		file: hit.file,
 		line: hit.line,
 		text: hit.text,
+		source: "astcheck:nolint",
 	}));
 	const testSkips: DirectiveItem[] = (parsed.test_skips ?? []).map(hit => ({
 		file: hit.file,
 		line: hit.line,
 		text: `t.${hit.text}()`,
+		source: "astcheck:test-skip",
 	}));
 	const deadPrivate: SymbolItem[] = (parsed.dead_unexported ?? []).map(sym => ({
 		file: sym.file,
 		line: sym.line,
 		name: sym.name,
 	}));
-	return makeQualityReport({
-		productionLines: parsed.production_lines ?? 0,
-		functions,
-		singleUse,
-		spacedSubtests,
-		suppressions,
-		testSkips,
-		deadPrivate,
-	});
+	return {
+		...makeQualityReport({
+			productionLines: parsed.production_lines ?? 0,
+			metadata: {
+				language: "go",
+				analyzer: "astcheck",
+				analyzerVersion: "1",
+				fileScope: "direct-files",
+				referenceCorpus: "unit",
+				diagnosticProfile: "astcheck",
+			},
+			functions,
+			singleUse,
+			spacedSubtests,
+			suppressions,
+			testSkips,
+			deadPrivate,
+		}),
+	};
 }
 
 export { goAdapter };

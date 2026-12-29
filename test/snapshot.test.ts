@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { canonicalize, snapshotUnits } from "../omp/.omp/agent/hooks/lib/snapshot.ts";
+import { canonicalize, snapshotUnits, type UnitSnapshotSpec } from "../omp/.omp/agent/hooks/lib/snapshot.ts";
 import { initRepo, makePi, stageRepoFile, writeRepoFile } from "./quality-test-support.ts";
 
 const GO_SPEC = {
@@ -83,12 +83,39 @@ test("snapshots the staged index instead of worktree edits", async () => {
 	}
 });
 
-test("worktree snapshots use the repository root without cleanup", async () => {
-	const { pi } = makePi();
-	const snapshot = await snapshotUnits(pi as never, "/repo", { kind: "worktree" }, [GO_SPEC]);
-	assert.equal(snapshot.root, "/repo");
-	snapshot.cleanup();
-	assert.equal(snapshot.root, "/repo");
+test("worktree snapshots exclude gitignored and deleted files", async () => {
+	const repo = initRepo({
+		".gitignore": "pkg/a/runs/\n",
+		"pkg/a/keep.ts": "export const keep = 1;\n",
+		"pkg/a/gone.ts": "export const gone = 2;\n",
+	});
+	try {
+		writeFileSync(join(repo, "pkg/a/untracked.ts"), "export const extra = 3;\n");
+		mkdirSync(join(repo, "pkg/a/runs"), { recursive: true });
+		writeFileSync(join(repo, "pkg/a/runs/_omp_touch.cjs"), "module.exports = () => 1;\n");
+		rmSync(join(repo, "pkg/a/gone.ts"));
+
+		const { pi } = makePi();
+		const tsSpec: UnitSnapshotSpec = {
+			relDir: "pkg/a",
+			extensions: [".ts", ".cjs"],
+			shallow: false,
+			ignoreSegments: ["node_modules"],
+		};
+		const snapshot = await snapshotUnits(pi as never, repo, { kind: "worktree" }, [tsSpec]);
+		try {
+			assert.notEqual(snapshot.root, repo);
+			assert.equal(existsSync(join(snapshot.root, "pkg/a/keep.ts")), true);
+			assert.equal(existsSync(join(snapshot.root, "pkg/a/untracked.ts")), true);
+			assert.equal(existsSync(join(snapshot.root, "pkg/a/gone.ts")), false);
+			assert.equal(existsSync(join(snapshot.root, "pkg/a/runs/_omp_touch.cjs")), false);
+		} finally {
+			snapshot.cleanup();
+		}
+		assert.equal(existsSync(snapshot.root), false);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
 });
 
 test("rejects an invalid base revision", async () => {

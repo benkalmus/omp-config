@@ -1,19 +1,25 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import type { QualityReport } from "./quality.ts";
+import type { AnalyzerMetadata, QualityReport, ReferenceCorpus } from "./quality.ts";
 import { goAdapter } from "./adapters/go.ts";
 import { pythonAdapter } from "./adapters/python.ts";
+import { tsAdapter } from "./adapters/ts.ts";
 
 export interface AnalyzeRequest {
 	unitDir: string;
 	cwd: string;
 	fileFilter?: string;
 	repoRoot?: string;
+	referenceRoot?: string;
+	referenceCorpus?: ReferenceCorpus;
+	analyzerMetadata?: AnalyzerMetadata;
 }
 
 export interface SnapshotSettings {
 	extensions: string[];
 	shallow: boolean;
 	ignoreSegments: string[];
+	includeBasenames?: string[];
+	linkDirs?: string[];
 }
 
 export interface LanguageAdapter {
@@ -24,10 +30,11 @@ export interface LanguageAdapter {
 	collectUnits(touchedPaths: string[]): string[];
 	isTestFile(path: string): boolean;
 	snapshotSpec(): SnapshotSettings;
+	referenceSpecs?(repoRoot: string, unitRel: string): SnapshotSettings[];
 	analyze(pi: ExtensionAPI, req: AnalyzeRequest): Promise<QualityReport>;
 }
 
-const ADAPTERS: LanguageAdapter[] = [goAdapter, pythonAdapter];
+const ADAPTERS: LanguageAdapter[] = [goAdapter, pythonAdapter, tsAdapter];
 
 export function listAdapters(): LanguageAdapter[] {
 	return ADAPTERS;

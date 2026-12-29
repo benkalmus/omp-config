@@ -166,8 +166,8 @@ test("diffs rule findings and reports them in gate and guard output", () => {
 	assert.deepEqual(
 		guardViolations(before, after, false).filter(line => line.includes("B006") || line.includes("pyright")),
 		[
-			"L5 ruff:B006: Do not use mutable defaults",
-			"L7 pyright:reportReturnType: Bad return type",
+			"a.py:5 ruff:B006: Do not use mutable defaults",
+			"a.py:7 pyright:reportReturnType: Bad return type",
 		],
 	);
 });
@@ -209,21 +209,21 @@ test("evaluates function and directive regressions against baseline", () => {
 
 	const violations = guardViolations(base, current, false);
 	assert.deepEqual(violations, [
-		"newComplex@L10 (cyc=12, cog=3)",
-		"worseComplex@L30 (cyc=13, cog=3)",
-		"tooManyParams@L40 (params=7, max 6; use cohesive scope struct or Options/Config struct)",
-		"wrapped@L60 (pass-through wrapper)",
-		"FreshBag@L2 (single-use type with 0 methods and 3 sig ref; remove one-shot parameter bag or give it cohesive methods)",
-		"freshDead@L4 (unused private function in unit)",
-		"L6 new suppression (//nolint:b)",
-		"L7 new test skip (t.Skip())",
-		"L8 spaced subtest \"two words\"",
+		"a.go:10 newComplex (cyc=12, cog=3)",
+		"a.go:30 worseComplex (cyc=13, cog=3)",
+		"a.go:40 tooManyParams (params=7, max 6; use cohesive scope struct or Options/Config struct)",
+		"a.go:60 wrapped (pass-through wrapper)",
+		"a.go:2 FreshBag (single-use type with 0 methods and 3 sig ref; remove one-shot parameter bag or give it cohesive methods)",
+		"a.go:4 freshDead (unused private function in unit)",
+		"a.go:6 new suppression (//nolint:b)",
+		"a_test.go:7 new test skip (t.Skip())",
+		"a_test.go:8 spaced subtest \"two words\"",
 	]);
 
 	const testFileViolations = guardViolations(base, current, true);
 	assert.deepEqual(testFileViolations, [
-		"L6 new suppression (//nolint:b)",
-		"L7 new test skip (t.Skip())",
-		"L8 spaced subtest \"two words\"",
+		"a.go:6 new suppression (//nolint:b)",
+		"a_test.go:7 new test skip (t.Skip())",
+		"a_test.go:8 spaced subtest \"two words\"",
 	]);
 });

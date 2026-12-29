@@ -43,5 +43,6 @@ install-tools:
 	go -C tools/astcheck install .
 	mkdir -p "$(TOOLS_BIN)"
 	install -m755 tools/pycheck/pycheck.py "$(TOOLS_BIN)/pycheck"
+	npm --prefix tools/tscheck ci --no-audit --no-fund
 
 restow: unstow stow

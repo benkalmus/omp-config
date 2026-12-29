@@ -7,8 +7,10 @@ import {
 	makeQualityReport,
 	type FunctionMetric,
 	type QualityReport,
+	type QualitySummary,
 	type RuleFinding,
 } from "../quality.ts";
+import { loadReferenceConfig, referenceSpecsForUnit } from "../reference.ts";
 import { canonicalize } from "../snapshot.ts";
 
 const PYTHON_IGNORE_SEGMENTS = [
@@ -21,8 +23,17 @@ const PYTHON_IGNORE_SEGMENTS = [
 	"__pycache__",
 	".tox",
 ];
-
-const RUFF_RULES = ["E722", "B006", "S110", "F401", "F841", "PT006"];
+const DEFAULT_RUFF_RULES = ["E722", "B006", "S110", "F401", "F841", "PT006"];
+const STRICT_RUFF_RULES = [
+	...DEFAULT_RUFF_RULES,
+	"B008",
+	"B905",
+	"F403",
+	"F405",
+	"S112",
+	"RUF100",
+	"UP006",
+];
 
 interface RawRuffFinding {
 	code?: string;
@@ -55,19 +66,23 @@ function listPythonFiles(unitDir: string, fileFilter?: string): string[] {
 	} catch {
 		return [];
 	}
-	return entries
-		.filter(entry => entry.isFile() && entry.name.endsWith(".py"))
-		.map(entry => entry.name)
-		.filter(name => !fileFilter || name === fileFilter)
-		.sort()
-		.map(name => join(unitDir, name));
+	const names: string[] = [];
+	for (const entry of entries) {
+		if (!entry.isFile()) continue;
+		if (!entry.name.endsWith(".py") && !entry.name.endsWith(".pyi")) continue;
+		if (fileFilter && entry.name !== fileFilter) continue;
+		names.push(entry.name);
+	}
+	names.sort();
+	const paths: string[] = [];
+	for (const name of names) paths.push(join(unitDir, name));
+	return paths;
 }
 
 function toUnitRel(filename: string, unitDir: string, cwd: string): string | null {
 	const normalized = filename.replace(/\\/g, "/");
-	const abs = canonicalize(isAbsolute(normalized) ? normalized : resolve(cwd, normalized));
-	const canonUnitDir = canonicalize(unitDir);
-	const rel = relative(canonUnitDir, abs).replace(/\\/g, "/");
+	const abs = isAbsolute(normalized) ? normalized : resolve(cwd, normalized);
+	const rel = relative(canonicalize(unitDir), canonicalize(abs)).replace(/\\/g, "/");
 	return rel.startsWith("..") ? null : rel;
 }
 
@@ -88,33 +103,10 @@ function executableDetail(res: { code: number; stdout: string; stderr?: string }
 	return stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
 }
 
-async function runRuff(
-	pi: ExtensionAPI,
-	req: AnalyzeRequest,
-	files: string[],
-): Promise<RuleFinding[]> {
-	const cwd = req.repoRoot ?? req.cwd;
-	const args = [
-		"check",
-		"--no-cache",
-		"--output-format",
-		"json",
-		"--select",
-		RUFF_RULES.join(","),
-		...files,
-	];
-	let res;
-	try {
-		res = await pi.exec("ruff", args, { cwd });
-	} catch (err) {
-		throw new AnalysisError("ruff", `failed to run: ${err instanceof Error ? err.message : String(err)}`);
-	}
-	if ((res.code !== 0 && res.code !== 1) || !res.stdout.trim()) {
-		throw new AnalysisError("ruff", executableDetail(res, "ruff"));
-	}
+function parseRuffFindings(stdout: string, req: AnalyzeRequest, cwd: string): RuleFinding[] {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(res.stdout);
+		parsed = JSON.parse(stdout);
 	} catch {
 		throw new AnalysisError("ruff", "returned invalid JSON");
 	}
@@ -131,9 +123,39 @@ async function runRuff(
 			file,
 			line: item.location?.row ?? 1,
 			message: (item.message ?? "").replace(/\s+/g, " ").trim(),
+			source: "python:ruff",
 		});
 	}
 	return findings;
+}
+
+async function runRuff(
+	pi: ExtensionAPI,
+	req: AnalyzeRequest,
+	files: string[],
+): Promise<RuleFinding[]> {
+	const cwd = req.cwd;
+	const config = loadReferenceConfig(cwd);
+	const ruffRules = config.ruffProfile === "strict" ? STRICT_RUFF_RULES : DEFAULT_RUFF_RULES;
+	const args = [
+		"check",
+		"--no-cache",
+		"--output-format",
+		"json",
+		"--select",
+		ruffRules.join(","),
+		...files,
+	];
+	let res;
+	try {
+		res = await pi.exec("ruff", args, { cwd });
+	} catch (err) {
+		throw new AnalysisError("ruff", `missing executable; install ruff and ensure it is on PATH (omp-config docs mention python -m pip install ruff or your package manager). ${err instanceof Error ? err.message : String(err)}`, "ruff check");
+	}
+	if ((res.code !== 0 && res.code !== 1) || !res.stdout.trim()) {
+		throw new AnalysisError("ruff", executableDetail(res, "ruff"), `ruff check --select ${ruffRules.join(",")}`, res.code);
+	}
+	return parseRuffFindings(res.stdout, req, cwd);
 }
 
 function findVenvPython(repoRoot: string): string | null {
@@ -153,12 +175,39 @@ function findVenvPython(repoRoot: string): string | null {
 	return null;
 }
 
+function parsePyrightFindings(stdout: string, req: AnalyzeRequest, cwd: string, profile: string): RuleFinding[] {
+	let parsed: RawPyrightReport;
+	try {
+		parsed = JSON.parse(stdout) as RawPyrightReport;
+	} catch {
+		throw new AnalysisError("pyright", "returned invalid JSON");
+	}
+	const diagnostics = parsed.generalDiagnostics ?? [];
+	const findings: RuleFinding[] = [];
+	for (const diag of diagnostics) {
+		const isError = diag.severity === "error";
+		const isStrictWarning = profile === "strict" && diag.severity === "warning";
+		if (!isError && !isStrictWarning) continue;
+		const file = toUnitRel(diag.file ?? "", req.unitDir, cwd);
+		if (file === null) continue;
+		findings.push({
+			rule: `pyright:${diag.rule ?? "error"}`,
+			file,
+			line: (diag.range?.start?.line ?? 0) + 1,
+			message: (diag.message ?? "").replace(/\s+/g, " ").trim(),
+			source: "python:pyright",
+		});
+	}
+	return findings;
+}
+
 async function runPyright(
 	pi: ExtensionAPI,
 	req: AnalyzeRequest,
 	files: string[],
 ): Promise<RuleFinding[]> {
-	const cwd = req.repoRoot ?? req.cwd;
+	const cwd = req.cwd;
+	const config = loadReferenceConfig(cwd);
 	const args = ["--outputjson"];
 	if (req.repoRoot) {
 		args.push("--project", req.repoRoot);
@@ -170,51 +219,27 @@ async function runPyright(
 	try {
 		res = await pi.exec("pyright", args, { cwd });
 	} catch (err) {
-		throw new AnalysisError("pyright", `failed to run: ${err instanceof Error ? err.message : String(err)}`);
+		throw new AnalysisError("pyright", `missing executable; install pyright and ensure it is on PATH (omp-config docs mention npm install -g pyright or your package manager). ${err instanceof Error ? err.message : String(err)}`, "pyright --outputjson");
 	}
 	if (res.code !== 0 && res.code !== 1) {
-		throw new AnalysisError("pyright", executableDetail(res, "pyright"));
+		throw new AnalysisError("pyright", executableDetail(res, "pyright"), "pyright --outputjson", res.code);
 	}
-	let parsed: RawPyrightReport;
-	try {
-		parsed = JSON.parse(res.stdout) as RawPyrightReport;
-	} catch {
-		throw new AnalysisError("pyright", "returned invalid JSON");
-	}
-	const diagnostics = parsed.generalDiagnostics ?? [];
-	const findings: RuleFinding[] = [];
-	for (const diag of diagnostics) {
-		if (diag.severity !== "error") continue;
-		const file = toUnitRel(diag.file ?? "", req.unitDir, cwd);
-		if (file === null) continue;
-		findings.push({
-			rule: `pyright:${diag.rule ?? "error"}`,
-			file,
-			line: (diag.range?.start?.line ?? 0) + 1,
-			message: (diag.message ?? "").replace(/\s+/g, " ").trim(),
-		});
-	}
-	return findings;
+	return parsePyrightFindings(res.stdout, req, cwd, config.pyrightProfile);
 }
 
-async function runPycheck(
-	pi: ExtensionAPI,
-	req: AnalyzeRequest,
-): Promise<QualityReport> {
-	const args = ["-dir", req.unitDir];
-	if (req.fileFilter) args.push("-file", req.fileFilter);
-	let res;
-	try {
-		res = await pi.exec("pycheck", args, { cwd: req.cwd });
-	} catch (err) {
-		throw new AnalysisError("pycheck", `failed to run: ${err instanceof Error ? err.message : String(err)}`);
+function pycheckArgs(referenceRoot: string, unit: string, fileFilter: string | undefined, config: { analysisTimeoutMs: number; corpus: string; roots: string[] }): string[] {
+	const args = ["-dir", referenceRoot, "-unit", unit, "-timeout-ms", String(config.analysisTimeoutMs)];
+	if (config.corpus === "repo" && config.roots.length > 0) {
+		for (const root of config.roots) args.push("-reference-roots", root);
 	}
-	if (res.code !== 0 || !res.stdout.trim()) {
-		throw new AnalysisError("pycheck", executableDetail(res, "pycheck"));
-	}
+	if (fileFilter) args.push("-file", fileFilter);
+	return args;
+}
+
+function parsePycheckReport(stdout: string): QualityReport {
 	let parsed: Partial<QualityReport>;
 	try {
-		parsed = JSON.parse(res.stdout) as Partial<QualityReport>;
+		parsed = JSON.parse(stdout) as Partial<QualityReport>;
 	} catch {
 		throw new AnalysisError("pycheck", "returned invalid JSON");
 	}
@@ -233,13 +258,33 @@ async function runPycheck(
 	};
 }
 
+async function runPycheck(
+	pi: ExtensionAPI,
+	req: AnalyzeRequest,
+): Promise<QualityReport> {
+	const referenceRoot = req.referenceRoot ?? req.unitDir;
+	const unit = relative(referenceRoot, req.unitDir).replace(/\\/g, "/") || ".";
+	const config = loadReferenceConfig(req.cwd);
+	const args = pycheckArgs(referenceRoot, unit, req.fileFilter, config);
+	let res;
+	try {
+		res = await pi.exec("pycheck", args, { cwd: req.cwd });
+	} catch (err) {
+		throw new AnalysisError("pycheck", `missing executable; install or refresh pycheck with make install-tools in omp-config, or put $(go env GOPATH)/bin on PATH. ${err instanceof Error ? err.message : String(err)}`, "pycheck analyze");
+	}
+	if (res.code !== 0 || !res.stdout.trim()) {
+		throw new AnalysisError("pycheck", executableDetail(res, "pycheck"), "pycheck analyze", res.code);
+	}
+	return parsePycheckReport(res.stdout);
+}
+
 export const pythonAdapter: LanguageAdapter = {
 	id: "python",
-	extensions: [".py"],
+	extensions: [".py", ".pyi"],
 
 	ignores(path: string): boolean {
-		const segments = normalizePath(path).split("/");
-		return segments.some(seg => PYTHON_IGNORE_SEGMENTS.includes(seg));
+	const segments = normalizePath(path).split("/");
+	return segments.some(seg => PYTHON_IGNORE_SEGMENTS.includes(seg));
 	},
 
 	handlesFile(path: string): boolean {
@@ -264,20 +309,37 @@ export const pythonAdapter: LanguageAdapter = {
 
 	snapshotSpec(): SnapshotSettings {
 		return {
-			extensions: [".py"],
-			shallow: true,
+			extensions: [".py", ".pyi"],
+			shallow: false,
 			ignoreSegments: [...PYTHON_IGNORE_SEGMENTS],
 		};
 	},
 
+	referenceSpecs(repoRoot: string, unitRel: string): SnapshotSettings[] {
+		return referenceSpecsForUnit(repoRoot, unitRel, ["pyproject.toml", "setup.py", "setup.cfg"], [".py", ".pyi"], PYTHON_IGNORE_SEGMENTS, false);
+	},
+
 	async analyze(pi: ExtensionAPI, req: AnalyzeRequest): Promise<QualityReport> {
-		const files = listPythonFiles(req.unitDir, req.fileFilter);
-		if (files.length === 0) return emptyReport();
+		const fullCorpus = req.referenceCorpus !== undefined && req.referenceCorpus !== "unit";
+		const unitFiles = listPythonFiles(req.unitDir, req.fileFilter);
+		if (unitFiles.length === 0) return emptyReport();
 		const report = await runPycheck(pi, req);
-		const ruffFindings = await runRuff(pi, req, files);
-		const pyrightFindings = await runPyright(pi, req, files);
+		const ruffFindings = await runRuff(pi, req, unitFiles);
+		const pyrightFindings = await runPyright(pi, req, unitFiles);
+		const config = loadReferenceConfig(req.cwd);
 		return {
 			...report,
+			functions: report.functions.map(fn => ({ ...fn, maxNestingDepth: fn.maxDepth ?? 0 })),
+			metadata: {
+				language: "python",
+				analyzer: "pycheck",
+				analyzerVersion: "2",
+				fileScope: fullCorpus ? "unit-filtered-corpus" : "direct-files",
+				referenceCorpus: req.referenceCorpus ?? "unit",
+				diagnosticProfile: `pyright-${config.pyrightProfile}+ruff-${config.ruffProfile}`,
+				durationMs: (report.summary as QualitySummary & { elapsedMs?: number }).elapsedMs,
+				filesLoaded: (report.summary as QualitySummary & { filesLoaded?: number }).filesLoaded,
+			},
 			ruleFindings: [...report.ruleFindings, ...ruffFindings, ...pyrightFindings],
 		};
 	},

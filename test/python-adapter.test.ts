@@ -77,7 +77,7 @@ test("merges pycheck metrics with ruff and pyright findings", async () => {
 		exec(cmd, args, cwd) {
 			cwdLog.push(`${cmd}@${cwd}`);
 			if (cmd === "pycheck") {
-				assert.deepEqual(args, ["-dir", unitDir]);
+				assert.deepEqual(args, ["-dir", unitDir, "-unit", ".", "-timeout-ms", "30000"]);
 				return { code: 0, stdout: JSON.stringify(pycheckReport), stderr: "" };
 			}
 			if (cmd === "ruff") {
@@ -129,15 +129,17 @@ test("merges pycheck metrics with ruff and pyright findings", async () => {
 			unitDir,
 			cwd: "/repo",
 			repoRoot: "/repo",
+			referenceCorpus: "unit",
 		});
 		assert.equal(report.summary.funcCount, 1);
 		assert.deepEqual(report.ruleFindings, [
-			{ rule: "ruff:E722", file: "foo.py", line: 4, message: "Do not use bare `except`" },
+			{ rule: "ruff:E722", file: "foo.py", line: 4, message: "Do not use bare `except`", source: "python:ruff" },
 			{
 				rule: "pyright:reportReturnType",
 				file: "foo.py",
 				line: 2,
 				message: 'Type "int" is not assignable to "str"',
+				source: "python:pyright",
 			},
 		]);
 		assert.ok(cwdLog.includes("ruff@/repo"));
@@ -172,7 +174,7 @@ test("reports ruff failures with tool context", async () => {
 		});
 		await assert.rejects(
 			() => pythonAdapter.analyze(pi as never, { unitDir: join(repo, "pkg/a"), cwd: repo, repoRoot: repo }),
-			/ruff failed \(ruff exploded\)/,
+			/ruff failed \(ruff exploded; command=ruff check/,
 		);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
@@ -182,6 +184,7 @@ test("reports ruff failures with tool context", async () => {
 test("gate blocks new Python rule findings and guard reports them", async () => {
 	const repo = initRepo({ "pkg/a/foo.py": "def run():\n    return 1\n" });
 	try {
+		writeRepoFile(repo, ".omp-quality.json", JSON.stringify({ enforcement: "block" }));
 		stageRepoFile(repo, "pkg/a/foo.py", "def run():\n    try:\n        return 1\n    except:\n        pass\n");
 		writeRepoFile(repo, ".venv/bin/python", "");
 		const pyrightArgs: string[][] = [];
@@ -246,7 +249,7 @@ test("gate blocks new Python rule findings and guard reports them", async () => 
 		const context = guardRes?.additionalContext ?? "";
 		assert.match(context, /^\[astcheck-guard\]/);
 		assert.match(context, /FIX pkg\/a\/foo\.py/);
-		assert.match(context, /L4 ruff:E722: Do not use bare `except`/);
+		assert.match(context, /foo\.py:4 ruff:E722: Do not use bare `except`/);
 		assertProjectArgs(pyrightArgs);
 		assert.ok(pyrightArgs.some(args => args.some(arg => arg.includes("quality-rev-"))));
 		assert.ok(pyrightArgs.some(args => args.some(arg => arg.endsWith("pkg/a/foo.py"))));
@@ -256,42 +259,37 @@ test("gate blocks new Python rule findings and guard reports them", async () => 
 });
 
 test("preserves ruff and pyright findings when unitDir goes through a symlink", async () => {
-	const base = mkdtempSync(join(tmpdir(), "py-adapter-sym-"));
-	const realDir = join(realpathSync(base), "real-unit");
-	const linkDir = join(base, "link-unit");
-	mkdirSync(realDir, { recursive: true });
-	writeFileSync(join(realDir, "mod.py"), "x = 1\n", "utf8");
-	symlinkSync(realDir, linkDir);
+	const dir = mkdtempSync(join(tmpdir(), "py-adapter-sym-"));
+	const realUnit = join(dir, "real-pkg");
+	const linkUnit = join(dir, "link-pkg");
+	mkdirSync(realUnit, { recursive: true });
+	writeFileSync(join(realUnit, "a.py"), "def f():\n    pass\n");
+	symlinkSync(realUnit, linkUnit, "dir");
+
 	try {
-		const realFile = join(realDir, "mod.py");
-		const fakePi = {
-			async exec(cmd: string) {
+		const { pi } = makePi({
+			exec(cmd) {
 				if (cmd === "pycheck") {
 					return {
 						code: 0,
 						stdout: JSON.stringify({
 							summary: {
-								productionLines: 1,
-								totalCognitive: 0,
-								totalCyclomatic: 0,
-								funcCount: 0,
-								maxCyclomatic: 0,
-								maxCognitive: 0,
-								passThroughCount: 0,
-								singleUseCount: 0,
-								spacedSubtestCount: 0,
-								suppressionCount: 0,
-								testSkipCount: 0,
-								deadPrivateCount: 0,
-								hotspotCount: 0,
+								production_lines: 2,
+								func_count: 1,
+								max_cyclomatic: 1,
+								max_cognitive: 0,
+								total_cyclomatic: 1,
+								total_cognitive: 0,
+								pass_through_count: 0,
+								single_use_count: 0,
+								dead_private_count: 0,
 							},
 							functions: [],
-							singleUse: [],
-							spacedSubtests: [],
+							single_use: [],
+							spaced_subtests: [],
 							suppressions: [],
-							testSkips: [],
-							deadPrivate: [],
-							ruleFindings: [],
+							test_skips: [],
+							dead_private: [],
 						}),
 						stderr: "",
 					};
@@ -300,7 +298,7 @@ test("preserves ruff and pyright findings when unitDir goes through a symlink", 
 					return {
 						code: 1,
 						stdout: JSON.stringify([
-							{ code: "E722", filename: realFile, location: { row: 1 }, message: "bare except" },
+							{ filename: join(realUnit, "a.py"), code: "E722", message: "Do not use bare except", location: { row: 2 } },
 						]),
 						stderr: "",
 					};
@@ -310,27 +308,23 @@ test("preserves ruff and pyright findings when unitDir goes through a symlink", 
 						code: 1,
 						stdout: JSON.stringify({
 							generalDiagnostics: [
-								{
-									file: realFile,
-									severity: "error",
-									rule: "reportGeneralTypeIssues",
-									message: "type error",
-									range: { start: { line: 0 } },
-								},
+								{ file: join(realUnit, "a.py"), severity: "error", rule: "reportReturnType", message: "bad return", range: { start: { line: 1 } } },
 							],
 						}),
 						stderr: "",
 					};
 				}
-				return { code: 1, stdout: "", stderr: "unexpected" };
+				throw new Error(`unexpected cmd ${cmd}`);
 			},
-		};
-		const report = await pythonAdapter.analyze(fakePi as never, { unitDir: linkDir, cwd: linkDir });
-		assert.deepEqual(
-			report.ruleFindings.map(f => `${f.rule}@${f.file}:${f.line}`),
-			["ruff:E722@mod.py:1", "pyright:reportGeneralTypeIssues@mod.py:1"],
-		);
+		});
+		const report = await pythonAdapter.analyze(pi as never, {
+			unitDir: linkUnit,
+			cwd: dir,
+		});
+		assert.equal(report.ruleFindings.length, 2);
+		assert.equal(report.ruleFindings[0]!.file, "a.py");
+		assert.equal(report.ruleFindings[1]!.file, "a.py");
 	} finally {
-		rmSync(base, { recursive: true, force: true });
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
