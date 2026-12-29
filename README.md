@@ -179,7 +179,7 @@ The default loop is one main session with deterministic verification gates, post
 | Role | omp | Why |
 |---|---|---|
 | implementer | `~/.omp/agent/APPEND_SYSTEM.md` | Appended to the main session prompt. Task subagents and advisors do not receive it. |
-| mid-run advisor | `WATCHDOG.yml` | Read-only trajectory check every 45 primary turns; silent unless it sees a wrong turn. |
+| mid-run advisor | `WATCHDOG.yml` | Read-only trajectory check every 20 primary turns; can interrupt live work with a `blocker`. |
 | final advisor | `WATCHDOG.md` + `WATCHDOG.yml` | Read-only final review attached to the main session; runs at agent-end. |
 | critic-behavior | `agents/critic-behavior.md` | Manual read-only behavior review with `bash` for test runs; not part of the default loop. |
 | critic-style | `agents/critic-style.md` | Manual style review for repositories with a `STYLE.md`. |
@@ -191,7 +191,7 @@ omp has no `permissions` block. It restricts a task agent by its `tools` list. T
 
 ### Advisor and hooks
 
-The advisor roster defines two entries. The `Mid-run trajectory advisor` uses `reviewMode: turn`, `reviewInterval: 45`, `syncBacklog: off`, `maxNotesPerUpdate: 1`, and `tools: [read]`. It checks every 45 primary turns and stays silent unless it sees a clear wrong turn. The `Final senior code advisor` uses `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the final review priorities live in `WATCHDOG.md`.
+The advisor roster defines two entries. The `Mid-run trajectory advisor` uses `reviewMode: turn`, `reviewInterval: 20`, `syncBacklog: 1`, `maxNotesPerUpdate: 1`, and `tools: [read]`. It checks every 20 primary turns, raises `concern` for material risk, and raises `blocker` for clear wasted work or broken output so it can interrupt a live turn. The `Final senior code advisor` uses `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the final review priorities live in `WATCHDOG.md`.
 
 `omp/.omp/agent/hooks/post/astcheck-guard.ts` runs the language adapter layer after each supported `edit` or `write`. The Go adapter in `hooks/lib/adapters/go.ts` runs `astcheck -dir <unit> -file <file> -shallow` on the working tree and compares against a `HEAD` snapshot from `hooks/lib/snapshot.ts`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `omp/.omp/agent/hooks/post/astcheck-install.ts` uses `hooks/lib/astcheck.ts` to rebuild `astcheck` at session start and after edits to `tools/astcheck`. `make stow` also runs `make install-tools`.
 

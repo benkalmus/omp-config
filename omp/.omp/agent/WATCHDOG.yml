@@ -14,7 +14,7 @@ advisors:
     instructions: |
       Run a brief mid-run trajectory check every 20 primary turns.
       Stay completely silent unless you spot a clear architectural wrong turn, duplicated derivation loop left outside the owning layer, or wasted churn (e.g. unrequested scope expansion or repeated failing edits).
-      Emit at most one concise `concern` citing exact file:line and the smallest course correction.
+      Raise `blocker` only when continuing would clearly waste work or produce broken output, so it can interrupt the live turn. Raise `concern` for material risk or likely wrong direction. Cite exact file:line and the smallest course correction; emit at most one note.
   - name: Final senior code advisor
     scope: main
     reviewMode: agent-end
