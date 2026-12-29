@@ -238,3 +238,94 @@ test("blocks when the base snapshot cannot be created", async () => {
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("honors OMP_GO_GATE_MODE fallback and prefers OMP_GATE_MODE", async () => {
+	const prevGate = process.env.OMP_GATE_MODE;
+	const prevGoGate = process.env.OMP_GO_GATE_MODE;
+	try {
+		delete process.env.OMP_GATE_MODE;
+		process.env.OMP_GO_GATE_MODE = "advisory";
+		const notices: string[] = [];
+		const { pi, commands } = makePi({});
+		qualityGate(pi as never);
+		await commands.get("gate")!("status", {
+			cwd: process.cwd(),
+			ui: { notify: (msg: string) => notices.push(msg) },
+		});
+		assert.match(notices[0] ?? "", /mode=advisory/);
+
+		process.env.OMP_GATE_MODE = "refactor";
+		const notices2: string[] = [];
+		const second = makePi({});
+		qualityGate(second.pi as never);
+		await second.commands.get("gate")!("status", {
+			cwd: process.cwd(),
+			ui: { notify: (msg: string) => notices2.push(msg) },
+		});
+		assert.match(notices2[0] ?? "", /mode=refactor/);
+	} finally {
+		if (prevGate === undefined) delete process.env.OMP_GATE_MODE;
+		else process.env.OMP_GATE_MODE = prevGate;
+		if (prevGoGate === undefined) delete process.env.OMP_GO_GATE_MODE;
+		else process.env.OMP_GO_GATE_MODE = prevGoGate;
+	}
+});
+
+test("blocks when git diff or git status fails instead of failing open", async () => {
+	const cases = [
+		{
+			name: "plain-commit-diff-fails",
+			command: "git commit -m 'x'",
+			failSubcmd: "diff",
+			wantMsg: /git diff failed \(fatal: bad index\)/,
+		},
+		{
+			name: "commit-all-status-fails",
+			command: "git commit -a -m 'x'",
+			failSubcmd: "status",
+			wantMsg: /git status failed \(fatal: bad index\)/,
+		},
+		{
+			name: "scoped-add-diff-fails",
+			command: "git add pkg/a/foo.go && git commit -m 'x'",
+			failSubcmd: "diff",
+			wantMsg: /git diff failed \(fatal: bad index\)/,
+		},
+		{
+			name: "scoped-add-status-fails",
+			command: "git add pkg/a/foo.go && git commit -m 'x'",
+			failSubcmd: "status",
+			wantMsg: /git status failed \(fatal: bad index\)/,
+		},
+	];
+
+	for (const tc of cases) {
+		const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+		try {
+			const { pi, handlers } = makePi({
+				exec(cmd, args) {
+					if (cmd === "git" && args[0] === "rev-parse") {
+						return { code: 0, stdout: `${repo}\n`, stderr: "" };
+					}
+					if (cmd === "git" && args[0] === tc.failSubcmd) {
+						return { code: 128, stdout: "", stderr: "fatal: bad index" };
+					}
+					if (cmd === "git" && (args[0] === "diff" || args[0] === "status")) {
+						return { code: 0, stdout: "", stderr: "" };
+					}
+					throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
+				},
+			});
+			qualityGate(pi as never);
+			const toolCall = handlers.get("tool_call")!;
+			const res = (await toolCall(
+				{ toolName: "bash", input: { command: tc.command } },
+				{ cwd: repo, ui: { notify() {} } },
+			)) as { block?: boolean; reason?: string };
+			assert.equal(res?.block, true, tc.name);
+			assert.match(res?.reason ?? "", tc.wantMsg, tc.name);
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+		}
+	}
+});

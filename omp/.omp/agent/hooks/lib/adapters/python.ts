@@ -11,6 +11,7 @@ import {
 	type RuleFinding,
 } from "../quality.ts";
 import { loadReferenceConfig, referenceSpecsForUnit } from "../reference.ts";
+import { canonicalize } from "../snapshot.ts";
 
 const PYTHON_IGNORE_SEGMENTS = [
 	".git",
@@ -81,7 +82,7 @@ function listPythonFiles(unitDir: string, fileFilter?: string): string[] {
 function toUnitRel(filename: string, unitDir: string, cwd: string): string | null {
 	const normalized = filename.replace(/\\/g, "/");
 	const abs = isAbsolute(normalized) ? normalized : resolve(cwd, normalized);
-	const rel = relative(unitDir, abs).replace(/\\/g, "/");
+	const rel = relative(canonicalize(unitDir), canonicalize(abs)).replace(/\\/g, "/");
 	return rel.startsWith("..") ? null : rel;
 }
 

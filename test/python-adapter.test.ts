@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -255,5 +255,76 @@ test("gate blocks new Python rule findings and guard reports them", async () => 
 		assert.ok(pyrightArgs.some(args => args.some(arg => arg.endsWith("pkg/a/foo.py"))));
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("preserves ruff and pyright findings when unitDir goes through a symlink", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "py-adapter-sym-"));
+	const realUnit = join(dir, "real-pkg");
+	const linkUnit = join(dir, "link-pkg");
+	mkdirSync(realUnit, { recursive: true });
+	writeFileSync(join(realUnit, "a.py"), "def f():\n    pass\n");
+	symlinkSync(realUnit, linkUnit, "dir");
+
+	try {
+		const { pi } = makePi({
+			exec(cmd) {
+				if (cmd === "pycheck") {
+					return {
+						code: 0,
+						stdout: JSON.stringify({
+							summary: {
+								production_lines: 2,
+								func_count: 1,
+								max_cyclomatic: 1,
+								max_cognitive: 0,
+								total_cyclomatic: 1,
+								total_cognitive: 0,
+								pass_through_count: 0,
+								single_use_count: 0,
+								dead_private_count: 0,
+							},
+							functions: [],
+							single_use: [],
+							spaced_subtests: [],
+							suppressions: [],
+							test_skips: [],
+							dead_private: [],
+						}),
+						stderr: "",
+					};
+				}
+				if (cmd === "ruff") {
+					return {
+						code: 1,
+						stdout: JSON.stringify([
+							{ filename: join(realUnit, "a.py"), code: "E722", message: "Do not use bare except", location: { row: 2 } },
+						]),
+						stderr: "",
+					};
+				}
+				if (cmd === "pyright") {
+					return {
+						code: 1,
+						stdout: JSON.stringify({
+							generalDiagnostics: [
+								{ file: join(realUnit, "a.py"), severity: "error", rule: "reportReturnType", message: "bad return", range: { start: { line: 1 } } },
+							],
+						}),
+						stderr: "",
+					};
+				}
+				throw new Error(`unexpected cmd ${cmd}`);
+			},
+		});
+		const report = await pythonAdapter.analyze(pi as never, {
+			unitDir: linkUnit,
+			cwd: dir,
+		});
+		assert.equal(report.ruleFindings.length, 2);
+		assert.equal(report.ruleFindings[0]!.file, "a.py");
+		assert.equal(report.ruleFindings[1]!.file, "a.py");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

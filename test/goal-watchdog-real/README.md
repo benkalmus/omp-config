@@ -47,7 +47,7 @@ Two watchdog failures follow:
 
 The cap bug is independent: `MAX_STALL_NUDGES = 3` counted only consecutive nudged turns with no tool calls. Any `tool_call` reset `noProgressNudges` to zero, so a session that calls tools between nudges could receive unlimited nudges.
 
-The bounded watchdog counts every nudge for the current goal, up to 3. Tool calls and explicit user messages do not reset the count or arm the watchdog. A completed goal stays armed for completion-audit nudges until the cap; a new goal id or a manual paused-to-active goal resume arms the watchdog with a fresh count. Restored completed zombie goals stay silent because the watchdog starts disarmed on a new session.
+The bounded watchdog counts every nudge for the current goal, up to 3. Tool calls and explicit user messages do not reset the count or arm the watchdog. A completed goal gets one completion-audit nudge (within the remaining budget), then disarms; a new goal id or a manual paused-to-active goal resume arms the watchdog with a fresh count. Restored completed zombie goals stay silent because the watchdog starts disarmed on a new session.
 
 Observed with the committed baseline extension (`--extension-ref HEAD`):
 - `resumed`: reproduced; one nudge on resume, then one nudge after Escape abort.

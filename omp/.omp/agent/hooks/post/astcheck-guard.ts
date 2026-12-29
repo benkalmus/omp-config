@@ -6,7 +6,8 @@ import { guardViolations, type QualityReport, type ReferenceCorpus } from "../li
 import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 
-const EDIT_OPEN_PREFIX = "@@\u200b:open ";
+// Split so edit-tool header sanitization cannot insert U+200B into the literal prefix.
+const EDIT_OPEN_PREFIX = "@" + "@:open ";
 
 interface BaselineResult {
 	base: QualityReport | null;

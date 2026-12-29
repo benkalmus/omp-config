@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -42,9 +42,6 @@ export async function snapshotUnits(
 	source: SnapshotSource,
 	specs: UnitSnapshotSpec[],
 ): Promise<SnapshotResult> {
-	if (source.kind === "worktree") {
-		return { root: repoRoot, cleanup: () => {} };
-	}
 	if (source.kind === "rev") {
 		await verifyRev(pi, repoRoot, source.rev);
 	}
@@ -63,8 +60,6 @@ export async function snapshotUnits(
 		throw err;
 	}
 }
-
-type GitSource = Extract<SnapshotSource, { kind: "rev" } | { kind: "index" }>;
 
 interface ExecResult {
 	code: number;
@@ -88,7 +83,7 @@ async function verifyRev(pi: ExtensionAPI, repoRoot: string, rev: string): Promi
 async function snapshotSpec(
 	pi: ExtensionAPI,
 	repoRoot: string,
-	source: GitSource,
+	source: SnapshotSource,
 	spec: UnitSnapshotSpec,
 	root: string,
 ): Promise<void> {
@@ -97,7 +92,12 @@ async function snapshotSpec(
 	const files =
 		source.kind === "rev"
 			? await listRevFiles(pi, repoRoot, source.rev, spec)
-			: await listIndexFiles(pi, repoRoot, spec);
+			: await listFiles(
+					pi,
+					repoRoot,
+					source.kind === "index" ? ["--cached"] : ["--cached", "--others", "--exclude-standard"],
+					spec,
+				);
 	for (const file of files) {
 		await writeSnapshotFile(pi, repoRoot, source, root, file.repoRel);
 	}
@@ -107,11 +107,18 @@ async function snapshotSpec(
 async function writeSnapshotFile(
 	pi: ExtensionAPI,
 	repoRoot: string,
-	source: GitSource,
+	source: SnapshotSource,
 	root: string,
 	repoRel: string,
 ): Promise<void> {
-	const content = await readGitFile(pi, repoRoot, source, repoRel);
+	let content: string;
+	if (source.kind === "worktree") {
+		const src = join(repoRoot, ...repoRel.split("/"));
+		if (!existsSync(src)) return;
+		content = readFileSync(src, "utf8");
+	} else {
+		content = await readGitFile(pi, repoRoot, source, repoRel);
+	}
 	const dst = join(root, ...repoRel.split("/"));
 	mkdirSync(join(dst, ".."), { recursive: true });
 	writeFileSync(dst, content, "utf8");
@@ -161,12 +168,13 @@ function parseRevFiles(stdout: string, spec: UnitSnapshotSpec): SnapshotFile[] {
 	return files;
 }
 
-async function listIndexFiles(
+async function listFiles(
 	pi: ExtensionAPI,
 	repoRoot: string,
+	selectors: string[],
 	spec: UnitSnapshotSpec,
 ): Promise<SnapshotFile[]> {
-	const args = ["ls-files", "--cached"];
+	const args = ["ls-files", ...selectors];
 	if (spec.relDir !== ".") args.push("--", spec.relDir);
 	const res = await pi
 		.exec("git", args, { cwd: repoRoot })

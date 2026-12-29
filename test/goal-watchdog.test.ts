@@ -202,7 +202,7 @@ test("ignores paused goals, conflicts, non-TUI sessions, and restored completed 
 	assert.equal(stale.timers.size, 0);
 });
 
-test("a completed goal is audited until the nudge cap, and a new goal resets the budget", async () => {
+test("a completed goal is audited once, and a new goal resets the budget", async () => {
 	const h = makeHarness();
 
 	h.emit("agent_end", { type: "agent_end", messages: [] });
@@ -219,14 +219,12 @@ test("a completed goal is audited until the nudge cap, and a new goal resets the
 	assert.match(h.sent[1].text, /marked the goal complete/);
 	assert.match(h.sent[1].text, /Finish feature X/);
 
+	// Completion audit fires once and disarms so subsequent agent_end events do not re-audit.
 	h.emit("agent_start");
 	h.emit("agent_end", { type: "agent_end", messages: [] });
-	await h.fireTimer();
-	assert.equal(h.sent.length, 3);
-	h.emit("agent_start");
-	h.emit("agent_end", { type: "agent_end", messages: [] });
-	assert.equal(h.notifications.length, 1);
 	assert.equal(h.timers.size, 0);
+	await h.fireTimer();
+	assert.equal(h.sent.length, 2);
 
 	h.state.goal.objective = "New goal";
 	h.emit("goal_updated", {
@@ -236,8 +234,8 @@ test("a completed goal is audited until the nudge cap, and a new goal resets the
 	});
 	assert.equal(h.timers.size, 1);
 	await h.fireTimer();
-	assert.equal(h.sent.length, 4);
-	assert.match(h.sent[3].text, /New goal/);
+	assert.equal(h.sent.length, 3);
+	assert.match(h.sent[2].text, /New goal/);
 });
 
 test("user follow-up stops completion-audit nudges", async () => {
@@ -247,16 +245,14 @@ test("user follow-up stops completion-audit nudges", async () => {
 		goal: { id: "g0", status: "complete", objective: "Finish feature X" },
 	});
 	assert.equal(h.timers.size, 1);
-	await h.fireTimer();
-	assert.equal(h.sent.length, 1);
-	assert.match(h.sent[0].text, /marked the goal complete/);
 
 	h.state.goal.status = "inactive";
 	h.emit("input", { type: "input", source: "interactive" });
+	assert.equal(h.timers.size, 0);
 	h.emit("agent_end", { type: "agent_end", messages: [] });
 	assert.equal(h.timers.size, 0);
 	await h.fireTimer();
-	assert.equal(h.sent.length, 1);
+	assert.equal(h.sent.length, 0);
 });
 
 test("does not nudge while busy or when messages are pending", async () => {

@@ -8,10 +8,12 @@ export const OBSERVATION_WINDOW = 20;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
+const MUTATING_FILE_TOOLS: Record<string, boolean> = { edit: true, write: true };
 const RECOVERY_POLL_MS = 200;
 const RECOVERY_MAX_POLLS = 75;
 
 interface Observation {
+	toolName: string;
 	callKey: string;
 	shapeKey: string;
 	identicalKey: string;
@@ -147,7 +149,6 @@ function pushObservation(state: GuardState, observation: Observation): void {
 function trip(state: GuardState, repeated: Observation[], notice: string): GuardDecision {
 	for (const entry of repeated) {
 		state.blockedCalls.add(entry.callKey);
-		state.blockedShapes.add(entry.shapeKey);
 	}
 	state.window = [];
 	return { stop: true, notice };
@@ -169,6 +170,9 @@ function detectLoop(
 	}
 	const sameResult = state.window.filter(entry => entry.countsResult && entry.resultHash === resultHash);
 	if (sameResult.length >= UNCHANGED_RESULT_LIMIT) {
+		for (const entry of sameResult) {
+			state.blockedShapes.add(entry.shapeKey);
+		}
 		return trip(
 			state,
 			sameResult,
@@ -187,9 +191,36 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	const shapeKey = shapeKeyFor(observation.toolName, observation.input);
 	const resultHash = resultFingerprint(normalized, observation.isError);
 	const identicalKey = `${callKey}\n${resultHash}`;
+
+	// A distinct successful file edit/write changes workspace state, clearing
+	// prior blocks and read/build/test entries while keeping prior edit/write
+	// entries so alternating A->B->A->B edits still trip IDENTICAL_CALL_LIMIT.
+	const isMutatingFileTool = Boolean(MUTATING_FILE_TOOLS[observation.toolName]);
+	if (
+		!observation.isError &&
+		isMutatingFileTool &&
+		!state.window.some(entry => entry.callKey === callKey)
+	) {
+		state.blockedCalls.clear();
+		state.blockedShapes.clear();
+		state.window = state.window
+			.filter(entry => MUTATING_FILE_TOOLS[entry.toolName])
+			.map(entry => ({ ...entry, countsResult: false }));
+	}
+
 	const repeatedShape = state.window.some(entry => entry.shapeKey === shapeKey);
-	const countsResult = !isSilentBashSuccess(observation, normalized) || repeatedShape;
-	pushObservation(state, { callKey, shapeKey, identicalKey, resultHash, countsResult });
+	const countsResult =
+		isMutatingFileTool && !observation.isError
+			? false
+			: !isSilentBashSuccess(observation, normalized) || repeatedShape;
+	pushObservation(state, {
+		toolName: observation.toolName,
+		callKey,
+		shapeKey,
+		identicalKey,
+		resultHash,
+		countsResult,
+	});
 	return detectLoop(state, observation.toolName, identicalKey, resultHash);
 }
 
@@ -283,14 +314,29 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		cancelPendingTimer = () => ctx.clearTimer(timer);
 	};
 
+	const isSubagent = (ctx: ExtensionContext): boolean => {
+		if (!("agent" in ctx) || typeof ctx.agent !== "object" || ctx.agent === null) return false;
+		return "kind" in ctx.agent && ctx.agent.kind === "sub";
+	};
+
 	const stopLoop = (ctx: ExtensionContext, summary: string): string => {
-		ctx.abort();
+		const isHeadlessMain = !ctx.hasUI && !isSubagent(ctx);
 		if (state.recoveries >= MAX_LOOP_RECOVERIES) {
+			ctx.abort();
 			cancelRecovery();
+			resetRunState(state);
 			const notice = `${GUARD_TAG} Runaway tool-call loop: auto-continue limit (${MAX_LOOP_RECOVERIES}) reached (${summary}). Stopped the turn.`;
 			if (ctx.hasUI) ctx.ui.notify(notice, "error");
 			return notice;
 		}
+		// In headless print mode (`omp -p`), ctx.abort() exits the process with code 1
+		// before async sendUserMessage recovery completes. Steer up to the cap, then abort.
+		if (isHeadlessMain) {
+			cancelRecovery();
+			state.recoveries += 1;
+			return `${GUARD_TAG} Loop detected (${summary}; ${state.recoveries}/${MAX_LOOP_RECOVERIES}). Do not repeat that tool call or a close variant of it; choose a different tool or approach and continue the task.`;
+		}
+		ctx.abort();
 		const goal = originalRequest(ctx);
 		if (goal === undefined) {
 			cancelRecovery();

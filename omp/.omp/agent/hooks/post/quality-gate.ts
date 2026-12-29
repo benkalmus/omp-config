@@ -175,22 +175,31 @@ function addUnits(units: Map<string, TouchedUnit>, touchedPaths: string[]): void
 	}
 }
 
-async function listGitFiles(pi: ExtensionAPI, repoRoot: string, stagedOnly: boolean): Promise<string[]> {
+async function listGitFiles(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	stagedOnly: boolean,
+): Promise<{ files: string[]; error?: string }> {
 	const args = stagedOnly
 		? ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]
 		: ["status", "--porcelain", "--untracked-files=all"];
-	const res = await pi.exec("git", args, { cwd: repoRoot }).catch(() => ({
+	const res = await pi.exec("git", args, { cwd: repoRoot }).catch(err => ({
 		code: 1,
 		stdout: "",
+		stderr: err instanceof Error ? err.message : String(err),
 	}));
-	if (res.code !== 0 || !res.stdout.trim()) return [];
+	if (res.code !== 0) {
+		const detail = (res.stderr || res.stdout || `exit code ${res.code}`).trim().split("\n")[0];
+		return { files: [], error: `git ${args[0]} failed (${detail})` };
+	}
+	if (!res.stdout.trim()) return { files: [] };
 	const files: string[] = [];
 	for (const line of res.stdout.split("\n")) {
 		const rawPath = stagedOnly ? line.trim() : line.slice(3).trim();
 		const path = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop()!.trim() : rawPath;
 		if (path) files.push(path);
 	}
-	return files;
+	return { files };
 }
 
 function relToRoot(canonRoot: string, canonTarget: string, rawAdd: string): string | null {
@@ -212,12 +221,15 @@ async function scopedAddUnits(
 	repoRoot: string,
 	targetDir: string,
 	scopedAddPaths: string[],
-): Promise<Map<string, TouchedUnit>> {
+): Promise<{ units: Map<string, TouchedUnit>; error?: string }> {
 	const units = new Map<string, TouchedUnit>();
 	const canonRoot = canonicalize(repoRoot);
 	const canonTarget = canonicalize(targetDir);
-	addUnits(units, await listGitFiles(pi, canonRoot, true));
-	const dirtyFiles = await listGitFiles(pi, canonRoot, false);
+	const staged = await listGitFiles(pi, canonRoot, true);
+	if (staged.error) return { units, error: staged.error };
+	addUnits(units, staged.files);
+	const dirty = await listGitFiles(pi, canonRoot, false);
+	if (dirty.error) return { units, error: dirty.error };
 	let fellOutsideRoot = false;
 	for (const rawAdd of scopedAddPaths) {
 		const rel = relToRoot(canonRoot, canonTarget, rawAdd);
@@ -229,10 +241,10 @@ async function scopedAddUnits(
 			addUnits(units, [rel]);
 			continue;
 		}
-		addDirtyUnder(units, dirtyFiles, rel);
+		addDirtyUnder(units, dirty.files, rel);
 	}
-	if (fellOutsideRoot) addUnits(units, dirtyFiles);
-	return units;
+	if (fellOutsideRoot) addUnits(units, dirty.files);
+	return { units };
 }
 
 async function listTouchedUnits(
@@ -241,13 +253,16 @@ async function listTouchedUnits(
 	targetDir: string,
 	stagedOnly: boolean,
 	scopedAddPaths: string[] | null,
-): Promise<TouchedUnit[]> {
+): Promise<{ units: TouchedUnit[]; error?: string }> {
 	if (scopedAddPaths && scopedAddPaths.length > 0) {
-		return sortUnits(await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths));
+		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths);
+		return { units: sortUnits(scoped.units), error: scoped.error };
 	}
+	const listed = await listGitFiles(pi, repoRoot, stagedOnly);
+	if (listed.error) return { units: [], error: listed.error };
 	const units = new Map<string, TouchedUnit>();
-	addUnits(units, await listGitFiles(pi, repoRoot, stagedOnly));
-	return sortUnits(units);
+	addUnits(units, listed.files);
+	return { units: sortUnits(units) };
 }
 
 function collectSpecs(units: TouchedUnit[], repoRoot: string): UnitSnapshotSpec[] {
@@ -263,20 +278,10 @@ function collectSpecs(units: TouchedUnit[], repoRoot: string): UnitSnapshotSpec[
 async function tryAnalyze(
 	pi: ExtensionAPI,
 	unit: TouchedUnit,
-	unitDir: string,
-	cwd: string,
-	repoRootOption: string,
-	referenceRoot: string | undefined,
-	referenceCorpus: QualityReferenceConfig["corpus"],
+	req: Parameters<LanguageAdapter["analyze"]>[1],
 ): Promise<{ report?: Awaited<ReturnType<LanguageAdapter["analyze"]>>; error?: string }> {
 	try {
-		const report = await unit.adapter.analyze(pi, {
-			unitDir,
-			cwd,
-			repoRoot: repoRootOption,
-			referenceRoot,
-			referenceCorpus,
-		});
+		const report = await unit.adapter.analyze(pi, req);
 		return { report };
 	} catch (err) {
 		return { error: err instanceof Error ? err.message : String(err) };
@@ -309,33 +314,29 @@ async function analyzeUnit(
 	baseRoot: string,
 	currentRoot: string,
 	repoRoot: string,
-	fullCorpus: boolean,
 	referenceConfig: QualityReferenceConfig,
 ): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }> }> {
+	const fullCorpus = referenceConfig.corpus !== "unit";
 	const parts = unit.relDir.split("/");
 	const unitExists = fullCorpus ? existsSync(join(currentRoot, ...parts)) : existsSync(resolve(repoRoot, unit.relDir));
 	if (!unitExists) return { findings: [], reports: [] };
 
-	const base = await tryAnalyze(
-		pi,
-		unit,
-		join(baseRoot, ...parts),
-		repoRoot,
-		fullCorpus ? baseRoot : repoRoot,
-		fullCorpus ? baseRoot : undefined,
-		referenceConfig.corpus,
-	);
+	const base = await tryAnalyze(pi, unit, {
+		unitDir: join(baseRoot, ...parts),
+		cwd: repoRoot,
+		repoRoot: fullCorpus ? baseRoot : repoRoot,
+		referenceRoot: fullCorpus ? baseRoot : undefined,
+		referenceCorpus: referenceConfig.corpus,
+	});
 	if (base.error || !base.report) return { findings: [unitError(unit, base.error ?? "base analyze failed")], reports: [] };
 
-	const current = await tryAnalyze(
-		pi,
-		unit,
-		join(currentRoot, ...parts),
-		repoRoot,
-		fullCorpus ? currentRoot : repoRoot,
-		fullCorpus ? currentRoot : undefined,
-		referenceConfig.corpus,
-	);
+	const current = await tryAnalyze(pi, unit, {
+		unitDir: join(currentRoot, ...parts),
+		cwd: repoRoot,
+		repoRoot: fullCorpus ? currentRoot : repoRoot,
+		referenceRoot: fullCorpus ? currentRoot : undefined,
+		referenceCorpus: referenceConfig.corpus,
+	});
 	if (current.error || !current.report) return { findings: [unitError(unit, current.error ?? "current analyze failed")], reports: [] };
 
 	const diff = diffReports(base.report, current.report);
@@ -350,7 +351,6 @@ async function analyzeCommit(
 	stagedOnly: boolean,
 ): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }> }> {
 	const referenceConfig = loadReferenceConfig(repoRoot);
-	const fullCorpus = referenceConfig.corpus !== "unit";
 	const specs = collectSpecs(units, repoRoot);
 
 	let baseSnapshot: SnapshotResult;
@@ -374,7 +374,7 @@ async function analyzeCommit(
 	const reports: Array<{ pkg: string; diff: QualityDelta }> = [];
 	try {
 		for (const unit of units) {
-			const result = await analyzeUnit(pi, unit, baseSnapshot.root, currentSnapshot.root, repoRoot, fullCorpus, referenceConfig);
+			const result = await analyzeUnit(pi, unit, baseSnapshot.root, currentSnapshot.root, repoRoot, referenceConfig);
 			findings.push(...result.findings);
 			reports.push(...result.reports);
 		}
@@ -391,7 +391,7 @@ async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<str
 }
 
 export default function qualityGate(pi: ExtensionAPI): void {
-	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE ?? "") ?? "strict";
+	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE || process.env.OMP_GO_GATE_MODE || "") ?? "strict";
 	let pendingAdvisory: string | null = null;
 
 	pi.registerCommand("gate", {
@@ -424,12 +424,16 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		const repoRoot = await resolveRepoRoot(pi, targetDir);
 		const stagedOnly = usesStagedIndex(event.toolName, event.input);
 		const scopedAddPaths = extractScopedAddPaths(event.toolName, event.input);
-		const units = await listTouchedUnits(pi, repoRoot, targetDir, stagedOnly, scopedAddPaths);
-		if (units.length === 0) return;
-
-		const { findings: unitFindings, reports } = await analyzeCommit(pi, repoRoot, units, stagedOnly);
-		const findings = [...unitFindings, ...evaluateCombinedRefactorDelta(reports)];
-		if (findings.length === 0) return;
+		const listed = await listTouchedUnits(pi, repoRoot, targetDir, stagedOnly, scopedAddPaths);
+		let findings: GateFinding[];
+		if (listed.error) {
+			findings = [{ pkg: ".", severity: "universal", message: listed.error }];
+		} else {
+			if (listed.units.length === 0) return;
+			const { findings: unitFindings, reports } = await analyzeCommit(pi, repoRoot, listed.units, stagedOnly);
+			findings = [...unitFindings, ...evaluateCombinedRefactorDelta(reports)];
+			if (findings.length === 0) return;
+		}
 
 		const summary = formatFindings(findings);
 		if (shouldBlock(mode, findings)) {
