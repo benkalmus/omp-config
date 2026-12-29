@@ -5,7 +5,7 @@ import { adapterForPath, type LanguageAdapter } from "../lib/adapters.ts";
 import { guardViolations, type QualityReport } from "../lib/quality.ts";
 import { canonicalize, resolveGitRoot, snapshotUnits } from "../lib/snapshot.ts";
 
-const EDIT_OPEN_PREFIX = "@@\u200b:open ";
+const EDIT_OPEN_PREFIX = "@@" + ":open ";
 
 interface BaselineResult {
 	base: QualityReport | null;

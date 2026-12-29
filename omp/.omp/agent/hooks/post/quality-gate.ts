@@ -285,7 +285,8 @@ async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<str
 }
 
 export default function qualityGate(pi: ExtensionAPI): void {
-	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE ?? "") ?? "strict";
+	let mode: GateMode =
+		parseGateMode(process.env.OMP_GATE_MODE ?? process.env.OMP_GO_GATE_MODE ?? "") ?? "strict";
 	let pendingAdvisory: string | null = null;
 
 	pi.registerCommand("gate", {

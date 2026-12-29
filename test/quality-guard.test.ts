@@ -172,7 +172,7 @@ test("extracts edited paths from edit input", async () => {
 			{
 				isError: false,
 				toolName: "edit",
-				input: { input: "@@\u200b:open pkg/a/foo.go\n@@:find\nold\n@@:rep\nnew\n" },
+				input: { input: `${"@@" + ":open "}pkg/a/foo.go\n${"@@" + ":find"}\nold\n${"@@" + ":rep"}\nnew\n` },
 			},
 			{ cwd: repo },
 		);

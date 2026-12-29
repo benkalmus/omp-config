@@ -238,3 +238,28 @@ test("blocks when the base snapshot cannot be created", async () => {
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("honors OMP_GO_GATE_MODE fallback and prefers OMP_GATE_MODE", async () => {
+	const prevGate = process.env.OMP_GATE_MODE;
+	const prevGoGate = process.env.OMP_GO_GATE_MODE;
+	try {
+		delete process.env.OMP_GATE_MODE;
+		process.env.OMP_GO_GATE_MODE = "refactor";
+		const first = makePi();
+		qualityGate(first.pi as never);
+		const notes: string[] = [];
+		await first.commands.get("gate")!("status", { ui: { notify: (m: string) => notes.push(m) } });
+		assert.equal(notes.at(-1), "[quality-gate] mode=refactor");
+
+		process.env.OMP_GATE_MODE = "advisory";
+		const second = makePi();
+		qualityGate(second.pi as never);
+		await second.commands.get("gate")!("status", { ui: { notify: (m: string) => notes.push(m) } });
+		assert.equal(notes.at(-1), "[quality-gate] mode=advisory");
+	} finally {
+		if (prevGate === undefined) delete process.env.OMP_GATE_MODE;
+		else process.env.OMP_GATE_MODE = prevGate;
+		if (prevGoGate === undefined) delete process.env.OMP_GO_GATE_MODE;
+		else process.env.OMP_GO_GATE_MODE = prevGoGate;
+	}
+});

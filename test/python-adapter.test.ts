@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -252,5 +252,85 @@ test("gate blocks new Python rule findings and guard reports them", async () => 
 		assert.ok(pyrightArgs.some(args => args.some(arg => arg.endsWith("pkg/a/foo.py"))));
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("preserves ruff and pyright findings when unitDir goes through a symlink", async () => {
+	const base = mkdtempSync(join(tmpdir(), "py-adapter-sym-"));
+	const realDir = join(realpathSync(base), "real-unit");
+	const linkDir = join(base, "link-unit");
+	mkdirSync(realDir, { recursive: true });
+	writeFileSync(join(realDir, "mod.py"), "x = 1\n", "utf8");
+	symlinkSync(realDir, linkDir);
+	try {
+		const realFile = join(realDir, "mod.py");
+		const fakePi = {
+			async exec(cmd: string) {
+				if (cmd === "pycheck") {
+					return {
+						code: 0,
+						stdout: JSON.stringify({
+							summary: {
+								productionLines: 1,
+								totalCognitive: 0,
+								totalCyclomatic: 0,
+								funcCount: 0,
+								maxCyclomatic: 0,
+								maxCognitive: 0,
+								passThroughCount: 0,
+								singleUseCount: 0,
+								spacedSubtestCount: 0,
+								suppressionCount: 0,
+								testSkipCount: 0,
+								deadPrivateCount: 0,
+								hotspotCount: 0,
+							},
+							functions: [],
+							singleUse: [],
+							spacedSubtests: [],
+							suppressions: [],
+							testSkips: [],
+							deadPrivate: [],
+							ruleFindings: [],
+						}),
+						stderr: "",
+					};
+				}
+				if (cmd === "ruff") {
+					return {
+						code: 1,
+						stdout: JSON.stringify([
+							{ code: "E722", filename: realFile, location: { row: 1 }, message: "bare except" },
+						]),
+						stderr: "",
+					};
+				}
+				if (cmd === "pyright") {
+					return {
+						code: 1,
+						stdout: JSON.stringify({
+							generalDiagnostics: [
+								{
+									file: realFile,
+									severity: "error",
+									rule: "reportGeneralTypeIssues",
+									message: "type error",
+									range: { start: { line: 0 } },
+								},
+							],
+						}),
+						stderr: "",
+					};
+				}
+				return { code: 1, stdout: "", stderr: "unexpected" };
+			},
+		};
+		const report = await pythonAdapter.analyze(fakePi as never, { unitDir: linkDir, cwd: linkDir });
+		assert.deepEqual(
+			report.ruleFindings.map(f => `${f.rule}@${f.file}:${f.line}`),
+			["ruff:E722@mod.py:1", "pyright:reportGeneralTypeIssues@mod.py:1"],
+		);
+	} finally {
+		rmSync(base, { recursive: true, force: true });
 	}
 });
