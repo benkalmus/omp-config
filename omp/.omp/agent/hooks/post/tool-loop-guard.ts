@@ -1,20 +1,31 @@
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createHash } from "node:crypto";
 
 export const IDENTICAL_CALL_LIMIT = 4;
 export const UNCHANGED_RESULT_LIMIT = 6;
-export const BLOCKED_RETRY_LIMIT = 2;
+export const MAX_LOOP_RECOVERIES = 3;
+export const OBSERVATION_WINDOW = 20;
+export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
+const RECOVERY_POLL_MS = 200;
+const RECOVERY_MAX_POLLS = 75;
+
+interface Observation {
+	callKey: string;
+	shapeKey: string;
+	identicalKey: string;
+	resultHash: string;
+	countsResult: boolean;
+}
 
 interface GuardState {
 	sessionId: string;
-	identicalKey: string;
-	identicalCount: number;
-	unchangedKey: string;
-	unchangedCount: number;
-	blockedCallKey: string;
-	blockedRetries: number;
+	window: Observation[];
+	blockedCalls: Set<string>;
+	blockedShapes: Set<string>;
+	recoveries: number;
+	pendingRecovery: string | null;
 }
 
 interface ToolObservation {
@@ -29,34 +40,62 @@ interface GuardDecision {
 	notice?: string;
 }
 
+interface SessionMessageLike {
+	role?: string;
+	attribution?: string;
+	content?: unknown;
+}
+
+interface SessionEntryLike {
+	type?: string;
+	message?: SessionMessageLike;
+}
+
 export function createGuardState(): GuardState {
 	return {
 		sessionId: "",
-		identicalKey: "",
-		identicalCount: 0,
-		unchangedKey: "",
-		unchangedCount: 0,
-		blockedCallKey: "",
-		blockedRetries: 0,
+		window: [],
+		blockedCalls: new Set(),
+		blockedShapes: new Set(),
+		recoveries: 0,
+		pendingRecovery: null,
 	};
 }
 
-function resetCounters(state: GuardState): void {
-	state.identicalKey = "";
-	state.identicalCount = 0;
-	state.unchangedKey = "";
-	state.unchangedCount = 0;
+function resetRunState(state: GuardState): void {
+	state.window = [];
+	state.blockedCalls.clear();
+	state.blockedShapes.clear();
+	state.recoveries = 0;
+	state.pendingRecovery = null;
 }
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
 	state.sessionId = sessionId;
-	state.blockedCallKey = "";
-	state.blockedRetries = 0;
-	resetCounters(state);
+	resetRunState(state);
+}
+
+function withoutIntent(input: unknown): unknown {
+	if (input === null || typeof input !== "object" || Array.isArray(input)) return input;
+	const { i: _intent, ...rest } = input as Record<string, unknown>;
+	return rest;
 }
 
 function callKeyFor(toolName: string, input: unknown): string {
-	return `${toolName}\n${stableStringify(input)}`;
+	return `${toolName}\n${stableStringify(withoutIntent(input))}`;
+}
+
+function normalizeShapeValue(value: unknown): unknown {
+	if (typeof value === "string") return value.replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
+	if (Array.isArray(value)) return value.map(normalizeShapeValue);
+	if (value === null || typeof value !== "object") return value;
+	return Object.fromEntries(
+		Object.entries(value as Record<string, unknown>).map(([key, entry]) => [key, normalizeShapeValue(entry)]),
+	);
+}
+
+function shapeKeyFor(toolName: string, input: unknown): string {
+	return `${toolName}\n${stableStringify(normalizeShapeValue(withoutIntent(input)))}`;
 }
 
 function stableStringify(value: unknown): string {
@@ -100,81 +139,195 @@ function resultFingerprint(normalized: string, isError: boolean): string {
 	return createHash("sha256").update(`${isError ? "error" : "ok"}\n${normalized}`).digest("hex");
 }
 
+function pushObservation(state: GuardState, observation: Observation): void {
+	state.window.push(observation);
+	if (state.window.length > OBSERVATION_WINDOW) state.window.shift();
+}
+
+function trip(state: GuardState, repeated: Observation[], notice: string): GuardDecision {
+	for (const entry of repeated) {
+		state.blockedCalls.add(entry.callKey);
+		state.blockedShapes.add(entry.shapeKey);
+	}
+	state.window = [];
+	return { stop: true, notice };
+}
+
+function detectLoop(
+	state: GuardState,
+	toolName: string,
+	identicalKey: string,
+	resultHash: string,
+): GuardDecision {
+	const sameCall = state.window.filter(entry => entry.identicalKey === identicalKey);
+	if (sameCall.length >= IDENTICAL_CALL_LIMIT) {
+		return trip(
+			state,
+			sameCall,
+			`${toolName} repeated the same call with the same result ${sameCall.length} times`,
+		);
+	}
+	const sameResult = state.window.filter(entry => entry.countsResult && entry.resultHash === resultHash);
+	if (sameResult.length >= UNCHANGED_RESULT_LIMIT) {
+		return trip(
+			state,
+			sameResult,
+			`${toolName} returned the same result ${sameResult.length} times in a row with different arguments`,
+		);
+	}
+	return { stop: false };
+}
+
 export function observeToolResult(state: GuardState, observation: ToolObservation): GuardDecision {
 	if (IGNORED_TOOLS.has(observation.toolName)) {
 		return { stop: false };
 	}
 	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
-	const result = resultFingerprint(normalized, observation.isError);
 	const callKey = callKeyFor(observation.toolName, observation.input);
-	const identicalKey = `${callKey}\n${result}`;
-	const unchangedKey = `${observation.toolName}\n${result}`;
+	const shapeKey = shapeKeyFor(observation.toolName, observation.input);
+	const resultHash = resultFingerprint(normalized, observation.isError);
+	const identicalKey = `${callKey}\n${resultHash}`;
+	const repeatedShape = state.window.some(entry => entry.shapeKey === shapeKey);
+	const countsResult = !isSilentBashSuccess(observation, normalized) || repeatedShape;
+	pushObservation(state, { callKey, shapeKey, identicalKey, resultHash, countsResult });
+	return detectLoop(state, observation.toolName, identicalKey, resultHash);
+}
 
-	state.identicalCount = identicalKey === state.identicalKey ? state.identicalCount + 1 : 1;
-	state.identicalKey = identicalKey;
-	if (isSilentBashSuccess(observation, normalized)) {
-		state.unchangedKey = "";
-		state.unchangedCount = 0;
-	} else {
-		state.unchangedCount = unchangedKey === state.unchangedKey ? state.unchangedCount + 1 : 1;
-		state.unchangedKey = unchangedKey;
-	}
+function isBlockedCall(state: GuardState, toolName: string, input: unknown): boolean {
+	if (IGNORED_TOOLS.has(toolName)) return false;
+	if (state.blockedCalls.has(callKeyFor(toolName, input))) return true;
+	return state.blockedShapes.has(shapeKeyFor(toolName, input));
+}
 
-	if (state.identicalCount >= IDENTICAL_CALL_LIMIT) {
-		const count = state.identicalCount;
-		resetCounters(state);
-		state.blockedCallKey = callKey;
-		state.blockedRetries = 0;
-		return {
-			stop: true,
-			notice: `${observation.toolName} repeated the same call with the same result ${count} times in a row`,
-		};
+function syncSession(state: GuardState, ctx: ExtensionContext): void {
+	const sessionId = ctx.sessionManager.getSessionId();
+	if (state.sessionId === sessionId) return;
+	resetGuardState(state, sessionId);
+}
+
+function originalRequest(ctx: ExtensionContext): string | undefined {
+	let entries: readonly unknown[];
+	try {
+		entries = ctx.sessionManager.getBranch();
+	} catch {
+		return undefined;
 	}
-	if (state.unchangedCount >= UNCHANGED_RESULT_LIMIT) {
-		const count = state.unchangedCount;
-		resetCounters(state);
-		state.blockedCallKey = callKey;
-		state.blockedRetries = 0;
-		return {
-			stop: true,
-			notice: `${observation.toolName} returned the same result ${count} consecutive times with different arguments`,
-		};
+	let fallback: string | undefined;
+	for (let index = entries.length - 1; index >= 0; index -= 1) {
+		const entry = entries[index] as SessionEntryLike | undefined;
+		const message = entry?.type === "message" ? entry.message : undefined;
+		if (message?.role !== "user") continue;
+		const text = resultText(message.content).trim();
+		if (text.length === 0 || text.includes(RECOVERY_MARKER)) continue;
+		const clipped = text.length > 500 ? `${text.slice(0, 500)}…` : text;
+		if (message.attribution !== "agent") return clipped;
+		fallback ??= clipped;
 	}
-	return { stop: false };
+	return fallback;
+}
+
+function buildRecoveryMessage(goal: string, summary: string): string {
+	return [
+		`${GUARD_TAG} ${RECOVERY_MARKER}.`,
+		`The previous turn was stopped because ${summary}.`,
+		"Do not repeat that tool call or a close variant of it. Choose a different tool or approach and continue the task.",
+		`Original user request: ${goal}`,
+	].join("\n");
 }
 
 export default function toolLoopGuard(pi: ExtensionAPI): void {
 	const state = createGuardState();
-	pi.on("session_start", () => resetGuardState(state));
-	pi.on("session_clear", () => resetGuardState(state));
+	let cancelPendingTimer: (() => void) | undefined;
+
+	const cancelRecovery = () => {
+		cancelPendingTimer?.();
+		cancelPendingTimer = undefined;
+		state.pendingRecovery = null;
+	};
+
+	const sendRecovery = async (ctx: ExtensionContext, text: string) => {
+		try {
+			await pi.sendUserMessage(text, { attribution: "agent" });
+		} catch (error) {
+			if (ctx.hasUI) {
+				ctx.ui.notify(`${GUARD_TAG} Failed to send auto-continue message: ${String(error)}`, "error");
+			}
+		}
+	};
+
+	const pollRecovery = (ctx: ExtensionContext, idlePolls: number, polls: number): void => {
+		if (state.pendingRecovery === null) return;
+		const ready = ctx.isIdle() && !ctx.hasPendingMessages();
+		const nextIdle = ready ? idlePolls + 1 : 0;
+		if (nextIdle < 2 && polls < RECOVERY_MAX_POLLS) {
+			const timer = ctx.setTimeout(() => pollRecovery(ctx, nextIdle, polls + 1), RECOVERY_POLL_MS);
+			cancelPendingTimer = () => ctx.clearTimer(timer);
+			return;
+		}
+		const text = state.pendingRecovery;
+		state.pendingRecovery = null;
+		cancelPendingTimer = undefined;
+		if (nextIdle < 2) {
+			if (ctx.hasUI) {
+				ctx.ui.notify(`${GUARD_TAG} Session stayed busy; skipped auto-continue.`, "error");
+			}
+			return;
+		}
+		void sendRecovery(ctx, text);
+	};
+
+	const scheduleRecovery = (ctx: ExtensionContext, text: string): void => {
+		cancelRecovery();
+		state.pendingRecovery = text;
+		const timer = ctx.setTimeout(() => pollRecovery(ctx, 0, 0), RECOVERY_POLL_MS);
+		cancelPendingTimer = () => ctx.clearTimer(timer);
+	};
+
+	const stopLoop = (ctx: ExtensionContext, summary: string): string => {
+		ctx.abort();
+		if (state.recoveries >= MAX_LOOP_RECOVERIES) {
+			cancelRecovery();
+			const notice = `${GUARD_TAG} Runaway tool-call loop: auto-continue limit (${MAX_LOOP_RECOVERIES}) reached (${summary}). Stopped the turn.`;
+			if (ctx.hasUI) ctx.ui.notify(notice, "error");
+			return notice;
+		}
+		const goal = originalRequest(ctx);
+		if (goal === undefined) {
+			cancelRecovery();
+			const notice = `${GUARD_TAG} Loop detected (${summary}); stopped the turn without auto-continue because the original request was unavailable.`;
+			if (ctx.hasUI) ctx.ui.notify(notice, "warning");
+			return notice;
+		}
+		state.recoveries += 1;
+		scheduleRecovery(ctx, buildRecoveryMessage(goal, summary));
+		const notice = `${GUARD_TAG} Loop detected (${summary}); stopping the turn to auto-continue (${state.recoveries}/${MAX_LOOP_RECOVERIES}).`;
+		if (ctx.hasUI) ctx.ui.notify(notice, "warning");
+		return notice;
+	};
+
+	pi.on("session_start", () => {
+		cancelRecovery();
+		resetGuardState(state);
+	});
+	pi.on("session_clear", () => {
+		cancelRecovery();
+		resetGuardState(state);
+	});
+	pi.on("input", event => {
+		if (event.source === "extension") return;
+		cancelRecovery();
+		resetRunState(state);
+	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		const sessionId = ctx.sessionManager.getSessionId();
-		if (state.sessionId !== sessionId) resetGuardState(state, sessionId);
-		if (!state.blockedCallKey || IGNORED_TOOLS.has(event.toolName)) return;
-
-		const key = callKeyFor(event.toolName, event.input);
-		if (key === state.blockedCallKey) {
-			state.blockedRetries += 1;
-			const stop = state.blockedRetries >= BLOCKED_RETRY_LIMIT;
-			const reason = stop
-				? `${GUARD_TAG} Stopped the turn: "${event.toolName}" was called with the same arguments again after the loop guard blocked it. The result cannot change; report the blocker to the user instead of retrying.`
-				: `${GUARD_TAG} Blocked another identical "${event.toolName}" call. The result cannot change. Change arguments, use a different tool, or end the turn and report the blocker.`;
-			if (stop) {
-				state.blockedRetries = 0;
-				if (ctx.hasUI) ctx.ui.notify(reason, "error");
-				ctx.abort();
-			}
-			return { block: true, reason };
-		}
-		state.blockedCallKey = "";
-		state.blockedRetries = 0;
+		syncSession(state, ctx);
+		if (!isBlockedCall(state, event.toolName, event.input)) return;
+		const summary = `blocked repeat of ${event.toolName}`;
+		return { block: true, reason: stopLoop(ctx, summary) };
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
-		const sessionId = ctx.sessionManager.getSessionId();
-		if (state.sessionId !== sessionId) resetGuardState(state, sessionId);
-
+		syncSession(state, ctx);
 		const decision = observeToolResult(state, {
 			toolName: event.toolName,
 			input: event.input,
@@ -182,11 +335,9 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 			isError: event.isError,
 		});
 		if (!decision.stop || !decision.notice) return;
-
-		const notice = `${GUARD_TAG} Repeated tool-call loop detected: ${decision.notice}. Do not repeat this call; change your approach, arguments, or tool. Repeating it will stop the turn.`;
+		const notice = stopLoop(ctx, decision.notice);
 		const noteBlock = { type: "text", text: `\n${notice}` };
 		const content = Array.isArray(event.content) ? [...event.content, noteBlock] : [noteBlock];
-		if (ctx.hasUI) ctx.ui.notify(notice, "warning");
 		return { content, isError: true, additionalContext: notice };
 	});
 }

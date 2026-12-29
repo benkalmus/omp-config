@@ -7,3 +7,4 @@ omp/.config/omp-telegram/env
 .worktrees/
 /test/goal-watchdog-real/runs/
 /test/goal-watchdog-real/.cache/
+/test/tool-loop-guard-real/runs/
