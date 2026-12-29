@@ -4,3 +4,6 @@ node_modules/
 /omp/.omp/agent/config.yml.lock
 # Telegram bridge token lives outside the repo; ignore a stray copy.
 omp/.config/omp-telegram/env
+/test/goal-watchdog-real/runs/
+/test/goal-watchdog-real/.cache/
+/test/tool-loop-guard-real/runs/
