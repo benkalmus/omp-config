@@ -1,6 +1,6 @@
 PACKAGES := omp
 
-.PHONY: all stow unstow restow backup install-tools collab
+.PHONY: all stow unstow restow backup install-tools install-python collab
 
 all: stow
 
@@ -44,6 +44,20 @@ install-tools:
 	mkdir -p "$(TOOLS_BIN)"
 	install -m755 tools/pycheck/pycheck.py "$(TOOLS_BIN)/pycheck"
 	npm --prefix tools/tscheck ci --no-audit --no-fund
+
+# Python, Ruff, and Pyright are the Python harness dependencies.
+# pycheck uses only the Python standard library and runs via python3.
+# Install only what is missing, so an existing Python, Ruff, or
+# npm-provided Pyright is left untouched. Separate from install-tools
+# so stowing does not require Homebrew.
+install-python:
+	@command -v brew >/dev/null 2>&1 || { echo "install-python requires Homebrew (brew); install it from https://brew.sh first." >&2; exit 1; }
+	@if ! command -v python3 >/dev/null 2>&1; then brew install python; fi
+	@if ! command -v ruff >/dev/null 2>&1; then brew install ruff; fi
+	@if ! command -v pyright >/dev/null 2>&1; then brew install pyright; fi
+	python3 --version
+	ruff --version
+	pyright --version
 
 collab:
 	./tools/build-collab.sh
