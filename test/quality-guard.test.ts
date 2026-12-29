@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import test from "node:test";
+import astcheckGuard from "../omp/.omp/agent/hooks/post/astcheck-guard.ts";
+import { astReport, initRepo, makePi, writeRepoFile } from "./quality-test-support.ts";
+
+function rawFn(overrides: Record<string, unknown> = {}) {
+	return {
+		file: "foo.go",
+		name: "big",
+		line: 10,
+		cyclomatic: 1,
+		cognitive: 1,
+		param_count: 0,
+		exported: false,
+		pass_through: false,
+		...overrides,
+	};
+}
+
+test("reports guard violations for an edited Go file against HEAD", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	try {
+		const current = astReport({
+			functions: [rawFn({ cyclomatic: 12, cognitive: 3 })],
+		});
+		const base = astReport();
+		const { pi, handlers, calls } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				return {
+					code: 0,
+					stdout: JSON.stringify(dir.includes("quality-rev-") ? base : current),
+					stderr: "",
+				};
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const result = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		const context = result?.additionalContext ?? "";
+		assert.match(context, /^\[astcheck-guard\]/);
+		assert.match(
+			context,
+			/FIX pkg\/a\/foo\.go \(file_lines=1 \(HEAD=1\) max_cyc=12 max_cog=3 pass_through=0 single_use=0\): big@L10 \(cyc=12, cog=3\)/,
+		);
+		const astcheckCalls = calls.filter(c => c.cmd === "astcheck");
+		assert.equal(astcheckCalls.length, 2);
+		assert.ok(astcheckCalls.some(c => (c.args[1] ?? "").includes("quality-rev-") && c.args.includes("foo.go")));
+		assert.ok(astcheckCalls.some(c => (c.args[1] ?? "").endsWith("/pkg/a") && c.args.includes("foo.go")));
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("stays silent when metrics do not deteriorate from HEAD", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	try {
+		const steady = astReport({
+			functions: [rawFn({ cyclomatic: 12, cognitive: 3 })],
+		});
+		const { pi, handlers } = makePi({
+			astcheck() {
+				return { code: 0, stdout: JSON.stringify(steady), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const result = await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		);
+		assert.equal(result, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("ignores non-adapter paths and vendored files", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	try {
+		const { pi, handlers, calls } = makePi();
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		for (const path of ["notes.txt", "vendor/x.go"]) {
+			const result = await toolResult({ isError: false, toolName: "write", input: { path } }, { cwd: repo });
+			assert.equal(result, undefined);
+		}
+		assert.equal(calls.filter(c => c.cmd === "astcheck").length, 0);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("treats an untracked new Go file as having no HEAD baseline", async () => {
+	const repo = initRepo({ "pkg/a/keep.go": "package a\n" });
+	try {
+		writeRepoFile(repo, "pkg/a/new.go", "package a\n");
+		const current = astReport({
+			functions: [rawFn({ file: "new.go", cyclomatic: 12, cognitive: 3 })],
+		});
+		const astDirs: string[] = [];
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				astDirs.push(args[1] ?? "");
+				return { code: 0, stdout: JSON.stringify(current), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const result = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/new.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(result?.additionalContext ?? "", /FIX pkg\/a\/new\.go \(file_lines=1 max_cyc=12/);
+		assert.equal(astDirs.length, 1);
+		assert.equal(astDirs[0].includes("quality-rev-"), false);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("reports current and baseline adapter failures as error notes", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	try {
+		const { pi, handlers } = makePi({
+			astcheck() {
+				return { code: 1, stdout: "", stderr: "boom" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const currentFailure = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(currentFailure?.additionalContext ?? "", /- ERROR pkg\/a\/foo\.go: astcheck failed \(boom\)/);
+
+		const baseFailurePi = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) {
+					return { code: 1, stdout: "", stderr: "base boom" };
+				}
+				return { code: 0, stdout: JSON.stringify(astReport()), stderr: "" };
+			},
+		});
+		astcheckGuard(baseFailurePi.pi as never);
+		const baselineResult = (await baseFailurePi.handlers.get("tool_result")!(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(
+			baselineResult?.additionalContext ?? "",
+			/- ERROR pkg\/a\/foo\.go: HEAD baseline failed \(astcheck failed \(base boom\)\); skipping diff check/,
+		);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("extracts edited paths from edit input", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	try {
+		const { pi, handlers, calls } = makePi();
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const result = await toolResult(
+			{
+				isError: false,
+				toolName: "edit",
+				input: { input: "@@\u200b:open pkg/a/foo.go\n@@:find\nold\n@@:rep\nnew\n" },
+			},
+			{ cwd: repo },
+		);
+		assert.equal(result, undefined);
+		assert.ok(calls.some(c => c.cmd === "astcheck" && c.args.includes("foo.go")));
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

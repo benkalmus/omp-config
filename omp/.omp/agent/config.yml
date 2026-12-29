@@ -87,6 +87,9 @@ autolearn:
 compaction:
   experimentalContextManagement: true
   thresholdPercent: 75
+  modelThresholdsEnabled: true
+  modelThresholds:
+    "llama-cpp/*": "85%"
 dev:
   autoqaConsent: denied
 memory:
@@ -117,9 +120,9 @@ modelPresets:
     defaultThinkingLevel: high
   local-qwen4-strata:
     modelRoles:
-      default: llama-cpp/qwen4-35b-a3b-balanced
-      slow: llama-cpp/qwen4-35b-a3b-balanced
-      smol: llama-cpp/qwen4-35b-a3b-balanced
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
+      smol: llama-cpp/qwen4-unbound-strata
       advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
@@ -155,6 +158,16 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
+  local-tess-strata-text:
+    modelRoles:
+      default: llama-cpp/tess-4.5-strata-text
+      slow: llama-cpp/tess-4.5-strata-text
+      smol: llama-cpp/tess-4.5-strata-text
+      advisor: github-copilot/gpt-6.1-terra-1m:high
+      task: "@default"
+      plan: "@slow"
+      vision: llama-cpp/tess-4.5-strata
+    defaultThinkingLevel: auto
   local-muse-glimmer-strata:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-strata
@@ -165,21 +178,31 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
-  local-flint-1.1:
+  local-flint-1.1-polystrata:
     modelRoles:
-      default: llama-cpp/flint-1.1-llamacpp
-      slow: llama-cpp/flint-1.1-llamacpp
-      smol: llama-cpp/flint-1.1-llamacpp
+      default: llama-cpp/flint-1.1-polystrata
+      slow: llama-cpp/flint-1.1-polystrata
+      smol: llama-cpp/flint-1.1-polystrata
       advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: auto
-  local-qwen4:
+  qwen4-local-w-fallback:
     modelRoles:
-      default: llama-cpp/qwen4-35b-a3b-balanced
-      slow: llama-cpp/qwen4-35b-a3b-balanced
-      smol: llama-cpp/qwen4-35b-a3b-balanced
+      default: llama-cpp/qwen4-unbound-strata
+      slow: llama-cpp/qwen4-unbound-strata
+      smol: llama-cpp/qwen4-unbound-strata
+      advisor: github-copilot/gpt-6.1-terra-1m:high
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: auto
+  qwen4-local-llamacpp-w-fallback:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-llamacpp
+      slow: llama-cpp/qwen4-unbound-llamacpp
+      smol: llama-cpp/qwen4-unbound-llamacpp
       advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"

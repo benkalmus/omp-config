@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import qualityGate, {
+	extractScopedAddPaths,
+	resolveTargetDir,
+	usesStagedIndex,
+	isGitCommitCommand,
+} from "../omp/.omp/agent/hooks/post/quality-gate.ts";
+import {
+	astReport,
+	initRepo,
+	makePi,
+	stageRepoFile,
+	writeRepoFile,
+} from "./quality-test-support.ts";
+
+function stagedBadReport(file: string) {
+	return astReport({
+		nolints: [{ file, line: 1, text: "//nolint:revive" }],
+	});
+}
+
+function baseOrCurrent(args: string[], current: Record<string, unknown>) {
+	const dir = args[1] ?? "";
+	if (dir.includes("quality-rev-")) {
+		return { code: 0, stdout: JSON.stringify(astReport()), stderr: "" };
+	}
+	return { code: 0, stdout: JSON.stringify(current), stderr: "" };
+}
+
+test("detects commit commands and staged-index usage", () => {
+	assert.equal(isGitCommitCommand("bash", { command: "git commit -m 'msg'" }), true);
+	assert.equal(isGitCommitCommand("bash", { command: "git -C repo commit --amend" }), true);
+	assert.equal(isGitCommitCommand("eval", { code: "await d.commit('feat: x')" }), true);
+	assert.equal(isGitCommitCommand("bash", { command: "git status --short" }), false);
+	assert.equal(isGitCommitCommand("read", { path: "main.go" }), false);
+	assert.equal(usesStagedIndex("bash", { command: "git commit -m 'msg'" }), true);
+	assert.equal(usesStagedIndex("bash", { command: "git add foo.go && git commit -m 'msg'" }), false);
+	assert.equal(usesStagedIndex("bash", { command: "git commit -am 'msg'" }), false);
+});
+
+test("wires /gate command, advisory warnings, strict/refactor blocks, and mode off", async () => {
+	const repo = initRepo({ "internal/types/facet.go": "package types\n" });
+	try {
+		stageRepoFile(repo, "internal/types/facet.go", "package types\n// changed\n");
+		const current = stagedBadReport("internal/types/facet.go");
+		const astDirs: string[] = [];
+		const { pi, handlers, commands, calls } = makePi({
+			astcheck(args) {
+				astDirs.push(args[1] ?? "");
+				return baseOrCurrent(args, current);
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const toolResult = handlers.get("tool_result")!;
+		const gateCmd = commands.get("gate")!;
+		const repoDir = repo;
+		const notes: string[] = [];
+		const ctx = { cwd: repoDir, ui: { notify: (m: string) => notes.push(m) } };
+
+		const strictBlock = (await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx)) as {
+			block?: boolean;
+			reason?: string;
+		};
+		assert.equal(strictBlock?.block, true);
+		assert.match(strictBlock?.reason ?? "", /Blocked git commit in "strict" mode/);
+		assert.match(strictBlock?.reason ?? "", /\+1 new suppression directive/);
+		assert.ok(astDirs.some(dir => dir.includes("quality-rev-")));
+		assert.ok(astDirs.some(dir => dir.includes("quality-index-")));
+		assert.ok(calls.filter(c => c.cmd === "astcheck").every(c => !c.args.includes("-staged")));
+
+		await gateCmd("advisory", ctx);
+		const advBlock = await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx);
+		assert.equal(advBlock, undefined);
+		const advRes = (await toolResult({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx)) as {
+			additionalContext?: string;
+		};
+		assert.match(advRes?.additionalContext ?? "", /Advisory findings \(mode=advisory\)/);
+		assert.match(advRes?.additionalContext ?? "", /\+1 new suppression directive/);
+
+		await gateCmd("off", ctx);
+		assert.equal(await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx), undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("resolves repo root for git -C, leading cd, and subdirectory cwd", async () => {
+	assert.equal(resolveTargetDir("bash", { command: "git -C ../other commit -m 'x'" }, "/tmp/base/sub"), "/tmp/base/other");
+	assert.equal(resolveTargetDir("bash", { command: "cd worktree && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/worktree");
+	assert.deepEqual(extractScopedAddPaths("bash", { command: "git add pkg/a/foo.go && git commit -m 'x'" }), ["pkg/a/foo.go"]);
+	assert.equal(extractScopedAddPaths("bash", { command: "git add -A && git commit -m 'x'" }), null);
+
+	const otherRepo = initRepo({ "pkg/a/a.go": "package a\n" });
+	const mainRepo = initRepo({ "pkg/a/a.go": "package a\n", "internal/sub/keep.txt": "x\n" });
+	try {
+		stageRepoFile(otherRepo, "pkg/a/a.go", "package a\n// staged\n");
+		stageRepoFile(mainRepo, "pkg/a/a.go", "package a\n// staged\n");
+		const { pi, handlers, calls } = makePi({
+			astcheck(args) {
+				return baseOrCurrent(args, stagedBadReport("a.go"));
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const ui = { notify() {} };
+
+		calls.length = 0;
+		const cBlock = (await toolCall(
+			{ toolName: "bash", input: { command: `git -C ${otherRepo} commit -m 'x'` } },
+			{ cwd: "/tmp", ui },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(cBlock?.block, true);
+		assert.match(cBlock?.reason ?? "", /pkg\/a: \+1 new suppression directive/);
+		assert.ok(calls.some(call => call.cmd === "git" && call.cwd === otherRepo));
+		assert.ok(calls.every(call => call.cmd !== "git" || !call.cwd.includes("quality-harness-") || call.cwd === otherRepo));
+
+		calls.length = 0;
+		const subBlock = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'x'" } },
+			{ cwd: join(mainRepo, "internal/sub"), ui },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(subBlock?.block, true);
+		assert.match(subBlock?.reason ?? "", /pkg\/a: \+1 new suppression directive/);
+		assert.ok(calls.some(call => call.cmd === "git" && call.cwd === mainRepo));
+	} finally {
+		rmSync(otherRepo, { recursive: true, force: true });
+		rmSync(mainRepo, { recursive: true, force: true });
+	}
+});
+
+test("scopes chained git add, skips deleted packages, and blocks astcheck failures", async () => {
+	const repo = initRepo({
+		"pkg/a/clean.go": "package a\n",
+		"pkg/b/unrelated.go": "package b\n",
+		"pkg/gone/a.go": "package gone\n",
+	});
+	try {
+		writeRepoFile(repo, "pkg/a/clean.go", "package a\n// dirty\n");
+		writeRepoFile(repo, "pkg/b/unrelated.go", "package b\n// dirty\n");
+		rmSync(join(repo, "pkg/gone"), { recursive: true, force: true });
+
+		let failAstcheck = false;
+		const scannedDirs: string[] = [];
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				scannedDirs.push(args[1] ?? "");
+				if (failAstcheck) {
+					return { code: 1, stdout: "", stderr: "astcheck binary error" };
+				}
+				return baseOrCurrent(args, astReport());
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const ctx = { cwd: repo, ui: { notify() {} } };
+
+		const okRes = await toolCall(
+			{ toolName: "bash", input: { command: "git add pkg/a/clean.go && git commit -m 'x'" } },
+			ctx,
+		);
+		assert.equal(okRes, undefined);
+		assert.equal(scannedDirs.length, 2);
+		assert.ok(scannedDirs.every(dir => dir.endsWith("/pkg/a")));
+
+		scannedDirs.length = 0;
+		const delRes = await toolCall(
+			{ toolName: "bash", input: { command: "git add -A && git commit -m 'rm pkg/gone'" } },
+			ctx,
+		);
+		assert.equal(delRes, undefined);
+		const units = new Set(scannedDirs.map(dir => dir.split("/").slice(-2).join("/")));
+		assert.deepEqual([...units].sort(), ["pkg/a", "pkg/b"]);
+
+		failAstcheck = true;
+		scannedDirs.length = 0;
+		const failRes = (await toolCall(
+			{ toolName: "bash", input: { command: "git add pkg/a/clean.go && git commit -m 'x'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(failRes?.block, true);
+		assert.match(failRes?.reason ?? "", /astcheck failed \(astcheck binary error\)/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("scoped git add does not fail open when ctx.cwd goes through a symlink", async () => {
+	const realRepo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	const linkBase = mkdtempSync(join(tmpdir(), "quality-symlink-"));
+	const linkRepo = join(linkBase, "link-repo");
+	symlinkSync(realRepo, linkRepo);
+	try {
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				return baseOrCurrent(args, stagedBadReport("a.go"));
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const res = (await toolCall(
+			{ toolName: "bash", input: { command: "git add pkg/a/foo.go && git commit -m 'x'" } },
+			{ cwd: linkRepo, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(res?.block, true);
+		assert.match(res?.reason ?? "", /pkg\/a: \+1 new suppression directive/);
+	} finally {
+		rmSync(linkBase, { recursive: true, force: true });
+		rmSync(realRepo, { recursive: true, force: true });
+	}
+});
+
+test("blocks when the base snapshot cannot be created", async () => {
+	const repo = initRepo({});
+	try {
+		stageRepoFile(repo, "pkg/a/foo.go", "package a\n");
+		let astcheckCalls = 0;
+		const { pi, handlers } = makePi({
+			astcheck() {
+				astcheckCalls++;
+				return { code: 0, stdout: JSON.stringify(astReport()), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const res = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'x'" } },
+			{ cwd: repo, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(res?.block, true);
+		assert.match(res?.reason ?? "", /snapshot failed \(invalid base revision "HEAD"\)/);
+		assert.equal(astcheckCalls, 0);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
