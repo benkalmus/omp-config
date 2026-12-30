@@ -81,3 +81,25 @@ test("detects removed and edited TS tests and ignores cross-file moves when comb
 	assert.deepEqual(diff.removed, ["drops-me"]);
 	assert.deepEqual(diff.edited, []);
 });
+
+test("handles duplicate test names, comment apostrophes, and TS names containing apostrophes", () => {
+	// Duplicate method names in two Python classes: dropping one must be reported as removed.
+	const pyBefore = `class TestA:\n    def test_run(self):\n        assert 1 == 1\n\nclass TestB:\n    def test_run(self):\n        assert 2 == 2\n`;
+	const pyAfter = `class TestA:\n    def test_run(self):\n        assert 1 == 1\n`;
+	const pyDiff = diffTestCases(extractTestCases("test_dup.py", pyBefore), extractTestCases("test_dup.py", pyAfter));
+	assert.deepEqual(pyDiff.removed, ["test_run"]);
+	assert.deepEqual(pyDiff.edited, []);
+
+	// Comment apostrophe in TestFirst must not bleed into TestSecond.
+	const goBefore = `package a\nfunc TestFirst(t *testing.T) {\n\t// don't break here\n\t_ = 1\n}\nfunc TestSecond(t *testing.T) {\n\t_ = 2\n}\n`;
+	const goAfter = `package a\nfunc TestFirst(t *testing.T) {\n\t// don't break here\n\t_ = 1\n}\nfunc TestSecond(t *testing.T) {\n\t_ = 99\n}\n`;
+	const goDiff = diffTestCases(extractTestCases("a_test.go", goBefore), extractTestCases("a_test.go", goAfter));
+	assert.deepEqual(goDiff.removed, []);
+	assert.deepEqual(goDiff.edited, ["TestSecond"]);
+
+	// TS test name with apostrophe inside double quotes.
+	const tsBefore = `test("doesn't drop errors", () => { assert.equal(1, 1); });\n`;
+	const tsAfter = ``;
+	const tsDiff = diffTestCases(extractTestCases("a.test.ts", tsBefore), extractTestCases("a.test.ts", tsAfter));
+	assert.deepEqual(tsDiff.removed, ["doesn't drop errors"]);
+});

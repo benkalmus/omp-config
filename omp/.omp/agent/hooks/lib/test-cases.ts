@@ -15,6 +15,19 @@ function hashBody(text: string): string {
 	return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
 
+function skipComment(src: string, i: number): number {
+	const two = src.slice(i, i + 2);
+	if (two === "//") {
+		const nl = src.indexOf("\n", i + 2);
+		return nl === -1 ? src.length : nl;
+	}
+	if (two === "/*") {
+		const end = src.indexOf("*/", i + 2);
+		return end === -1 ? src.length : end + 1;
+	}
+	return -1;
+}
+
 function sliceBraceBlock(src: string, openIdx: number): string {
 	let depth = 0;
 	let quote: string | null = null;
@@ -26,6 +39,11 @@ function sliceBraceBlock(src: string, openIdx: number): string {
 				continue;
 			}
 			if (ch === quote) quote = null;
+			continue;
+		}
+		const commentEnd = skipComment(src, i);
+		if (commentEnd >= 0) {
+			i = commentEnd;
 			continue;
 		}
 		if (ch === '"' || ch === "'" || ch === "`") {
@@ -43,11 +61,8 @@ function sliceBraceBlock(src: string, openIdx: number): string {
 
 function extractGoTestCases(src: string): TestCaseEntry[] {
 	const entries: TestCaseEntry[] = [];
-	const seen = new Set<string>();
 	const add = (name: string, body: string) => {
-		if (!name || seen.has(name)) return;
-		seen.add(name);
-		entries.push({ name, bodyHash: hashBody(body) });
+		if (name) entries.push({ name, bodyHash: hashBody(body) });
 	};
 
 	for (const m of src.matchAll(/^func\s+(Test\w+)\s*\([^)]*\)\s*\{/gm)) {
@@ -84,11 +99,8 @@ function extractPythonIndentBlock(lines: string[], startLine: number): string {
 
 function extractPythonTestCases(src: string): TestCaseEntry[] {
 	const entries: TestCaseEntry[] = [];
-	const seen = new Set<string>();
 	const add = (name: string, body: string) => {
-		if (!name || seen.has(name)) return;
-		seen.add(name);
-		entries.push({ name, bodyHash: hashBody(body) });
+		if (name) entries.push({ name, bodyHash: hashBody(body) });
 	};
 	const lines = src.split("\n");
 	for (let i = 0; i < lines.length; i += 1) {
@@ -105,11 +117,9 @@ function extractPythonTestCases(src: string): TestCaseEntry[] {
 
 function extractTsTestCases(src: string): TestCaseEntry[] {
 	const entries: TestCaseEntry[] = [];
-	const seen = new Set<string>();
-	for (const m of src.matchAll(/\b(?:test|it)\s*\(\s*["'`]([^"'`]+)["'`]\s*,/g)) {
-		const name = m[1];
-		if (!name || seen.has(name)) continue;
-		seen.add(name);
+	for (const m of src.matchAll(/\b(?:test|it)\s*\(\s*(["'`])((?:\\.|(?!\1).)+)\1\s*,/g)) {
+		const name = m[2];
+		if (!name) continue;
 		const braceIdx = src.indexOf("{", (m.index ?? 0) + m[0].length);
 		entries.push({
 			name,
@@ -126,33 +136,34 @@ export function extractTestCases(filePath: string, src: string): TestCaseEntry[]
 	return [];
 }
 
-export function diffTestCases(before: TestCaseEntry[], after: TestCaseEntry[]): TestCaseDiff {
-	const afterMap = new Map<string, Set<string>>();
-	for (const entry of after) {
-		let hashes = afterMap.get(entry.name);
-		if (!hashes) {
-			hashes = new Set();
-			afterMap.set(entry.name, hashes);
-		}
-		hashes.add(entry.bodyHash);
+function groupHashes(entries: TestCaseEntry[]): Map<string, string[]> {
+	const map = new Map<string, string[]>();
+	for (const entry of entries) {
+		const list = map.get(entry.name);
+		if (list) list.push(entry.bodyHash);
+		else map.set(entry.name, [entry.bodyHash]);
 	}
+	return map;
+}
+
+export function diffTestCases(before: TestCaseEntry[], after: TestCaseEntry[]): TestCaseDiff {
+	const beforeByName = groupHashes(before);
+	const afterByName = groupHashes(after);
 	const removed: string[] = [];
 	const edited: string[] = [];
-	const seenRemoved = new Set<string>();
-	const seenEdited = new Set<string>();
-	for (const entry of before) {
-		const hashes = afterMap.get(entry.name);
-		if (!hashes) {
-			if (!seenRemoved.has(entry.name)) {
-				seenRemoved.add(entry.name);
-				removed.push(entry.name);
-			}
-			continue;
+	for (const [name, bHashes] of beforeByName) {
+		const aPool = [...(afterByName.get(name) ?? [])];
+		let unmatchedBefore = 0;
+		for (const h of bHashes) {
+			const idx = aPool.indexOf(h);
+			if (idx >= 0) aPool.splice(idx, 1);
+			else unmatchedBefore += 1;
 		}
-		if (!hashes.has(entry.bodyHash) && !seenEdited.has(entry.name)) {
-			seenEdited.add(entry.name);
-			edited.push(entry.name);
-		}
+		if (unmatchedBefore === 0) continue;
+		const editedCount = Math.min(unmatchedBefore, aPool.length);
+		const removedCount = unmatchedBefore - editedCount;
+		if (removedCount > 0) removed.push(name);
+		if (editedCount > 0) edited.push(name);
 	}
 	return { removed: removed.sort(), edited: edited.sort() };
 }

@@ -198,8 +198,8 @@ async function listGitFiles(
 	const files: string[] = [];
 	for (const line of res.stdout.split("\n")) {
 		const rawPath = stagedOnly ? line.trim() : line.slice(3).trim();
-		const path = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop()!.trim() : rawPath;
-		if (path) files.push(path);
+		if (!rawPath) continue;
+		files.push(...rawPath.split(" -> ").map(p => p.trim()).filter(Boolean));
 	}
 	return { files };
 }
@@ -211,12 +211,13 @@ function relToRoot(canonRoot: string, canonTarget: string, rawAdd: string): stri
 	return rel;
 }
 
-function addDirtyUnder(units: Map<string, TouchedUnit>, dirtyFiles: string[], rel: string): boolean {
+function addDirtyUnder(units: Map<string, TouchedUnit>, matchedFiles: Set<string>, dirtyFiles: string[], rel: string): boolean {
 	const prefix = `${rel}/`;
 	let matched = false;
 	for (const file of dirtyFiles) {
 		if (file === rel || file.startsWith(prefix)) {
 			addUnits(units, [file]);
+			matchedFiles.add(file);
 			matched = true;
 		}
 	}
@@ -228,25 +229,30 @@ async function scopedAddUnits(
 	repoRoot: string,
 	targetDir: string,
 	scopedAddPaths: string[],
-): Promise<{ units: Map<string, TouchedUnit>; error?: string }> {
+): Promise<{ units: Map<string, TouchedUnit>; files: string[]; error?: string }> {
 	const units = new Map<string, TouchedUnit>();
+	const matchedFiles = new Set<string>();
 	const canonRoot = canonicalize(repoRoot);
 	const canonTarget = canonicalize(targetDir);
 	const staged = await listGitFiles(pi, canonRoot, true);
-	if (staged.error) return { units, error: staged.error };
+	if (staged.error) return { units, files: [], error: staged.error };
 	addUnits(units, staged.files);
+	for (const f of staged.files) matchedFiles.add(f);
 	const dirty = await listGitFiles(pi, canonRoot, false);
-	if (dirty.error) return { units, error: dirty.error };
+	if (dirty.error) return { units, files: [], error: dirty.error };
 	let needsFullDirty = false;
 	for (const rawAdd of scopedAddPaths) {
 		const rel = relToRoot(canonRoot, canonTarget, rawAdd);
-		if (rel === null || !addDirtyUnder(units, dirty.files, rel)) {
+		if (rel === null || !addDirtyUnder(units, matchedFiles, dirty.files, rel)) {
 			needsFullDirty = true;
 			break;
 		}
 	}
-	if (needsFullDirty) addUnits(units, dirty.files);
-	return { units };
+	if (needsFullDirty) {
+		addUnits(units, dirty.files);
+		for (const f of dirty.files) matchedFiles.add(f);
+	}
+	return { units, files: [...matchedFiles] };
 }
 
 async function listTouchedUnits(
@@ -258,11 +264,7 @@ async function listTouchedUnits(
 ): Promise<{ units: TouchedUnit[]; files: string[]; error?: string }> {
 	if (scopedAddPaths && scopedAddPaths.length > 0) {
 		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths);
-		if (scoped.error) return { units: [], files: [], error: scoped.error };
-		const staged = await listGitFiles(pi, canonicalize(repoRoot), true);
-		const dirty = await listGitFiles(pi, canonicalize(repoRoot), false);
-		const files = [...new Set([...staged.files, ...dirty.files])];
-		return { units: sortUnits(scoped.units), files };
+		return { units: sortUnits(scoped.units), files: scoped.files, error: scoped.error };
 	}
 	const listed = await listGitFiles(pi, repoRoot, stagedOnly);
 	if (listed.error) return { units: [], files: [], error: listed.error };

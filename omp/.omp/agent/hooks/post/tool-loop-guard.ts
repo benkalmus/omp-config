@@ -17,7 +17,7 @@ const READONLY_BASH_CMDS = new Set([
 	"cat", "sed", "head", "tail", "awk", "wc", "nl", "bat", "less", "more", "stat", "file", "tree", "cut",
 ]);
 const READONLY_GIT_SUBCMDS = new Set([
-	"status", "diff", "log", "show", "blame", "grep", "branch", "rev-parse", "ls-files", "ls-tree",
+	"status", "diff", "log", "show", "blame", "grep", "rev-parse", "ls-files", "ls-tree",
 ]);
 const RECOVERY_POLL_MS = 200;
 const RECOVERY_MAX_POLLS = 75;
@@ -140,7 +140,8 @@ function resultText(content: unknown): string {
 
 const SILENT_SUCCESS_OUTPUT = new Set(["", "(no output, exit code 0)"]);
 const READONLY_SEARCH_CMDS = new Set(["find", "fd", "rg", "grep", "ls", "ag", "ack"]);
-const BASH_MUTATION_RE = /(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete|-i|--in-place)(?:\s|$)|>/;
+const SEARCH_MUTATION_RE = /(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete)(?:\s|$)|>/;
+const HARMLESS_REDIR_RE = /(?:^|\s)(?:2>&1|[12&]?>\s*\/dev\/null)(?=\s|$)/g;
 
 function bashCommandOf(input: unknown): string {
 	return input && typeof input === "object" && "command" in input
@@ -160,21 +161,35 @@ function gitSubcommandOf(tokens: string[]): string {
 	return "";
 }
 
-export function isReadOnlyToolCall(toolName: string, input: unknown): boolean {
-	if (READONLY_TOOLS.has(toolName)) return true;
-	if (toolName !== "bash") return false;
-	const cmd = bashCommandOf(input);
-	if (!cmd || BASH_MUTATION_RE.test(cmd)) return false;
-	const firstSegment = cmd.replace(/^(?:cd\s+\S+\s*&&\s*)+/, "").trim();
-	const tokens = firstSegment.split(/\s+/);
+const SHELL_SEP_RE = /(?:'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|[^&|;\n'"]+)+/g;
+
+function isMutatingReadCmd(head: string, tokens: string[], cleaned: string): boolean {
+	if (head === "sed") return tokens.some(t => /^--in-place(?:=|$)|^-i/.test(t));
+	return head === "find" && SEARCH_MUTATION_RE.test(cleaned);
+}
+
+function isReadOnlySegment(cleaned: string): boolean {
+	if (!cleaned || />/.test(cleaned)) return false;
+	const tokens = cleaned.split(/\s+/);
 	const head = tokens[0] ?? "";
+	if (head === "cd") return true;
+	if (isMutatingReadCmd(head, tokens, cleaned)) return false;
 	if (READONLY_BASH_CMDS.has(head)) return true;
 	return head === "git" && READONLY_GIT_SUBCMDS.has(gitSubcommandOf(tokens));
 }
 
+export function isReadOnlyToolCall(toolName: string, input: unknown): boolean {
+	if (READONLY_TOOLS.has(toolName)) return true;
+	if (toolName !== "bash") return false;
+	const cmd = bashCommandOf(input).replace(HARMLESS_REDIR_RE, " ").trim();
+	if (!cmd) return false;
+	const segments = [...cmd.matchAll(SHELL_SEP_RE)].map(m => m[0].trim()).filter(Boolean);
+	return segments.length > 0 && segments.every(isReadOnlySegment);
+}
+
 function updateReadStreak(state: GuardState, observation: ToolObservation): string | undefined {
 	if (MUTATING_FILE_TOOLS[observation.toolName]) {
-		state.hasEdited = true;
+		if (!observation.isError) state.hasEdited = true;
 		state.readStreak = 0;
 		return undefined;
 	}
@@ -195,7 +210,7 @@ function isSilentBashSuccess(observation: ToolObservation, normalized: string): 
 	const cmd = bashCommandOf(observation.input);
 	const firstToken = cmd.split(/\s+/, 1)[0] ?? "";
 	if (!READONLY_SEARCH_CMDS.has(firstToken)) return true;
-	return BASH_MUTATION_RE.test(cmd);
+	return SEARCH_MUTATION_RE.test(cmd);
 }
 
 function resultFingerprint(normalized: string, isError: boolean): string {
