@@ -4,9 +4,12 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import toolLoopGuard, {
 	IDENTICAL_CALL_LIMIT,
 	MAX_LOOP_RECOVERIES,
+	READ_STREAK_DISCOVERY_LIMIT,
+	READ_STREAK_IMPL_LIMIT,
 	RECOVERY_MARKER,
 	UNCHANGED_RESULT_LIMIT,
 	createGuardState,
+	isReadOnlyToolCall,
 	observeToolResult,
 	resetGuardState,
 } from "../omp/.omp/agent/hooks/post/tool-loop-guard.ts";
@@ -575,6 +578,76 @@ test("repeated failing edits with distinct arguments trip UNCHANGED_RESULT_LIMIT
 	});
 	assert.equal(finalDecision.stop, true);
 	assert.match(finalDecision.notice ?? "", /same result 6 times/);
+});
+
+test("classifies read-only tools and bash readers without treating mutating bash as read-only", () => {
+	assert.equal(isReadOnlyToolCall("read", { path: "a.go" }), true);
+	assert.equal(isReadOnlyToolCall("grep", { pattern: "foo" }), true);
+	assert.equal(isReadOnlyToolCall("bash", { command: "sed -n '1,20p' a.go" }), true);
+	assert.equal(isReadOnlyToolCall("bash", { command: "cat a.go | head -n 10" }), true);
+	assert.equal(isReadOnlyToolCall("bash", { command: "rg TODO pkg/" }), true);
+	assert.equal(isReadOnlyToolCall("bash", { command: "git -C repo show HEAD:a.go" }), true);
+
+	assert.equal(isReadOnlyToolCall("bash", { command: "sed -i '' 's/a/b/' a.go" }), false);
+	assert.equal(isReadOnlyToolCall("bash", { command: "cat a.go > b.go" }), false);
+	assert.equal(isReadOnlyToolCall("bash", { command: "go test ./..." }), false);
+	assert.equal(isReadOnlyToolCall("edit", { input: "..." }), false);
+});
+
+test("nudges reflection on consecutive read streaks with lower threshold after first edit", async () => {
+	const state = createGuardState();
+	for (let i = 1; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
+		const res = observeToolResult(state, {
+			toolName: i % 2 === 0 ? "read" : "bash",
+			input: i % 2 === 0 ? { path: `f${i}.go` } : { command: `sed -n '${i}p' f.go` },
+			content: [{ type: "text", text: `line ${i}` }],
+			isError: false,
+		});
+		assert.equal(res.stop, false);
+		assert.equal(res.nudge, undefined);
+	}
+	const discoveryNudge = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "cat final.go" },
+		content: [{ type: "text", text: "final" }],
+		isError: false,
+	});
+	assert.equal(discoveryNudge.stop, false);
+	assert.match(discoveryNudge.nudge ?? "", /18 consecutive read-only calls.*Pause and reason about your plan/);
+
+	// An edit resets the streak and lowers the limit to READ_STREAK_IMPL_LIMIT.
+	observeToolResult(state, {
+		toolName: "edit",
+		input: { path: "f1.go" },
+		content: [{ type: "text", text: "ok" }],
+		isError: false,
+	});
+	for (let i = 1; i < READ_STREAK_IMPL_LIMIT; i += 1) {
+		const res = observeToolResult(state, {
+			toolName: "bash",
+			input: { command: `grep -n foo f${i}.go` },
+			content: [{ type: "text", text: `match ${i}` }],
+			isError: false,
+		});
+		assert.equal(res.nudge, undefined);
+	}
+	const implNudge = observeToolResult(state, {
+		toolName: "read",
+		input: { path: "f99.go" },
+		content: [{ type: "text", text: "body 99" }],
+		isError: false,
+	});
+	assert.equal(implNudge.stop, false);
+	assert.match(implNudge.nudge ?? "", /12 consecutive read-only calls/);
+
+	// Next read does not re-fire immediately (cooldown until 24).
+	const afterNudge = observeToolResult(state, {
+		toolName: "read",
+		input: { path: "f100.go" },
+		content: [{ type: "text", text: "body 100" }],
+		isError: false,
+	});
+	assert.equal(afterNudge.nudge, undefined);
 });
 
 test("identical-call trip on read does not block different line ranges", async () => {
