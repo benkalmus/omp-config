@@ -8,7 +8,7 @@ Runs real interactive `omp` sessions against a scripted OpenAI-compatible model 
 - `arg-drift`: `bash` arguments drift (`cat note.txt # pass N`, intent changes) while the result stays identical. Baseline fires notices but never blocks the drift; the fixed hook trips at `UNCHANGED_RESULT_LIMIT` and blocks the digit-normalized command shape.
 - `alternating`: `bash` and `read` alternate on the same content. Baseline resets per-tool streaks; the fixed hook trips on sequence-independent counters.
 - `recover`: identical loop. The fixed hook aborts, sends one agent-attributed recovery message quoting the original request, and finishes when the model answers `done`.
-- `runaway`: the model never leaves the loop. The fixed hook auto-continues `MAX_LOOP_RECOVERIES` (3) times, then stops the turn without another message.
+- `runaway`: the model never leaves the loop. The fixed hook auto-continues `MAX_LOOP_RECOVERIES` (10) times, then stops the turn without another message.
 - `subagent`: the main session spawns a `task` subagent whose own session loops on `bash`. The fixed hook aborts and auto-continues inside the child session with the child task prompt as the goal, then the child finishes `done`.
 
 ## Usage

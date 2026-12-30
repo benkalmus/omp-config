@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 
 export const IDENTICAL_CALL_LIMIT = 4;
 export const UNCHANGED_RESULT_LIMIT = 6;
-export const MAX_LOOP_RECOVERIES = 3;
+export const MAX_LOOP_RECOVERIES = 10;
 export const OBSERVATION_WINDOW = 20;
 export const READ_STREAK_DISCOVERY_LIMIT = 18;
 export const READ_STREAK_IMPL_LIMIT = 12;

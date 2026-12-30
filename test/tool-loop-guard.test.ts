@@ -714,7 +714,7 @@ test("headless main sessions steer up to MAX_LOOP_RECOVERIES then abort and rese
 	}
 	assert.equal(h.aborted.length, 0);
 	assert.equal(h.sent.length, 0);
-	assert.match(last?.additionalContext ?? "", /1\/3/);
+	assert.match(last?.additionalContext ?? "", new RegExp(`1/${MAX_LOOP_RECOVERIES}`));
 
 	// Remaining retries up to MAX_LOOP_RECOVERIES steer and block without aborting.
 	for (let retry = 2; retry <= MAX_LOOP_RECOVERIES; retry += 1) {
