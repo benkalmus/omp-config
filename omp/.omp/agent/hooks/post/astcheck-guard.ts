@@ -221,7 +221,7 @@ async function loadEditReports(
 	adapter: LanguageAdapter,
 	realAbs: string,
 	rel: string,
-): Promise<{ current: QualityReport; baseline: BaselineResult } | { error: string }> {
+): Promise<{ current: QualityReport; baseline: BaselineResult; referenceConfig?: QualityReferenceConfig } | { error: string }> {
 	const pkgDir = dirname(realAbs);
 	const targetBase = basename(realAbs);
 	const repoRoot = await gitRootOf(pi, pkgDir);
@@ -236,7 +236,7 @@ async function loadEditReports(
 	if (baseline.error) {
 		return { error: `ERROR ${rel}: HEAD baseline failed (${baseline.error}); skipping diff check` };
 	}
-	return { current, baseline };
+	return { current, baseline, referenceConfig };
 }
 
 async function processEditedPath(pi: ExtensionAPI, cwd: string, rel: string): Promise<string | null> {
@@ -250,7 +250,7 @@ async function processEditedPath(pi: ExtensionAPI, cwd: string, rel: string): Pr
 	const loaded = await loadEditReports(pi, adapter, realAbs, rel);
 	if ("error" in loaded) return loaded.error;
 
-	const { current, baseline } = loaded;
+	const { current, baseline, referenceConfig } = loaded;
 	const isTestFile = adapter.isTestFile(basename(realAbs));
 	const src = readFileSync(realAbs, "utf8");
 	const parts: string[] = [];
@@ -259,9 +259,9 @@ async function processEditedPath(pi: ExtensionAPI, cwd: string, rel: string): Pr
 		const lineInfo = isTestFile ? "" : prodLineInfo(baseline, src);
 		parts.push(violationNote(rel, current.summary, violations, lineInfo));
 	}
-	const advisories = guardAdvisories(baseline.base, current);
+	const advisories = guardAdvisories(baseline.base, current, referenceConfig);
 	if (advisories.length > 0) {
-		parts.push(`NOTE ${rel} (near-limit advisory): ${advisories.slice(0, 4).join("; ")}`);
+		parts.push(`NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}`);
 	}
 	const extra = isTestFile
 		? testCaseNote(rel, baseline.baseSrc, src)

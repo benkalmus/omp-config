@@ -93,6 +93,11 @@ export interface RuleFinding {
 	value?: number;
 }
 
+export interface AdvisoryDisplayOptions {
+	advisoryMinScore?: number;
+	advisoryMaxItems?: number;
+}
+
 export interface QualitySummary {
 	productionLines: number;
 	totalCognitive: number;
@@ -165,6 +170,88 @@ const HOTSPOT_COGNITIVE = 15;
 const HOTSPOT_CYCLOMATIC = 15;
 const REFACTOR_MAX_COGNITIVE_DELTA = 5;
 const PURE_PREDICATE_RE = /^(?:_?(?:is|has|same|can|should))(?:[A-Z_]|$)/;
+const SIGNAL_RATIO_RE = /\b(?:jaccard|overlap)=([0-9]+(?:\.[0-9]+)?)/;
+
+const STATIC_RULE_SCORES: Record<string, number> = {
+	"exact-body": 100,
+	"duplicate-error": 95,
+	"duplicate-enum": 95,
+	"duplicate-interface": 95,
+	"duplicate-mock": 95,
+	"mode-param": 85,
+	"large-string-literal": 85,
+	"redundant-receiver-param": 85,
+	"similar-function": 78,
+	"repeated-literal": 78,
+	"shared-skeleton": 72,
+	"repeated-case": 72,
+	"repeated-block": 66,
+	"shared-callees": 60,
+	"similar-struct": 60,
+	"param-bag-mirror": 45,
+	"single-caller-leaf": 40,
+};
+
+type DynamicRuleScorer = (item: RuleFinding) => number;
+
+const DYNAMIC_RULE_SCORES: Record<string, DynamicRuleScorer> = {
+	"duplicate-struct": item => Math.min(95, Math.round(70 + (parseSignalRatio(item.message) ?? 0.6) * 25)),
+	"parallel-method": item => (item.severity === "error" ? 88 : 65),
+	"type-lifetime": item => (item.severity === "error" ? 82 : 60),
+	"shared-block": item => 48 + ((parseSignalRatio(item.message) ?? 0) >= 0.8 ? 10 : 0),
+	"repeated-guard": item => 42 + ((item.value ?? 0) >= 3 ? 10 : 0),
+};
+
+function parseSignalRatio(message: string): number | undefined {
+	const match = SIGNAL_RATIO_RE.exec(message);
+	return match ? Number(match[1]) : undefined;
+}
+
+function baseRuleScore(item: RuleFinding): number {
+	const suffix = item.source?.split(":").pop();
+	for (const key of [suffix, item.rule]) {
+		if (!key) continue;
+		if (key in STATIC_RULE_SCORES) return STATIC_RULE_SCORES[key];
+		const dynamic = DYNAMIC_RULE_SCORES[key];
+		if (dynamic) return dynamic(item);
+	}
+	return item.severity === "advisory" || item.severity === "commit-hint" ? 55 : 80;
+}
+
+export function scoreRuleFinding(item: RuleFinding): number {
+	let score = baseRuleScore(item);
+	if (item.rule === "dup-code" && item.severity === "advisory" && item.value !== undefined && item.value >= 3) {
+		score += Math.min(15, (item.value - 2) * 5);
+	}
+	return Math.max(0, Math.min(100, Math.round(score)));
+}
+
+function compareScoredFindings(
+	a: RuleFinding & { score: number },
+	b: RuleFinding & { score: number },
+): number {
+	if (b.score !== a.score) return b.score - a.score;
+	if (a.file !== b.file) return a.file < b.file ? -1 : 1;
+	return a.line - b.line;
+}
+
+function rankRuleFindings(findings: RuleFinding[]): Array<RuleFinding & { score: number }> {
+	return findings
+		.map(item => ({ ...item, score: scoreRuleFinding(item) }))
+		.sort(compareScoredFindings);
+}
+
+export function rankAndCapAdvisories(
+	findings: RuleFinding[],
+	options?: AdvisoryDisplayOptions,
+): { shown: Array<RuleFinding & { score: number }>; omitted: number } {
+	const minScore = options?.advisoryMinScore ?? 50;
+	const maxItems = options?.advisoryMaxItems ?? 5;
+	const shown = rankRuleFindings(findings)
+		.filter(item => item.score >= minScore)
+		.slice(0, maxItems);
+	return { shown, omitted: findings.length - shown.length };
+}
 
 export function emptyQualityReport(): QualityReport {
 	return makeQualityReport({
@@ -302,7 +389,11 @@ function collectPerFunctionFindings(functions: QualityDelta["functions"]): {
 	return out;
 }
 
-export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[] {
+export function evaluateGateDelta(
+	pkg: string,
+	diff: QualityDelta,
+	options?: AdvisoryDisplayOptions,
+): GateFinding[] {
 	const findings: GateFinding[] = [];
 	const fnIssues = collectPerFunctionFindings(diff.functions);
 	if (fnIssues.complexity.length > 0) {
@@ -330,12 +421,14 @@ export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[
 		const names = diff.added_dead_private.map(s => s.name).join(", ");
 		findings.push({ pkg, severity: "universal", category: "dead-private", message: `unused private function(s): ${names}`, details: diff.added_dead_private.map(item => `${item.file}:${item.line} ${item.name}`) });
 	}
-	findings.push(...collectRuleGateFindings(pkg, diff));
+	findings.push(...collectRuleGateFindings(pkg, diff, options));
 	return findings;
 }
 
-function formatRuleDetails(items: RuleFinding[]): string[] {
-	return items.map(item => `${item.file}:${item.line} ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`);
+function formatRuleDetails(items: Array<RuleFinding & { score: number }>): string[] {
+	return items.map(
+		item => `${item.file}:${item.line} [${item.score}%] ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`,
+	);
 }
 
 function shrunkCallerNames(changed: FunctionChange[]): Set<string> {
@@ -354,15 +447,21 @@ function isPromotedMicroSlice(item: RuleFinding, shrunkCallers: Set<string>): bo
 	return Boolean(item.caller && shrunkCallers.has(item.caller));
 }
 
-function collectRuleGateFindings(pkg: string, diff: QualityDelta): GateFinding[] {
+function collectRuleGateFindings(
+	pkg: string,
+	diff: QualityDelta,
+	options?: AdvisoryDisplayOptions,
+): GateFinding[] {
 	const findings: GateFinding[] = [];
 	const added = diff.added_rule_findings;
 	// Prevent micro-slicing hotspots into trivial single-caller helpers
 	const shrunkCallers = shrunkCallerNames(diff.functions.changed);
-	const redRules = added.filter(
-		item =>
-			(item.severity !== "advisory" && item.severity !== "commit-hint") ||
-			isPromotedMicroSlice(item, shrunkCallers),
+	const redRules = rankRuleFindings(
+		added.filter(
+			item =>
+				(item.severity !== "advisory" && item.severity !== "commit-hint") ||
+				isPromotedMicroSlice(item, shrunkCallers),
+		),
 	);
 	if (redRules.length > 0) {
 		const rules = [...new Set(redRules.map(f => f.rule))].sort().join(", ");
@@ -378,14 +477,19 @@ function collectRuleGateFindings(pkg: string, diff: QualityDelta): GateFinding[]
 		added.filter(item => item.severity === "advisory"),
 	);
 	if (amberRules.length > 0) {
-		const rules = [...new Set(amberRules.map(f => f.rule))].sort().join(", ");
-		findings.push({
-			pkg,
-			severity: "advisory",
-			category: "rule-advisory",
-			message: `+${amberRules.length} near-limit advisory finding(s) (${rules})`,
-			details: formatRuleDetails(amberRules),
-		});
+		const { shown, omitted } = rankAndCapAdvisories(amberRules, options);
+		if (shown.length > 0) {
+			const rules = [...new Set(shown.map(f => f.rule))].sort().join(", ");
+			const details = formatRuleDetails(shown);
+			if (omitted > 0) details.push(`(+${omitted} lower-priority advisories omitted)`);
+			findings.push({
+				pkg,
+				severity: "advisory",
+				category: "rule-advisory",
+				message: `+${amberRules.length} near-limit advisory finding(s) (${rules})`,
+				details,
+			});
+		}
 	}
 	return findings;
 }
@@ -552,7 +656,7 @@ export function guardViolations(
 	const currentRed = (current.ruleFindings ?? []).filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
 	const baseRed = (base?.ruleFindings ?? []).filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
 	violations.push(
-		...diffRuleFindings(baseRed, currentRed).map(hit => `${hit.file}:${hit.line} ${hit.rule}: ${hit.message}${hit.source ? ` [${hit.source}]` : ""}`),
+		...formatRuleDetails(rankRuleFindings(diffRuleFindings(baseRed, currentRed))),
 		...countKeyViolations(current.suppressions, countByText(base?.suppressions ?? []), hit => hit.text, hit => `${hit.file}:${hit.line} new suppression (${hit.text})${hit.source ? ` [${hit.source}]` : ""}`),
 		...countKeyViolations(current.testSkips, countByText(base?.testSkips ?? []), hit => hit.text, hit => `${hit.file}:${hit.line} new test skip (${hit.text})${hit.source ? ` [${hit.source}]` : ""}`),
 		...countKeyViolations(current.spacedSubtests, countByName(base?.spacedSubtests ?? []), s => s.name, s => `${s.file}:${s.line} spaced subtest ${JSON.stringify(s.name)}`),
@@ -563,12 +667,16 @@ export function guardViolations(
 export function guardAdvisories(
 	base: QualityReport | null,
 	current: QualityReport,
+	options?: AdvisoryDisplayOptions,
 ): string[] {
 	const currentAmber = (current.ruleFindings ?? []).filter(item => item.severity === "advisory");
 	const baseAmber = (base?.ruleFindings ?? []).filter(item => item.severity === "advisory");
-	return clusterAdvisoryDupFindings(diffRuleFindings(baseAmber, currentAmber)).map(
-		hit => `${hit.file}:${hit.line} ${hit.rule}: ${hit.message}`,
-	);
+	const clustered = clusterAdvisoryDupFindings(diffRuleFindings(baseAmber, currentAmber));
+	const { shown, omitted } = rankAndCapAdvisories(clustered, options);
+	if (shown.length === 0) return [];
+	const lines = shown.map(hit => `${hit.file}:${hit.line} [${hit.score}%] ${hit.rule}: ${hit.message}`);
+	if (omitted > 0) lines.push(`(+${omitted} lower-priority advisories omitted)`);
+	return lines;
 }
 
 function productionViolations(base: QualityReport | null, current: QualityReport): string[] {

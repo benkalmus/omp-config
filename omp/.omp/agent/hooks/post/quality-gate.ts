@@ -743,7 +743,14 @@ async function analyzeUnit(
 	if (current.error || !current.report) return { findings: [unitError(unit, current.error ?? "current analyze failed")], reports: [] };
 
 	const diff = diffReports(base.report, current.report);
-	const unitFindings = downgradeAdvisory(evaluateGateDelta(unit.relDir, diff), unit.adapter.id, referenceConfig);
+	const unitFindings = downgradeAdvisory(
+		evaluateGateDelta(unit.relDir, diff, {
+			advisoryMinScore: referenceConfig.advisoryMinScore,
+			advisoryMaxItems: referenceConfig.advisoryMaxItems,
+		}),
+		unit.adapter.id,
+		referenceConfig,
+	);
 	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }] };
 }
 
@@ -905,7 +912,7 @@ function collectCommitHintLines(reports: Array<{ pkg: string; diff: QualityDelta
 	return [...eager, ...leaves];
 }
 
-function formatCommitHints(reports: Array<{ pkg: string; diff: QualityDelta }>): string {
+export function formatCommitHints(reports: Array<{ pkg: string; diff: QualityDelta }>): string {
 	const lines = collectCommitHintLines(reports);
 	if (lines.length === 0) return "";
 	return `\n${GATE_TAG} Hints (capped):\n${lines.join("\n")}`;
