@@ -487,6 +487,32 @@ test("micro-slicing ratchet blocks new leaf under shrunk caller, allows resized 
 	});
 	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, resizedLeaf)), []);
 
+	// (b2) Pre-existing helper in both reports' functions (e.g. dropped from 2 callers to 1) does NOT block.
+	const baseTwoCallers = report({
+		functions: [
+			fn({ name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
+			fn({ name: "existingHelper", line: 60, cyclomatic: 2, cognitive: 1 }),
+		],
+	});
+	const afterCallerDeleted = report({
+		functions: [
+			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
+			fn({ name: "existingHelper", line: 60, cyclomatic: 2, cognitive: 1 }),
+		],
+		ruleFindings: [
+			{
+				file: "a.go",
+				line: 60,
+				rule: "single-caller-leaf",
+				message: "existingHelper has 1 caller, 4 lines",
+				severity: "commit-hint",
+				symbol: "existingHelper",
+				caller: "handleReq",
+			},
+		],
+	});
+	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(baseTwoCallers, afterCallerDeleted)), []);
+
 	// (c) New leaf under brand-new functions.added caller does NOT block.
 	const newCallerLeaf = report({
 		functions: [
