@@ -54,9 +54,9 @@ test("parses gate modes and blocks by severity", () => {
 
 	const growthOnly = emptyDelta();
 	growthOnly.delta.production_lines = 25;
-	growthOnly.delta.total_cognitive = 4;
+	growthOnly.delta.total_cognitive = 6;
 	const growthFindings = evaluateCombinedRefactorDelta([{ pkg: "internal/types", diff: growthOnly }]);
-	assert.equal(growthFindings.length, 2);
+	assert.equal(growthFindings.length, 1);
 	assert.equal(shouldBlock("advisory", growthFindings), false);
 	assert.equal(shouldBlock("strict", growthFindings), false);
 	assert.equal(shouldBlock("refactor", growthFindings), true);
@@ -84,6 +84,35 @@ test("parses gate modes and blocks by severity", () => {
 	assert.equal(shouldBlock("advisory", shortcutFindings), false);
 	assert.equal(shouldBlock("strict", shortcutFindings), true);
 	assert.equal(shouldBlock("refactor", shortcutFindings), true);
+});
+
+test("evaluateCombinedRefactorDelta ignores production_lines and allows total_cognitive <= +5", () => {
+	const base = makeQualityReport({
+		metadata: { adapter: "go", unit: "pkg/a", shallow: true },
+		productionLines: 100,
+		functions: [{ file: "a.go", name: "F", line: 1, cyclomatic: 4, cognitive: 6, paramCount: 1, passThrough: false, exported: true }],
+		singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [],
+	});
+	const withinLeash = makeQualityReport({
+		metadata: { adapter: "go", unit: "pkg/a", shallow: true },
+		productionLines: 180,
+		functions: [{ file: "a.go", name: "F", line: 1, cyclomatic: 6, cognitive: 11, paramCount: 1, passThrough: false, exported: true }],
+		singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [],
+	});
+	assert.deepEqual(evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: diffReports(base, withinLeash) }]), []);
+
+	const overLeash = makeQualityReport({
+		metadata: { adapter: "go", unit: "pkg/a", shallow: true },
+		productionLines: 100,
+		functions: [{ file: "a.go", name: "F", line: 1, cyclomatic: 6, cognitive: 12, paramCount: 1, passThrough: false, exported: true }],
+		singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [],
+	});
+	const findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: diffReports(base, overLeash) }]);
+	assert.equal(findings.length, 1);
+	assert.equal(findings[0].severity, "refactor");
+	assert.match(findings[0].message, /total_cognitive grew \(\+6, max \+5\)/);
+	assert.equal(shouldBlock("strict", findings), false);
+	assert.equal(shouldBlock("refactor", findings), true);
 });
 
 test("diffs summaries, added directives, and function changes", () => {
