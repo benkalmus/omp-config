@@ -887,23 +887,23 @@ def _py_eager_ctor_in_call(call: ast.Call) -> str | None:
 def _py_walk_eager_calls(
     node: ast.AST,
     rel: str,
-    loop_depth: int,
+    flagged: set[str],
     local_private: set[str],
     happy_callees: set[str],
     out: list[dict[str, object]],
 ) -> None:
     if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
         for child in ast.iter_child_nodes(node):
-            _py_walk_eager_calls(child, rel, loop_depth + 1, local_private, happy_callees, out)
+            _py_walk_eager_calls(child, rel, local_private, local_private, happy_callees, out)
         return
     if isinstance(node, ast.Return) and isinstance(node.value, ast.Call) and _py_callee_name(node.value) not in happy_callees:
         return
     cname = _py_callee_name(node) if isinstance(node, ast.Call) else ""
-    ctor = _py_eager_ctor_in_call(node) if isinstance(node, ast.Call) and cname in local_private and (loop_depth > 0 or cname in happy_callees) else None
+    ctor = _py_eager_ctor_in_call(node) if isinstance(node, ast.Call) and cname in flagged else None
     if ctor is not None and isinstance(node, ast.Call):
         out.append({"file": rel, "line": node.lineno, "rule": "eager-error-arg", "message": f"call to {cname} eagerly constructs {ctor}(...) on happy path; pass structured context and build errors lazily", "source": "pycheck:eager-error-arg", "severity": "commit-hint"})
     for child in ast.iter_child_nodes(node):
-        _py_walk_eager_calls(child, rel, loop_depth, local_private, happy_callees, out)
+        _py_walk_eager_calls(child, rel, flagged, local_private, happy_callees, out)
 
 
 def _py_index_eager_callees(prod_trees: list[tuple[str, ast.AST]]) -> tuple[set[str], set[str]]:
@@ -929,7 +929,7 @@ def _py_collect_eager_error_args(prod_trees: list[tuple[str, ast.AST]], selected
     findings: list[dict[str, object]] = []
     for rel, tree in prod_trees:
         if rel in selected_rels:
-            _py_walk_eager_calls(tree, rel, 0, local_private, happy_callees, findings)
+            _py_walk_eager_calls(tree, rel, happy_callees, local_private, happy_callees, findings)
     return findings
 
 
@@ -1138,25 +1138,58 @@ _PY_PROD_STR_LIMITS = (_PY_PROD_STR_RED_LINES, _PY_PROD_STR_RED_CHARS, _PY_PROD_
 _PY_TEST_STR_LIMITS = (_PY_TEST_STR_RED_LINES, _PY_TEST_STR_RED_CHARS, _PY_TEST_STR_AMBER_LINES, _PY_TEST_STR_AMBER_CHARS)
 
 
-def _py_eval_str_size(rel: str, line: int, text: str, limits: tuple[int, int, int, int]) -> dict[str, object] | None:
+def _py_eval_str_size(rel: str, line: int, symbol: str, text: str, limits: tuple[int, int, int, int]) -> dict[str, object] | None:
     lines = text.count("\n") + 1
     chars = len(text)
     red_l, red_c, amb_l, amb_c = limits
     if lines > red_l and chars > red_c:
-        return {"file": rel, "line": line, "rule": "large-string-literal", "message": f"string literal is {lines} lines / {chars} chars (max {red_l} lines / {red_c} chars); extract to a fixture file with the proper extension", "source": "pycheck:large-string-literal", "severity": "error"}
+        return {"file": rel, "line": line, "rule": "large-string-literal", "message": f"string literal is {lines} lines / {chars} chars (max {red_l} lines / {red_c} chars); extract to a fixture file with the proper extension", "source": "pycheck:large-string-literal", "severity": "error", "symbol": symbol, "value": chars}
     if lines >= amb_l and chars >= amb_c:
-        return {"file": rel, "line": line, "rule": "large-string-literal", "message": f"string literal is {lines} lines / {chars} chars (approaching limit {red_l} lines / {red_c} chars); consider extracting to a fixture file", "source": "pycheck:large-string-literal", "severity": "advisory"}
+        return {"file": rel, "line": line, "rule": "large-string-literal", "message": f"string literal is {lines} lines / {chars} chars (approaching limit {red_l} lines / {red_c} chars); consider extracting to a fixture file", "source": "pycheck:large-string-literal", "severity": "advisory", "symbol": symbol, "value": chars}
     return None
 
 
-def _py_scan_file_strings(rel: str, tree: ast.AST, limits: tuple[int, int, int, int]) -> list[dict[str, object]]:
-    doc_ids = _py_docstring_ids(tree)
-    out: list[dict[str, object]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
-            if hit := _py_eval_str_size(rel, node.lineno, node.value, limits):
-                out.append(hit)
-    return out
+def _py_stmt_owner(stmt: ast.stmt) -> str:
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return stmt.name
+    if isinstance(stmt, ast.Assign) and stmt.targets and isinstance(stmt.targets[0], ast.Name):
+        return stmt.targets[0].id
+    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+        return stmt.target.id
+    return "module"
+
+
+class _PyStrScanner:
+    def __init__(self, rel: str, source: str, doc_ids: set[int], limits: tuple[int, int, int, int]) -> None:
+        self.rel = rel
+        self.source = source
+        self.doc_ids = doc_ids
+        self.limits = limits
+        self.out: list[dict[str, object]] = []
+
+    def walk(self, node: ast.AST, owner: str, state: list[int]) -> None:
+        if isinstance(node, ast.JoinedStr):
+            state[0] += 1
+            seg = ast.get_source_segment(self.source, node) or ""
+            if hit := _py_eval_str_size(self.rel, node.lineno, f"{owner}#{state[0]}", seg, self.limits):
+                self.out.append(hit)
+            return
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in self.doc_ids:
+            state[0] += 1
+            if hit := _py_eval_str_size(self.rel, node.lineno, f"{owner}#{state[0]}", node.value, self.limits):
+                self.out.append(hit)
+            return
+        for child in ast.iter_child_nodes(node):
+            self.walk(child, owner, state)
+
+
+def _py_scan_file_strings(rel: str, tree: ast.AST, source: str, limits: tuple[int, int, int, int]) -> list[dict[str, object]]:
+    scanner = _PyStrScanner(rel, source, _py_docstring_ids(tree), limits)
+    stmts = tree.body if isinstance(tree, ast.Module) else [tree]
+    for stmt in stmts:
+        owner = _py_stmt_owner(stmt) if isinstance(stmt, ast.stmt) else "module"
+        scanner.walk(stmt, owner, [0])
+    return scanner.out
 
 
 def _py_collect_large_string_literals(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
@@ -1165,11 +1198,12 @@ def _py_collect_large_string_literals(corpus: Corpus, selected_set: set[Path]) -
         tree = corpus.trees.get(path) if path in selected_set else None
         if tree is None:
             continue
-        head = corpus.sources.get(path, "")[:200]
+        source = corpus.sources.get(path, "")
+        head = source[:200]
         if "Code generated" in head and "DO NOT EDIT" in head:
             continue
         limits = _PY_TEST_STR_LIMITS if is_test_file(path) else _PY_PROD_STR_LIMITS
-        findings.extend(_py_scan_file_strings(corpus.rel_to_unit(path), tree, limits))
+        findings.extend(_py_scan_file_strings(corpus.rel_to_unit(path), tree, source, limits))
     return findings
 
 

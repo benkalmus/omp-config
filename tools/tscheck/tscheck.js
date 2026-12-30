@@ -1762,22 +1762,20 @@ function collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit) {
     const file = stripUnit(mod.relFile);
     if (!reportedSet.has(file)) continue;
     const sf = mod.sourceFile;
-    const walk = (n, loopDepth) => {
+    const walk = (n, flagged) => {
       if (isTsLoopNode(n)) {
-        ts.forEachChild(n, (c) => walk(c, loopDepth + 1));
+        ts.forEachChild(n, (c) => walk(c, localPrivate));
         return;
       }
       if (ts.isReturnStatement(n) && n.expression && ts.isCallExpression(n.expression) && !happyCallees.has(tsCalleeName(n.expression.expression))) return;
-      if (ts.isCallExpression(n)) {
-        const cname = tsCalleeName(n.expression);
-        const ctor = localPrivate.has(cname) && (loopDepth > 0 || happyCallees.has(cname)) ? tsEagerCtorInCall(n) : "";
-        if (ctor) {
-          findings.push({ file, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, rule: "eager-error-arg", message: `call to ${cname} eagerly constructs new ${ctor}(...) on happy path; pass structured context and build errors lazily`, source: "tscheck:eager-error-arg", severity: "commit-hint" });
-        }
+      const cname = ts.isCallExpression(n) ? tsCalleeName(n.expression) : "";
+      const ctor = cname && flagged.has(cname) ? tsEagerCtorInCall(n) : "";
+      if (ctor) {
+        findings.push({ file, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, rule: "eager-error-arg", message: `call to ${cname} eagerly constructs new ${ctor}(...) on happy path; pass structured context and build errors lazily`, source: "tscheck:eager-error-arg", severity: "commit-hint" });
       }
-      ts.forEachChild(n, (c) => walk(c, loopDepth));
+      ts.forEachChild(n, (c) => walk(c, flagged));
     };
-    walk(sf, 0);
+    walk(sf, happyCallees);
   }
   return findings;
 }
@@ -1989,20 +1987,27 @@ function collectTsSingleUseGlobals(prodMods, reportedSet, stripUnit) {
   return findings;
 }
 
-function evalTsStringSize(file, line, text, isTest) {
+const TS_PROD_STR_LIMITS = { redL: TS_PROD_STR_RED_LINES, redC: TS_PROD_STR_RED_CHARS, ambL: TS_PROD_STR_AMBER_LINES, ambC: TS_PROD_STR_AMBER_CHARS };
+const TS_TEST_STR_LIMITS = { redL: TS_TEST_STR_RED_LINES, redC: TS_TEST_STR_RED_CHARS, ambL: TS_TEST_STR_AMBER_LINES, ambC: TS_TEST_STR_AMBER_CHARS };
+
+function evalTsStringSize(file, line, symbol, text, lim) {
   const lines = text.split("\n").length;
   const chars = text.length;
-  const redL = isTest ? TS_TEST_STR_RED_LINES : TS_PROD_STR_RED_LINES;
-  const redC = isTest ? TS_TEST_STR_RED_CHARS : TS_PROD_STR_RED_CHARS;
-  const ambL = isTest ? TS_TEST_STR_AMBER_LINES : TS_PROD_STR_AMBER_LINES;
-  const ambC = isTest ? TS_TEST_STR_AMBER_CHARS : TS_PROD_STR_AMBER_CHARS;
-  if (lines > redL && chars > redC) {
-    return { file, line, rule: "large-string-literal", message: `string literal is ${lines} lines / ${chars} chars (max ${redL} lines / ${redC} chars); extract to a fixture file with the proper extension`, source: "tscheck:large-string-literal", severity: "error" };
+  if (lines > lim.redL && chars > lim.redC) {
+    return { file, line, rule: "large-string-literal", message: `string literal is ${lines} lines / ${chars} chars (max ${lim.redL} lines / ${lim.redC} chars); extract to a fixture file with the proper extension`, source: "tscheck:large-string-literal", severity: "error", symbol, value: chars };
   }
-  if (lines >= ambL && chars >= ambC) {
-    return { file, line, rule: "large-string-literal", message: `string literal is ${lines} lines / ${chars} chars (approaching limit ${redL} lines / ${redC} chars); consider extracting to a fixture file`, source: "tscheck:large-string-literal", severity: "advisory" };
+  if (lines >= lim.ambL && chars >= lim.ambC) {
+    return { file, line, rule: "large-string-literal", message: `string literal is ${lines} lines / ${chars} chars (approaching limit ${lim.redL} lines / ${lim.redC} chars); consider extracting to a fixture file`, source: "tscheck:large-string-literal", severity: "advisory", symbol, value: chars };
   }
   return null;
+}
+
+function tsStmtOwner(stmt) {
+  if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name) return stmt.name.text;
+  if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.length > 0 && ts.isIdentifier(stmt.declarationList.declarations[0].name)) {
+    return stmt.declarationList.declarations[0].name.text;
+  }
+  return "module";
 }
 
 function collectTsLargeStringLiterals(modules, reportedMods, stripUnit) {
@@ -2013,19 +2018,27 @@ function collectTsLargeStringLiterals(modules, reportedMods, stripUnit) {
     if (!reportedAll.has(file)) continue;
     const sf = mod.sourceFile;
     if (/Code generated[\s\S]*DO NOT EDIT/.test(sf.text.slice(0, 200))) continue;
-    const isTest = isTestFile(mod.relFile);
-    const walk = (n) => {
-      if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
-        const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, n.text, isTest);
-        if (hit) findings.push(hit);
-      } else if (ts.isTemplateExpression(n)) {
-        const raw = n.getText(sf).slice(1, -1);
-        const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, raw, isTest);
-        if (hit) findings.push(hit);
-      }
-      ts.forEachChild(n, walk);
-    };
-    walk(sf);
+    const lim = isTestFile(mod.relFile) ? TS_TEST_STR_LIMITS : TS_PROD_STR_LIMITS;
+    for (const stmt of sf.statements) {
+      const owner = tsStmtOwner(stmt);
+      let ord = 0;
+      const walk = (n) => {
+        if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
+          ord++;
+          const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, `${owner}#${ord}`, n.text, lim);
+          if (hit) findings.push(hit);
+          return;
+        }
+        if (ts.isTemplateExpression(n)) {
+          ord++;
+          const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, `${owner}#${ord}`, n.getText(sf).slice(1, -1), lim);
+          if (hit) findings.push(hit);
+          return;
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(stmt);
+    }
   }
   return findings;
 }
