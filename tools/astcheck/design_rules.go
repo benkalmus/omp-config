@@ -1079,26 +1079,27 @@ func isCheapLiteralGlobal(vs *ast.ValueSpec, idx int) bool {
 
 // --- Rule 7: large-string-literal (3-zone, +25% test limits) ---
 
+type strLimits struct {
+	redLines   int
+	redChars   int
+	amberLines int
+	amberChars int
+}
+
+var (
+	prodStrLimits = strLimits{prodStrRedLines, prodStrRedChars, prodStrAmberLines, prodStrAmberChars}
+	testStrLimits = strLimits{testStrRedLines, testStrRedChars, testStrAmberLines, testStrAmberChars}
+)
+
 func findLargeStringLiteralFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
 	var findings []RuleFinding
 	for _, pf := range pkg.prodFiles {
-		findings = append(findings, scanGoStringLiterals(fset, pf, false)...)
+		findings = append(findings, scanGoStringLiterals(fset, pf, prodStrLimits)...)
 	}
 	for _, pf := range pkg.testFiles {
-		findings = append(findings, scanGoStringLiterals(fset, pf, true)...)
+		findings = append(findings, scanGoStringLiterals(fset, pf, testStrLimits)...)
 	}
 	return findings
-}
-
-func isGeneratedGoFile(file *ast.File) bool {
-	for _, cg := range file.Comments {
-		for _, c := range cg.List {
-			if strings.Contains(c.Text, "Code generated") && strings.Contains(c.Text, "DO NOT EDIT") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func unquoteGoString(raw string) string {
@@ -1108,53 +1109,71 @@ func unquoteGoString(raw string) string {
 	return raw
 }
 
-func evalStringLiteralSize(rel string, line int, content string, isTest bool) (RuleFinding, bool) {
+func evalStringLiteralSize(rel string, line int, owner string, content string, lim strLimits) (RuleFinding, bool) {
 	lines := strings.Count(content, "\n") + 1
 	chars := len(content)
-	redLines, redChars := prodStrRedLines, prodStrRedChars
-	amberLines, amberChars := prodStrAmberLines, prodStrAmberChars
-	if isTest {
-		redLines, redChars = testStrRedLines, testStrRedChars
-		amberLines, amberChars = testStrAmberLines, testStrAmberChars
-	}
-	if lines > redLines && chars > redChars {
+	if lines > lim.redLines && chars > lim.redChars {
 		return RuleFinding{
 			File:     rel,
 			Line:     line,
 			Rule:     "large-string-literal",
-			Message:  fmt.Sprintf("string literal is %d lines / %d chars (max %d lines / %d chars); extract to a fixture file with the proper extension (e.g. testdata/<name>.<ext> or //go:embed)", lines, chars, redLines, redChars),
+			Message:  fmt.Sprintf("string literal is %d lines / %d chars (max %d lines / %d chars); extract to a fixture file with the proper extension (e.g. testdata/<name>.<ext> or //go:embed)", lines, chars, lim.redLines, lim.redChars),
 			Source:   "astcheck:large-string-literal",
 			Severity: "error",
+			Symbol:   owner,
+			Value:    chars,
 		}, true
 	}
-	if lines >= amberLines && chars >= amberChars {
+	if lines >= lim.amberLines && chars >= lim.amberChars {
 		return RuleFinding{
 			File:     rel,
 			Line:     line,
 			Rule:     "large-string-literal",
-			Message:  fmt.Sprintf("string literal is %d lines / %d chars (approaching limit %d lines / %d chars); consider extracting to a fixture file", lines, chars, redLines, redChars),
+			Message:  fmt.Sprintf("string literal is %d lines / %d chars (approaching limit %d lines / %d chars); consider extracting to a fixture file", lines, chars, lim.redLines, lim.redChars),
 			Source:   "astcheck:large-string-literal",
 			Severity: "advisory",
+			Symbol:   owner,
+			Value:    chars,
 		}, true
 	}
 	return RuleFinding{}, false
 }
 
-func scanGoStringLiterals(fset *token.FileSet, pf parsedFile, isTest bool) []RuleFinding {
-	if isGeneratedGoFile(pf.file) {
-		return nil
-	}
+func scanGoDeclStrings(fset *token.FileSet, rel string, owner string, node ast.Node, lim strLimits) []RuleFinding {
 	var out []RuleFinding
-	ast.Inspect(pf.file, func(n ast.Node) bool {
+	ordinal := 0
+	ast.Inspect(node, func(n ast.Node) bool {
 		lit, ok := n.(*ast.BasicLit)
 		if !ok || lit.Kind != token.STRING {
 			return true
 		}
+		ordinal++
+		sym := fmt.Sprintf("%s#%d", owner, ordinal)
 		line := fset.Position(lit.Pos()).Line
-		if f, hit := evalStringLiteralSize(pf.rel, line, unquoteGoString(lit.Value), isTest); hit {
+		if f, hit := evalStringLiteralSize(rel, line, sym, unquoteGoString(lit.Value), lim); hit {
 			out = append(out, f)
 		}
 		return true
 	})
+	return out
+}
+
+func scanGoStringLiterals(fset *token.FileSet, pf parsedFile, lim strLimits) []RuleFinding {
+	if ast.IsGenerated(pf.file) {
+		return nil
+	}
+	var out []RuleFinding
+	for _, decl := range pf.file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			out = append(out, scanGoDeclStrings(fset, pf.rel, d.Name.Name, d, lim)...)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok && len(vs.Names) > 0 {
+					out = append(out, scanGoDeclStrings(fset, pf.rel, vs.Names[0].Name, vs, lim)...)
+				}
+			}
+		}
+	}
 	return out
 }
