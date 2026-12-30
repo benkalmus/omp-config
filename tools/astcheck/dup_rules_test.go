@@ -482,6 +482,8 @@ func TestInnerMatrix(t *testing.T) {
 			got, err := Inner(tc.in)
 			if err != nil { t.Fatal(err) }
 			if got != tc.want { t.Fatalf("got %d want %d", got, tc.want) }
+			if got <= 0 { t.Error("non-positive") }
+			if tc.name == "" { t.Skip("unnamed") }
 		})
 	}
 }`,

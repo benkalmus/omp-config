@@ -10,12 +10,14 @@ import (
 )
 
 const (
-	defaultMinFileCog   = 12
-	defaultSplitFileCog = 60
-	splitFileMaxLines   = 450
-	layerTestMaxCog     = 10
-	matrixMinTokens     = 5
-	matrixMinJaccard    = 0.60
+	defaultMinFileCog    = 12
+	defaultSplitFileCog  = 60
+	splitFileMaxLines    = 450
+	layerTestMaxCog      = 10
+	matrixMinTokens      = 5
+	matrixMinJaccard     = 0.60
+	matrixMinOverlap     = 0.65
+	matrixMinSharedGrams = 4
 )
 
 type fileBudgetInfo struct {
@@ -617,7 +619,7 @@ func (g *pkgRuleGraph) findReachableCalleePair(calleesA, calleesB []int) (string
 
 func (g *pkgRuleGraph) evalMatrixPair(t1, t2 testFuncInfo) (RuleFinding, bool) {
 	ov, inter := dupOverlap(t1.ngrams, t2.ngrams)
-	if dupJaccard(t1.ngrams, t2.ngrams) < matrixMinJaccard && !(ov >= 0.65 && inter >= 4) {
+	if dupJaccard(t1.ngrams, t2.ngrams) < matrixMinJaccard && !(ov >= matrixMinOverlap && inter >= matrixMinSharedGrams) {
 		return RuleFinding{}, false
 	}
 	callerName, calleeName, ok := g.findReachableCalleePair(t1.callees, t2.callees)

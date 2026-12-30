@@ -632,7 +632,7 @@ test("adapter.analyze() covers all 10 design rules across Go, Python, and TypeSc
 		{ lang: "go", rule: "fragment-file", expectedSeverity: "error", files: { "frag.go": `package p\nfunc fragHelper(x int) int { return x + 1 }\n`, "main.go": `package p\nfunc Exported(x int) int { return fragHelper(x) }\n` } },
 		{ lang: "go", rule: "premature-file-split", expectedSeverity: "error", files: { "split.go": `package p\nfunc stepA(a, b, c int) int {\n\tif a > 0 { if b > 0 { if c > 0 { return a + b + c } } }\n\tif a < 0 { return -a }\n\treturn 0\n}\nfunc stepB(a, b, c int) int {\n\tif a > 1 { if b > 1 { if c > 1 { return a * b * c } } }\n\tif b < 0 { return -b }\n\treturn 1\n}\n`, "main.go": `package p\nfunc Exported(a, b, c int) int { return stepA(a, b, c) + stepB(a, b, c) }\n` } },
 		{ lang: "go", rule: "redundant-layer-test", expectedSeverity: "error", files: { "a.go": `package p\nfunc helper(x int) int { if x > 0 { return x * 2 }; return 0 }\nfunc Exported(x int) int { return helper(x) + 1 }\n`, "a_test.go": `package p\nimport "testing"\nfunc TestExported(t *testing.T) { if Exported(2) != 5 { t.Fail() } }\nfunc TestHelper(t *testing.T) { if helper(2) != 4 { t.Fail() } }\n` } },
-		{ lang: "go", rule: "duplicate-test-matrix", expectedSeverity: "error", files: { "a.go": `package p\nfunc Inner(x int) int { if x > 0 { return x + 1 }; return 0 }\nfunc Outer(x int) int { return Inner(x) * 2 }\n`, "a_test.go": `package p\nimport "testing"\nfunc TestOuterMatrix(t *testing.T) {\n\tcases := []struct{ name string; in, want int }{{"pos", 1, 4}, {"zero", 0, 0}}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tgot := Outer(tc.in)\n\t\t\tif got != tc.want { t.Errorf("got %d want %d", got, tc.want) }\n\t\t})\n\t}\n}\nfunc TestInnerMatrix(t *testing.T) {\n\tcases := []struct{ name string; in, want int }{{"pos", 1, 2}, {"zero", 0, 0}}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tgot := Inner(tc.in)\n\t\t\tif got != tc.want { t.Errorf("got %d want %d", got, tc.want) }\n\t\t})\n\t}\n}\n` } },
+		{ lang: "go", rule: "duplicate-test-matrix", expectedSeverity: "error", files: { "a.go": `package p\nfunc Inner(x int) int { if x > 0 { return x + 1 }; return 0 }\nfunc Outer(x int) int { return Inner(x) * 2 }\n`, "outer_test.go": `package p\nimport "testing"\nfunc TestOuterMatrix(t *testing.T) {\n\tcases := []struct{ name string; in, want int }{{"pos", 1, 4}}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tgot := Outer(tc.in)\n\t\t\tif got != tc.want { t.Errorf("got %d want %d", got, tc.want) }\n\t\t})\n\t}\n}\n`, "inner_test.go": `package p\nimport "testing"\nfunc TestInnerMatrix(t *testing.T) {\n\tcases := []struct{ name string; in, want int }{{"pos", 1, 2}}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tgot := Inner(tc.in)\n\t\t\tif got != tc.want { t.Errorf("got %d want %d", got, tc.want) }\n\t\t})\n\t}\n}\n` } },
 		// Python
 		{ lang: "python", rule: "mode-param", expectedSeverity: "error", files: { "a.py": `def _h(x: str, m: bool) -> str:\n    if m:\n        return "a" + x\n    return x\ndef e(x: str) -> str:\n    return _h(x, True) + _h(x, False)\n` } },
 		{ lang: "python", rule: "dup-code", expectedSeverity: "error", files: { "a.py": `def a(v: str) -> str:\n    s = "k:" + v\n    return s + "!"\ndef b(v: str) -> str:\n    s = "k:" + v\n    return s + "!"\n` } },
@@ -802,5 +802,55 @@ test("quality-gate.ts enforces HEAD ruffProfile=strict even if unstaged worktree
 		assert.equal(directReport.metadata?.diagnosticProfile, "pyright-strict+ruff-strict");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("duplicate-test-matrix catches containment pairs (jaccard < 0.60, overlap >= 0.65, inter >= 4) across Go, Python, and TypeScript", async () => {
+	const cases = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			wantSymbol: "test-matrix:inner_test.go:TestInner|outer_test.go:TestOuter",
+			files: {
+				"a.go": "package p\nfunc Inner(x int) (int, error) { return x + 1, nil }\nfunc Outer(x int) (int, error) { return Inner(x) }\n",
+				"outer_test.go": 'package p\nimport "testing"\nfunc TestOuter(t *testing.T) {\n\tfor _, x := range []int{1, 2} {\n\t\tgot, err := Outer(x)\n\t\tif err != nil { t.Fatal(err) }\n\t\tif got == 0 { t.Errorf("bad %d", got) }\n\t}\n}\n',
+				"inner_test.go": 'package p\nimport "testing"\nfunc TestInner(t *testing.T) {\n\tfor _, x := range []int{1, 2} {\n\t\tgot, err := Inner(x)\n\t\tif err != nil { t.Fatal(err) }\n\t\tif got == 0 { t.Errorf("bad %d", got) }\n\t\tif got < 0 { t.Log("neg") }\n\t\tif x == 99 { t.Skip("skip") }\n\t}\n}\n',
+			},
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			wantSymbol: "test-matrix:test_inner.py:test_inner|test_outer.py:test_outer",
+			files: {
+				"a.py": "def inner(x: int) -> int:\n    return x + 1\ndef outer(x: int) -> int:\n    return inner(x)\n",
+				"test_outer.py": "from a import outer\ndef test_outer() -> None:\n    for x, want in [(1, 2), (2, 3)]:\n        got = outer(x)\n        assert got >= 0\n        if got != want:\n            raise AssertionError(str(got))\n",
+				"test_inner.py": "from a import inner\ndef test_inner() -> None:\n    for x, want in [(1, 2), (2, 3)]:\n        got = inner(x)\n        assert got >= 0\n        if got != want:\n            raise AssertionError(str(got))\n        if got < 0:\n            assert x < 0\n        if x == 99:\n            assert want > 0\n        if x == 100:\n            continue\n",
+			},
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			wantSymbol: "test-matrix:inner.test.ts:test_inner|outer.test.ts:test_outer",
+			files: {
+				"a.ts": "export function inner(x: number): number { return x + 1; }\nexport function outer(x: number): number { return inner(x); }\n",
+				"outer.test.ts": 'import { outer } from "./a.ts";\ntest("test_outer", () => {\n\tfor (const [x, want] of [[1, 2], [2, 3]]) {\n\t\tconst got = outer(x);\n\t\tif (got !== want) { throw new Error(String(got)); }\n\t}\n});\n',
+				"inner.test.ts": 'import { inner } from "./a.ts";\ntest("test_inner", () => {\n\tfor (const [x, want] of [[1, 2], [2, 3]]) {\n\t\tconst got = inner(x);\n\t\tif (got !== want) { throw new Error(String(got)); }\n\t\tif (got < 0) { console.log(got); }\n\t\tif (x === 99) { continue; }\n\t}\n});\n',
+			},
+		},
+	];
+
+	for (const c of cases) {
+		const dir = mkdtempSync(join(tmpdir(), `matrix-containment-${c.id}-`));
+		try {
+			for (const [name, body] of Object.entries(c.files)) {
+				writeFileSync(join(dir, name), body, "utf8");
+			}
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			const report = await c.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			const hit = report.ruleFindings.find(f => f.rule === "duplicate-test-matrix" && f.symbol === c.wantSymbol);
+			assert.ok(hit, `${c.id}: expected ${c.wantSymbol}, got=${JSON.stringify(report.ruleFindings)}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	}
 });

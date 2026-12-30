@@ -1772,7 +1772,14 @@ def _py_matrix_node_token(node: ast.AST, prod_names: set[str]) -> str:
 
 
 def _py_test_matrix_tokens(fn: ast.FunctionDef | ast.AsyncFunctionDef, prod_names: set[str]) -> list[str]:
-    return [tok for n in ast.walk(fn) if (tok := _py_matrix_node_token(n, prod_names))]
+    out: list[str] = []
+    stack: list[ast.AST] = [fn]
+    while stack:
+        node = stack.pop()
+        if tok := _py_matrix_node_token(node, prod_names):
+            out.append(tok)
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+    return out
 
 
 def _py_reaches(start: int, target: int, prod_callees: dict[int, set[int]]) -> bool:
