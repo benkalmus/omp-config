@@ -251,11 +251,12 @@ func writeGitFilesBatch(repoTop string, entries []gitBatchEntry) error {
 		return err
 	}
 	readErr := drainGitBatch(bufio.NewReader(stdout), entries)
-	waitErr := cmd.Wait()
 	if readErr != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		return readErr
 	}
-	return waitErr
+	return cmd.Wait()
 }
 
 func readGitBatchBlob(r *bufio.Reader, spec string) ([]byte, error) {

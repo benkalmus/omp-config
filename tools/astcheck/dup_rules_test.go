@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -235,5 +236,35 @@ func DistinctLoops(xs, ys []string, f, g func(string)) {
 	}
 	if gotNeg {
 		t.Fatalf("unexpected A-intra on DistinctLoops, got=%+v", rep.RuleFindings)
+	}
+}
+
+func TestWriteGitFilesBatch_MissingSpecDoesNotDeadlock(t *testing.T) {
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-q")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	large := strings.Repeat("package p\n// padding line for pipe buffer\n", 10000)
+	if err := os.WriteFile(filepath.Join(repo, "big.go"), []byte(large), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "big.go")
+	runGit("commit", "-q", "-m", "init")
+
+	dst := t.TempDir()
+	entries := []gitBatchEntry{
+		{spec: "HEAD:missing.go", dst: filepath.Join(dst, "missing.go")},
+		{spec: "HEAD:big.go", dst: filepath.Join(dst, "big.go")},
+	}
+	err := writeGitFilesBatch(repo, entries)
+	if err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("expected prompt missing error, got=%v", err)
 	}
 }
