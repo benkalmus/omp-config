@@ -316,7 +316,6 @@ func isIncludedGoPath(relPath string) bool {
 	return true
 }
 
-
 func gitStdout(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	out, err := cmd.Output()

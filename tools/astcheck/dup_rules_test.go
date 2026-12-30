@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func analyzeMultiPkgFixture(t *testing.T, files map[string]string, opts dupOptions) Report {
@@ -263,8 +264,16 @@ func TestWriteGitFilesBatch_MissingSpecDoesNotDeadlock(t *testing.T) {
 		{spec: "HEAD:missing.go", dst: filepath.Join(dst, "missing.go")},
 		{spec: "HEAD:big.go", dst: filepath.Join(dst, "big.go")},
 	}
-	err := writeGitFilesBatch(repo, entries)
-	if err == nil || !strings.Contains(err.Error(), "missing") {
-		t.Fatalf("expected prompt missing error, got=%v", err)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- writeGitFilesBatch(repo, entries)
+	}()
+	select {
+	case err := <-errCh:
+		if err == nil || !strings.Contains(err.Error(), "missing") {
+			t.Fatalf("expected prompt missing error, got=%v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("writeGitFilesBatch deadlocked on missing spec")
 	}
 }
