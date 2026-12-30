@@ -539,6 +539,34 @@ test("micro-slicing ratchet blocks new leaf under shrunk caller, allows resized 
 	});
 	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(baseBeforeMove, afterMove)), []);
 
+	// (b4) Removing unrelated Old.parse does NOT exempt a brand-new bare parse leaf under a shrunk caller.
+	const baseWithOldMethod = report({
+		functions: [
+			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
+			fn({ file: "old.go", name: "Old.parse", line: 20, cyclomatic: 3, cognitive: 2 }),
+		],
+	});
+	const afterNewBareLeaf = report({
+		functions: [
+			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
+			fn({ file: "a.go", name: "parse", line: 55, cyclomatic: 2, cognitive: 1 }),
+		],
+		ruleFindings: [
+			{
+				file: "a.go",
+				line: 55,
+				rule: "single-caller-leaf",
+				message: "parse has 1 caller, 4 lines",
+				severity: "commit-hint",
+				symbol: "parse",
+				caller: "handleReq",
+			},
+		],
+	});
+	const blockedDespiteOldMethod = evaluateGateDelta("pkg/a", diffReports(baseWithOldMethod, afterNewBareLeaf));
+	assert.equal(blockedDespiteOldMethod.length, 1);
+	assert.equal(blockedDespiteOldMethod[0].severity, "universal");
+
 	// (c) New leaf under brand-new functions.added caller does NOT block.
 	const newCallerLeaf = report({
 		functions: [
