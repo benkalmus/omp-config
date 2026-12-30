@@ -121,3 +121,15 @@ test("detects body-only edits in Python multi-line signatures and TS destructure
 	const tsDiff = diffTestCases(extractTestCases("a.test.ts", tsBefore), extractTestCases("a.test.ts", tsAfter));
 	assert.deepEqual(tsDiff.edited, ["destructured", "options-obj"]);
 });
+
+test("handles Python trailing-comment headers and TS regex literals with escaped parens", () => {
+	const pyBefore = `def test_a():  # trailing comment\n    assert 1 == 1\n\ndef test_b():\n    assert 2 == 2\n`;
+	const pyAfter = `def test_a():  # trailing comment\n    assert 1 == 1\n\ndef test_b():\n    assert 2 == 3\n`;
+	const pyDiff = diffTestCases(extractTestCases("test_c.py", pyBefore), extractTestCases("test_c.py", pyAfter));
+	assert.deepEqual(pyDiff.edited, ["test_b"]);
+
+	const tsBefore = `test("regex-paren", () => { assert.match(x, /foo\\(/); });\ntest("second", () => { assert.equal(1, 1); });\n`;
+	const tsAfter = `test("regex-paren", () => { assert.match(x, /foo\\(/); });\ntest("second", () => { assert.equal(1, 2); });\n`;
+	const tsDiff = diffTestCases(extractTestCases("r.test.ts", tsBefore), extractTestCases("r.test.ts", tsAfter));
+	assert.deepEqual(tsDiff.edited, ["second"]);
+});
