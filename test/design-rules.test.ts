@@ -508,7 +508,7 @@ test("dup-code severity ratchet: advisory->error blocks and error->advisory pass
 	assert.deepEqual(diffReports(errorPair, advisoryPair).added_rule_findings, []);
 });
 
-test("dup-code A-exact catches verbatim short helpers in Python and TS without flagging trivial getters", () => {
+test("dup-code exact-body catches verbatim short helpers in Python and TS without flagging trivial getters", () => {
 	const pyRep = runPycheck({
 		"a.py": [
 			"def normalize_path(p: str) -> str:",
@@ -527,7 +527,7 @@ test("dup-code A-exact catches verbatim short helpers in Python and TS without f
 	const pyExact = pyRep.ruleFindings.filter(f => f.rule === "dup-code");
 	assert.deepEqual(
 		pyExact.map(f => ({ source: f.source, severity: f.severity, symbol: f.symbol, value: f.value })),
-		[{ source: "pycheck:dup-code:A-exact", severity: "error", symbol: "pair:clean_path|normalize_path", value: 2 }],
+		[{ source: "pycheck:dup-code:exact-body", severity: "error", symbol: "pair:clean_path|normalize_path", value: 2 }],
 	);
 
 	const tsRep = runTscheck({
@@ -548,6 +548,6 @@ test("dup-code A-exact catches verbatim short helpers in Python and TS without f
 	const tsExact = tsRep.ruleFindings.filter(f => f.rule === "dup-code");
 	assert.deepEqual(
 		tsExact.map(f => ({ source: f.source, severity: f.severity, symbol: f.symbol, value: f.value })),
-		[{ source: "tscheck:dup-code:A-exact", severity: "error", symbol: "pair:cleanPath|normalizePath", value: 2 }],
+		[{ source: "tscheck:dup-code:exact-body", severity: "error", symbol: "pair:cleanPath|normalizePath", value: 2 }],
 	);
 });

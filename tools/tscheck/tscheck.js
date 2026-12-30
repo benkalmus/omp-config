@@ -1951,7 +1951,8 @@ function collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit) {
         };
         countB(n.body);
         if (eLine - sLine + 1 <= 6 && branches <= 1) {
-          findings.push({ file, line: sLine, rule: "single-caller-leaf", message: `unexported ${n.name.text} has 1 caller, ${eLine - sLine + 1} lines, <= 1 branch; consider inlining instead of micro-slicing`, source: "tscheck:single-caller-leaf", severity: "commit-hint" });
+          const [caller] = callers.get(n.name.text);
+          findings.push({ file, line: sLine, rule: "single-caller-leaf", message: `unexported ${n.name.text} has 1 caller, ${eLine - sLine + 1} lines, <= 1 branch; consider inlining instead of micro-slicing`, source: "tscheck:single-caller-leaf", severity: "commit-hint", symbol: n.name.text, caller });
         }
       }
       ts.forEachChild(n, walk);
@@ -2143,12 +2144,12 @@ function indexTsDupFuncs(prodMods, stripUnit) {
 
 function evalTsFuncPair(a, b) {
   if (a.exactBody && a.exactBody === b.exactBody) {
-    return makeTsDupFinding(a.file, a.line, "error:A-exact", a.name, b.name, `exact duplicate function body: ${a.name} (${a.file}) and ${b.name} (${b.file})`);
+    return makeTsDupFinding(a.file, a.line, "error:exact-body", a.name, b.name, `exact duplicate function body: ${a.name} (${a.file}) and ${b.name} (${b.file})`);
   }
   if (a.grams.size === 0 || b.grams.size === 0) return null;
   const tStat = tsSetStats(a.grams, b.grams);
   if (tStat.jaccard >= 0.45 && tsSetStats(a.callees, b.callees).inter >= 1) {
-    return makeTsDupFinding(a.file, a.line, "advisory:A-whole", a.name, b.name, `duplicated function logic: ${a.name} (${a.file}) and ${b.name} (${b.file}) share 3-gram jaccard=${tStat.jaccard.toFixed(2)}`);
+    return makeTsDupFinding(a.file, a.line, "advisory:similar-function", a.name, b.name, `duplicated function logic: ${a.name} (${a.file}) and ${b.name} (${b.file}) share 3-gram jaccard=${tStat.jaccard.toFixed(2)}`);
   }
   return null;
 }
@@ -2210,7 +2211,7 @@ function evalTsFieldPair(a, b) {
   const nonMeta = [...a.fields].filter((k) => b.fields.has(k) && !TS_META_FIELDS.has(k)).length;
   const st = tsSetStats(a.fields, b.fields);
   if (nonMeta < 2 || st.jaccard < 0.60) return null;
-  const sig = a.kind === "error" ? "error:C-error" : "error:C-struct";
+  const sig = a.kind === "error" ? "error:duplicate-error" : "error:duplicate-struct";
   return makeTsDupFinding(a.file, a.line, sig, a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share field jaccard=${st.jaccard.toFixed(2)}`);
 }
 
@@ -2236,12 +2237,12 @@ function evalTsTypePair(a, b) {
   if (a.kind === "iface" || a.kind === "mock") {
     const st = tsSetStats(a.methods, b.methods);
     if (st.overlap < 0.70 || st.inter < 2) return null;
-    return makeTsDupFinding(a.file, a.line, a.kind === "iface" ? "error:C-iface" : "error:C-mock", a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} methods`);
+    return makeTsDupFinding(a.file, a.line, a.kind === "iface" ? "error:duplicate-interface" : "error:duplicate-mock", a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} methods`);
   }
   if (a.kind === "enum") {
     const st = tsSetStats(a.fields, b.fields);
     if (st.overlap < 0.70 || st.inter < 2) return null;
-    return makeTsDupFinding(a.file, a.line, "error:C-enum", a.name, b.name, `duplicated enum: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} values`);
+    return makeTsDupFinding(a.file, a.line, "error:duplicate-enum", a.name, b.name, `duplicated enum: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} values`);
   }
   return evalTsFieldPair(a, b);
 }

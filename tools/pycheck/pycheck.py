@@ -1093,13 +1093,15 @@ def _py_func_caller_sets(prod_trees: list[tuple[str, ast.AST]]) -> dict[str, set
 
 
 def _py_eval_leaf_fn(rel: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, callers: dict[str, set[str]]) -> dict[str, object] | None:
-    if not _py_is_private_name(fn.name) or len(callers.get(fn.name, ())) != 1:
+    fn_callers = callers.get(fn.name, ())
+    if not _py_is_private_name(fn.name) or len(fn_callers) != 1:
         return None
     lines = (fn.end_lineno or fn.lineno) - fn.lineno + 1
     branches = sum(1 for sub in ast.walk(fn) if isinstance(sub, (ast.If, ast.For, ast.AsyncFor, ast.While)))
     if lines > 6 or branches > 1:
         return None
-    return {"file": rel, "line": fn.lineno, "rule": "single-caller-leaf", "message": f"private {fn.name} has 1 caller, {lines} lines, <= 1 branch; consider inlining instead of micro-slicing", "source": "pycheck:single-caller-leaf", "severity": "commit-hint"}
+    sole_caller = next(iter(fn_callers))
+    return {"file": rel, "line": fn.lineno, "rule": "single-caller-leaf", "message": f"private {fn.name} has 1 caller, {lines} lines, <= 1 branch; consider inlining instead of micro-slicing", "source": "pycheck:single-caller-leaf", "severity": "commit-hint", "symbol": fn.name, "caller": sole_caller}
 
 
 def _py_collect_single_caller_leaves(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
@@ -1234,11 +1236,11 @@ def _py_collect_large_string_literals(corpus: Corpus, selected_set: set[Path]) -
 _PY_DUP_NOISE = {"len", "str", "int", "float", "bool", "list", "dict", "set", "tuple", "range", "isinstance", "print", "sorted", "enumerate", "zip", "min", "max", "sum", "any", "all", "walk", "iter_child_nodes", "get", "add", "append", "extend", "items", "keys", "values", "id"}
 _PY_META_FIELDS = {"name", "file", "line", "id"}
 _PY_DUP_SIGNALS = {
-    "iface": "error:C-iface",
-    "mock": "error:C-mock",
-    "enum": "error:C-enum",
-    "error": "error:C-error",
-    "struct": "error:C-struct",
+    "iface": "error:duplicate-interface",
+    "mock": "error:duplicate-mock",
+    "enum": "error:duplicate-enum",
+    "error": "error:duplicate-error",
+    "struct": "error:duplicate-struct",
 }
 
 
@@ -1335,9 +1337,9 @@ def _py_index_dup_funcs(prod_trees: list[tuple[str, ast.AST]]) -> list[_PyDupFun
 
 def _py_eval_func_pair(a: _PyDupFunc, b: _PyDupFunc) -> dict[str, object] | None:
     if a.exact_body and a.exact_body == b.exact_body:
-        return _py_make_dup(a.file, a.line, "error:A-exact", a.name, b.name, f"exact duplicate function body: {a.name} ({a.file}) and {b.name} ({b.file})")
+        return _py_make_dup(a.file, a.line, "error:exact-body", a.name, b.name, f"exact duplicate function body: {a.name} ({a.file}) and {b.name} ({b.file})")
     if a.grams and b.grams and _py_jaccard(a.grams, b.grams) >= 0.45 and _py_overlap(a.callees, b.callees)[1] >= 1:
-        return _py_make_dup(a.file, a.line, "advisory:A-whole", a.name, b.name, f"duplicated function logic: {a.name} ({a.file}) and {b.name} ({b.file})")
+        return _py_make_dup(a.file, a.line, "advisory:similar-function", a.name, b.name, f"duplicated function logic: {a.name} ({a.file}) and {b.name} ({b.file})")
     return None
 
 

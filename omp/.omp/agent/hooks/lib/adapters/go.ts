@@ -167,6 +167,7 @@ function mapReport(parsed: RawReport): QualityReport {
 		source: item.source,
 		severity: item.severity,
 		symbol: item.symbol,
+		caller: item.caller,
 		value: item.value,
 	}));
 	return {
