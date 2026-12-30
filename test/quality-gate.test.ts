@@ -377,3 +377,33 @@ test("blocks chained git add with non-leading cd or shell variable expansion", a
 		}
 	}
 });
+
+test("pauses once on removed or edited test cases (including deleted test files) and allows retry", async () => {
+	const before = `package a\nimport "testing"\nfunc TestKeep(t *testing.T) {}\nfunc TestDrop(t *testing.T) {}\n`;
+	const after = `package a\nimport "testing"\nfunc TestKeep(t *testing.T) { _ = 1 }\n`;
+	const repo = initRepo({ "pkg/a/a_test.go": before });
+	try {
+		stageRepoFile(repo, "pkg/a/a_test.go", after);
+		const { pi, handlers } = makePi({
+			astcheck: () => ({ code: 0, stdout: JSON.stringify(astReport()), stderr: "" }),
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		const first = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(first?.block, true);
+		assert.match(first?.reason ?? "", /Test-case change check \(one-shot confirmation\): removed \(1\): TestDrop; edited \(1\): TestKeep/);
+
+		// Identical retry passes through (no deadlock).
+		const retry = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(retry, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

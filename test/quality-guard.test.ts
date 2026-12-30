@@ -214,3 +214,21 @@ test("caches HEAD baseline at same HEAD and invalidates on new commit", async ()
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("emits advisory NOTE when a table-driven Go test case is dropped or edited", async () => {
+	const before = `package a\nimport "testing"\nfunc TestF(t *testing.T) {\n\ttests := []struct{ name string; want int }{\n\t\t{ name: "keep-row", want: 1 },\n\t\t{ name: "drop-row", want: 2 },\n\t}\n\t_ = tests\n}\n`;
+	const after = `package a\nimport "testing"\nfunc TestF(t *testing.T) {\n\ttests := []struct{ name string; want int }{\n\t\t{ name: "keep-row", want: 9 },\n\t}\n\t_ = tests\n}\n`;
+	const repo = initRepo({ "pkg/a/foo_test.go": before });
+	try {
+		const { pi, handlers } = makePi();
+		astcheckGuard(pi as never);
+		writeRepoFile(repo, "pkg/a/foo_test.go", after);
+		const res = (await handlers.get("tool_result")!(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo_test.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(res?.additionalContext ?? "", /NOTE pkg\/a\/foo_test\.go: test cases changed vs HEAD \(removed \(1\): drop-row; edited \(2\): TestF, keep-row\)/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

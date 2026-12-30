@@ -5,6 +5,7 @@ import { adapterForPath, type LanguageAdapter } from "../lib/adapters.ts";
 import { guardViolations, type QualityReport, type ReferenceCorpus } from "../lib/quality.ts";
 import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
+import { diffTestCases, extractTestCases, formatTestCaseDiff } from "../lib/test-cases.ts";
 
 // Split so edit-tool header sanitization cannot insert U+200B into the literal prefix.
 const EDIT_OPEN_PREFIX = "@" + "@:open ";
@@ -12,6 +13,7 @@ const EDIT_OPEN_PREFIX = "@" + "@:open ";
 interface BaselineResult {
 	base: QualityReport | null;
 	baseLines?: number;
+	baseSrc?: string;
 	error?: string;
 }
 
@@ -90,7 +92,8 @@ async function analyzeHeadBase(
 	const baseUnitDir = join(snapshotRoot, ...unitRel.split("/"));
 	const baseFile = join(baseUnitDir, targetBase);
 	if (!existsSync(baseFile)) return { base: null };
-	const baseLines = countLines(readFileSync(baseFile, "utf8"));
+	const baseSrc = readFileSync(baseFile, "utf8");
+	const baseLines = countLines(baseSrc);
 	try {
 		const base = await adapter.analyze(pi, {
 			unitDir: baseUnitDir,
@@ -100,7 +103,7 @@ async function analyzeHeadBase(
 			referenceRoot: fullCorpus ? snapshotRoot : undefined,
 			referenceCorpus,
 		});
-		return { base, baseLines };
+		return { base, baseLines, baseSrc };
 	} catch (err) {
 		return { base: null, error: errorMessage(err) };
 	}
@@ -243,9 +246,22 @@ async function processEditedPath(pi: ExtensionAPI, cwd: string, rel: string): Pr
 		return `ERROR ${rel}: HEAD baseline failed (${baseline.error}); skipping diff check`;
 	}
 
+	const src = readFileSync(realAbs, "utf8");
 	const violations = guardViolations(baseline.base, current, isTestFile);
-	if (violations.length === 0) return null;
-	return violationNote(rel, baseline, current, isTestFile, readFileSync(realAbs, "utf8"), violations);
+	const parts: string[] = [];
+	if (violations.length > 0) {
+		parts.push(violationNote(rel, baseline, current, isTestFile, src, violations));
+	}
+	const tcNote = isTestFile ? testCaseNote(rel, baseline.baseSrc, src) : null;
+	if (tcNote) parts.push(tcNote);
+	return parts.length > 0 ? parts.join("\n- ") : null;
+}
+
+function testCaseNote(rel: string, baseSrc: string | undefined, src: string): string | null {
+	if (baseSrc === undefined) return null;
+	const tcSummary = formatTestCaseDiff(diffTestCases(extractTestCases(rel, baseSrc), extractTestCases(rel, src)));
+	if (!tcSummary) return null;
+	return `NOTE ${rel}: test cases changed vs HEAD (${tcSummary}) — double-check that every removed or edited test case is intentional and behavior is still covered`;
 }
 
 export default function astcheckGuard(pi: ExtensionAPI): void {

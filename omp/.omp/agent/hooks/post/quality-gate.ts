@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import {
+	adapterForPath,
 	isHandledPath,
 	listAdapters,
 	type LanguageAdapter,
@@ -18,6 +19,7 @@ import {
 	type QualityDelta,
 } from "../lib/quality.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
+import { diffTestCases, extractTestCases, formatTestCaseDiff, type TestCaseEntry } from "../lib/test-cases.ts";
 import { isAdvisoryCategory } from "../lib/quality.ts";
 import {
 	canonicalize,
@@ -181,7 +183,7 @@ async function listGitFiles(
 	stagedOnly: boolean,
 ): Promise<{ files: string[]; error?: string }> {
 	const args = stagedOnly
-		? ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]
+		? ["diff", "--cached", "--name-only", "--diff-filter=ACMRD"]
 		: ["status", "--porcelain", "--untracked-files=all"];
 	const res = await pi.exec("git", args, { cwd: repoRoot }).catch(err => ({
 		code: 1,
@@ -253,16 +255,79 @@ async function listTouchedUnits(
 	targetDir: string,
 	stagedOnly: boolean,
 	scopedAddPaths: string[] | null,
-): Promise<{ units: TouchedUnit[]; error?: string }> {
+): Promise<{ units: TouchedUnit[]; files: string[]; error?: string }> {
 	if (scopedAddPaths && scopedAddPaths.length > 0) {
 		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths);
-		return { units: sortUnits(scoped.units), error: scoped.error };
+		if (scoped.error) return { units: [], files: [], error: scoped.error };
+		const staged = await listGitFiles(pi, canonicalize(repoRoot), true);
+		const dirty = await listGitFiles(pi, canonicalize(repoRoot), false);
+		const files = [...new Set([...staged.files, ...dirty.files])];
+		return { units: sortUnits(scoped.units), files };
 	}
 	const listed = await listGitFiles(pi, repoRoot, stagedOnly);
-	if (listed.error) return { units: [], error: listed.error };
+	if (listed.error) return { units: [], files: [], error: listed.error };
 	const units = new Map<string, TouchedUnit>();
 	addUnits(units, listed.files);
-	return { units: sortUnits(units) };
+	return { units: sortUnits(units), files: listed.files };
+}
+
+function isHandledTestFile(repoRel: string): boolean {
+	const adapter = adapterForPath(repoRel);
+	if (!adapter) return false;
+	const base = repoRel.includes("/") ? repoRel.slice(repoRel.lastIndexOf("/") + 1) : repoRel;
+	return adapter.isTestFile(base);
+}
+
+async function readGitObject(pi: ExtensionAPI, repoRoot: string, spec: string): Promise<string | null> {
+	const res = await pi.exec("git", ["show", spec], { cwd: repoRoot }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	return res.code === 0 ? res.stdout : null;
+}
+
+async function readCurrentTestSource(pi: ExtensionAPI, repoRoot: string, rel: string, stagedOnly: boolean): Promise<string | null> {
+	if (stagedOnly) return readGitObject(pi, repoRoot, `:${rel}`);
+	const abs = join(repoRoot, ...rel.split("/"));
+	return existsSync(abs) ? readFileSync(abs, "utf8") : null;
+}
+
+async function collectCommitTestCaseDiff(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	files: string[],
+	stagedOnly: boolean,
+): Promise<{ summary: string; signature: string } | null> {
+	const testFiles = files.filter(isHandledTestFile);
+	if (testFiles.length === 0) return null;
+	const beforeAll: TestCaseEntry[] = [];
+	const afterAll: TestCaseEntry[] = [];
+	for (const rel of testFiles) {
+		const baseSrc = await readGitObject(pi, repoRoot, `HEAD:${rel}`);
+		if (baseSrc !== null) beforeAll.push(...extractTestCases(rel, baseSrc));
+		const curSrc = await readCurrentTestSource(pi, repoRoot, rel, stagedOnly);
+		if (curSrc !== null) afterAll.push(...extractTestCases(rel, curSrc));
+	}
+	const diff = diffTestCases(beforeAll, afterAll);
+	const summary = formatTestCaseDiff(diff);
+	if (!summary) return null;
+	return { summary, signature: `${diff.removed.join(",")}|${diff.edited.join(",")}` };
+}
+
+async function checkTestCasePause(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	listed: { files: string[]; error?: string },
+	stagedOnly: boolean,
+	mode: GateMode,
+	confirmedTestSig: string | null,
+): Promise<{ signature: string; reason: string } | null> {
+	if (listed.error || mode === "advisory") return null;
+	const tcCheck = await collectCommitTestCaseDiff(pi, repoRoot, listed.files, stagedOnly);
+	if (!tcCheck || tcCheck.signature === confirmedTestSig) return null;
+	return {
+		signature: tcCheck.signature,
+		reason:
+			`${GATE_TAG} Test-case change check (one-shot confirmation): ${tcCheck.summary}\n` +
+			`Verify that every removed or edited test case is intentional and behavior is still covered, then retry git commit.`,
+	};
 }
 
 function collectSpecs(units: TouchedUnit[], repoRoot: string): UnitSnapshotSpec[] {
@@ -393,6 +458,7 @@ async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<str
 export default function qualityGate(pi: ExtensionAPI): void {
 	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE || process.env.OMP_GO_GATE_MODE || "") ?? "strict";
 	let pendingAdvisory: string | null = null;
+	let confirmedTestSig: string | null = null;
 
 	pi.registerCommand("gate", {
 		description: "Configure pre-commit quality gate: /gate [advisory|strict|refactor|off|status]",
@@ -414,6 +480,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async () => {
 		pendingAdvisory = null;
+		confirmedTestSig = null;
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
@@ -432,7 +499,6 @@ export default function qualityGate(pi: ExtensionAPI): void {
 			if (listed.units.length === 0) return;
 			const { findings: unitFindings, reports } = await analyzeCommit(pi, repoRoot, listed.units, stagedOnly);
 			findings = [...unitFindings, ...evaluateCombinedRefactorDelta(reports)];
-			if (findings.length === 0) return;
 		}
 
 		const summary = formatFindings(findings);
@@ -445,7 +511,15 @@ export default function qualityGate(pi: ExtensionAPI): void {
 				reason: `${GATE_TAG} Blocked git commit in "${mode}" mode:\n${summary}\n${tail}`,
 			};
 		}
-		pendingAdvisory = `${GATE_TAG} Advisory findings (mode=${mode}):\n${summary}`;
+		const tcPause = await checkTestCasePause(pi, repoRoot, listed, stagedOnly, mode, confirmedTestSig);
+		if (tcPause) {
+			confirmedTestSig = tcPause.signature;
+			return { block: true, reason: tcPause.reason };
+		}
+		confirmedTestSig = null;
+		if (findings.length > 0) {
+			pendingAdvisory = `${GATE_TAG} Advisory findings (mode=${mode}):\n${summary}`;
+		}
 	});
 
 	pi.on("tool_result", async event => {
