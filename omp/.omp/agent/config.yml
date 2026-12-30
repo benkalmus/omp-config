@@ -112,6 +112,9 @@ compaction:
   thresholdPercent: 70
   modelThresholdsEnabled: true
   modelThresholds:
+    "llama-cpp/muse-glimmer-1.5-llamacpp": "75%"
+    "llama-cpp/muse-glimmer-1.5-ora": "75%"
+    "llama-cpp/muse-glimmer-1.5-iq3s": "75%"
     "llama-cpp/*": "85%"
     "openrouter/deepseek/deepseek-v4*": "50%"
     "openrouter/~deepseek/deepseek-v4*": "50%"
@@ -131,7 +134,7 @@ hindsight:
 power:
   sleepPrevention: off
 modelPresets:
-  deepseek:
+  deepseek-1214:
     modelRoles:
       default: openrouter/deepseek/deepseek-v4.1-flash-1214
       slow: openrouter/deepseek/deepseek-v4.1-flash-1214
@@ -140,7 +143,17 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
+  deepseek-1017:
+    modelRoles:
+      default: openrouter/deepseek/deepseek-v4.1-flash-1017
+      slow: openrouter/deepseek/deepseek-v4.1-flash-1017
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: "openrouter/thinkingmachines/inkling-2-small"
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: high
   gemini4:
     modelRoles:
       default: openrouter/google/gemini-4-hydrogen
@@ -150,7 +163,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   local-qwen4-strata:
     modelRoles:
       default: llama-cpp/qwen4-unbound-strata
@@ -160,7 +173,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   local-inkling2mini-strata:
     modelRoles:
       default: llama-cpp/inkling2mini-strata
@@ -170,7 +183,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   local-tess-strata:
     modelRoles:
       default: llama-cpp/tess-4.5-strata
@@ -180,7 +193,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   local-tess-strata-fully-local:
     modelRoles:
       default: llama-cpp/tess-4.5-strata
@@ -190,7 +203,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   local-tess-strata-text:
     modelRoles:
       default: llama-cpp/tess-4.5-strata-text
@@ -200,7 +213,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: llama-cpp/tess-4.5-strata
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   local-muse-glimmer-strata:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-strata
@@ -210,7 +223,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   muse-strata-fast-decode-w-fallback:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-strata
@@ -220,7 +233,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   muse-llama-fast-decode-w-fallback:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-llamacpp
@@ -230,7 +243,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   muse-llama-best-bench-w-fallback:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-ora
@@ -240,7 +253,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   muse-llama-second-bench-w-fallback:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-iq3s
@@ -250,7 +263,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   local-flint-1.1-polystrata:
     modelRoles:
       default: llama-cpp/flint-1.1-polystrata
@@ -260,7 +273,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   openai:
     modelRoles:
       default: openrouter/deepseek/deepseek-v4.1-flash-1214
@@ -270,7 +283,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   qwen4-local-w-fallback:
     modelRoles:
       default: llama-cpp/qwen4-unbound-strata
@@ -280,7 +293,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   qwen4-local-llamacpp-w-fallback:
     modelRoles:
       default: llama-cpp/qwen4-unbound-llamacpp
@@ -290,7 +303,7 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   qwen4-main-deepseek-task:
     modelRoles:
       default: llama-cpp/qwen4-unbound-strata
@@ -300,7 +313,7 @@ modelPresets:
       task: openrouter/deepseek/deepseek-v4.1-flash-1214
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: auto
+    defaultThinkingLevel: high
   inkling:
     modelRoles:
       default: openrouter/thinkingmachines/inkling-2-small:auto
@@ -310,10 +323,10 @@ modelPresets:
       task: "@default"
       plan: "@slow"
       vision: "openrouter/thinkingmachines/inkling-2-small:auto"
-    defaultThinkingLevel: auto
-defaultThinkingLevel: auto
+    defaultThinkingLevel: high
+defaultThinkingLevel: high
 colorBlindMode: false
-modelPreset: inkling
+modelPreset: muse-llama-best-bench-w-fallback
 magicKeywords:
   chillax: true
 tts:
