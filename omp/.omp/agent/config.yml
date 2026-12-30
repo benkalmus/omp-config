@@ -112,11 +112,11 @@ compaction:
   thresholdPercent: 70
   modelThresholdsEnabled: true
   modelThresholds:
-    "llama-cpp/muse-glimmer-1.5-llamacpp": "85%"
-    "llama-cpp/muse-glimmer-1.5-ora": "85%"
-    "llama-cpp/muse-glimmer-1.5-iq3s": "85%"
-    "llama-cpp/qwen3.5-4b-advisor": "80%"
-    "llama-cpp/*": "85%"
+    "llama-cpp/muse-glimmer-1.5-llamacpp-parallel2": "90%"
+    "llama-cpp/muse-glimmer-1.5-ora-parallel2": "90%"
+    "llama-cpp/muse-glimmer-1.5-iq3s-parallel2": "90%"
+    "llama-cpp/qwen3.5-4b-advisor-single": "80%"
+    "llama-cpp/*": "90%"
     "openrouter/deepseek/deepseek-v4*": "50%"
     "openrouter/~deepseek/deepseek-v4*": "50%"
     "deepseek/deepseek-v4*": "50%"
@@ -168,8 +168,8 @@ modelPresets:
     defaultThinkingLevel: high
   local-qwen4-strata:
     modelRoles:
-      default: llama-cpp/qwen4-unbound-strata
-      slow: llama-cpp/qwen4-unbound-strata
+      default: llama-cpp/qwen4-unbound-strata-single
+      slow: llama-cpp/qwen4-unbound-strata-single
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -178,8 +178,8 @@ modelPresets:
     defaultThinkingLevel: high
   local-inkling2mini-strata:
     modelRoles:
-      default: llama-cpp/inkling2mini-strata
-      slow: llama-cpp/inkling2mini-strata
+      default: llama-cpp/inkling2mini-strata-single
+      slow: llama-cpp/inkling2mini-strata-single
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -188,8 +188,8 @@ modelPresets:
     defaultThinkingLevel: high
   local-tess-strata:
     modelRoles:
-      default: llama-cpp/tess-4.5-strata
-      slow: llama-cpp/tess-4.5-strata
+      default: llama-cpp/tess-4.5-strata-single
+      slow: llama-cpp/tess-4.5-strata-single
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -198,28 +198,28 @@ modelPresets:
     defaultThinkingLevel: high
   local-tess-strata-fully-local:
     modelRoles:
-      default: llama-cpp/tess-4.5-strata
-      slow: llama-cpp/tess-4.5-strata
+      default: llama-cpp/tess-4.5-strata-single
+      slow: llama-cpp/tess-4.5-strata-single
       smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: llama-cpp/qwen3.5-4b-advisor
+      advisor: llama-cpp/qwen3.5-4b-advisor-single
       task: "@default"
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: high
   local-tess-strata-text:
     modelRoles:
-      default: llama-cpp/tess-4.5-strata-text
-      slow: llama-cpp/tess-4.5-strata-text
+      default: llama-cpp/tess-4.5-strata-text-single
+      slow: llama-cpp/tess-4.5-strata-text-single
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
       plan: "@slow"
-      vision: llama-cpp/tess-4.5-strata
+      vision: llama-cpp/tess-4.5-strata-single
     defaultThinkingLevel: high
   local-muse-glimmer-strata:
     modelRoles:
-      default: llama-cpp/muse-glimmer-1.5-strata
-      slow: llama-cpp/muse-glimmer-1.5-strata
+      default: llama-cpp/muse-glimmer-1.5-strata-single
+      slow: llama-cpp/muse-glimmer-1.5-strata-single
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -228,8 +228,8 @@ modelPresets:
     defaultThinkingLevel: high
   muse-strata-fast-decode-w-fallback:
     modelRoles:
-      default: llama-cpp/muse-glimmer-1.5-strata
-      slow: llama-cpp/muse-glimmer-1.5-strata
+      default: llama-cpp/muse-glimmer-1.5-strata-single
+      slow: llama-cpp/muse-glimmer-1.5-strata-single
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -238,8 +238,8 @@ modelPresets:
     defaultThinkingLevel: high
   muse-llama-fast-decode-w-fallback:
     modelRoles:
-      default: llama-cpp/muse-glimmer-1.5-llamacpp
-      slow: llama-cpp/muse-glimmer-1.5-llamacpp
+      default: llama-cpp/muse-glimmer-1.5-llamacpp-parallel2
+      slow: llama-cpp/muse-glimmer-1.5-llamacpp-parallel2
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -248,8 +248,8 @@ modelPresets:
     defaultThinkingLevel: high
   muse-llama-best-bench-w-fallback:
     modelRoles:
-      default: llama-cpp/muse-glimmer-1.5-ora
-      slow: llama-cpp/muse-glimmer-1.5-ora
+      default: llama-cpp/muse-glimmer-1.5-ora-parallel2
+      slow: llama-cpp/muse-glimmer-1.5-ora-parallel2
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -258,8 +258,8 @@ modelPresets:
     defaultThinkingLevel: high
   muse-llama-second-bench-w-fallback:
     modelRoles:
-      default: llama-cpp/muse-glimmer-1.5-iq3s
-      slow: llama-cpp/muse-glimmer-1.5-iq3s
+      default: llama-cpp/muse-glimmer-1.5-iq3s-parallel2
+      slow: llama-cpp/muse-glimmer-1.5-iq3s-parallel2
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -268,8 +268,8 @@ modelPresets:
     defaultThinkingLevel: high
   local-flint-1.1-polystrata:
     modelRoles:
-      default: llama-cpp/flint-1.1-polystrata
-      slow: llama-cpp/flint-1.1-polystrata
+      default: llama-cpp/flint-1.1-polystrata-single
+      slow: llama-cpp/flint-1.1-polystrata-single
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -288,8 +288,8 @@ modelPresets:
     defaultThinkingLevel: high
   qwen4-local-w-fallback:
     modelRoles:
-      default: llama-cpp/qwen4-unbound-strata
-      slow: llama-cpp/qwen4-unbound-strata
+      default: llama-cpp/qwen4-unbound-strata-single
+      slow: llama-cpp/qwen4-unbound-strata-single
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -298,8 +298,8 @@ modelPresets:
     defaultThinkingLevel: high
   qwen4-local-llamacpp-w-fallback:
     modelRoles:
-      default: llama-cpp/qwen4-unbound-llamacpp
-      slow: llama-cpp/qwen4-unbound-llamacpp
+      default: llama-cpp/qwen4-unbound-llamacpp-parallel2
+      slow: llama-cpp/qwen4-unbound-llamacpp-parallel2
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"
@@ -308,8 +308,8 @@ modelPresets:
     defaultThinkingLevel: high
   qwen4-main-deepseek-task:
     modelRoles:
-      default: llama-cpp/qwen4-unbound-strata
-      slow: llama-cpp/qwen4-unbound-strata
+      default: llama-cpp/qwen4-unbound-strata-single
+      slow: llama-cpp/qwen4-unbound-strata-single
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: openrouter/deepseek/deepseek-v4.1-flash-1214
