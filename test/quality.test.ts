@@ -272,6 +272,7 @@ test("diffReports pairs same-named anonymous functions by exact metrics before p
 		],
 	});
 	assert.deepEqual(evaluateGateDelta("pkg", diffReports(base, insertedBefore)), []);
+	assert.deepEqual(guardViolations(base, insertedBefore, false), []);
 
 	const grown = report({
 		functions: [
@@ -283,4 +284,5 @@ test("diffReports pairs same-named anonymous functions by exact metrics before p
 	const findings = evaluateGateDelta("pkg", diffReports(base, grown));
 	assert.equal(findings.length, 1);
 	assert.match(findings[0].details?.[0] ?? "", /hook\.ts:20 hook\.<anonymous> \(cyc=14\/10/);
+	assert.deepEqual(guardViolations(base, grown, false), ["hook.ts:20 hook.<anonymous> (cyc=14, cog=12)"]);
 });

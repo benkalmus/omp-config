@@ -404,8 +404,13 @@ export function guardAdvisories(
 }
 
 function productionViolations(base: QualityReport | null, current: QualityReport): string[] {
+	const diff = diffFunctions(base?.functions ?? [], current.functions);
+	const pairs: Array<{ after: FunctionMetric; before?: FunctionMetric }> = [
+		...diff.added.map(after => ({ after })),
+		...diff.changed,
+	].sort((a, b) => a.after.line - b.after.line);
 	return [
-		...functionViolations(current.functions, indexFunctionsByName(base?.functions ?? [])),
+		...pairs.flatMap(pair => metricViolations(pair.after, pair.before)),
 		...newNamedViolations(current.singleUse, new Set((base?.singleUse ?? []).map(s => s.name)), s =>
 			`${s.file}:${s.line} ${s.name} (single-use type with 0 methods and ${s.refs} sig ref; remove one-shot parameter bag or give it cohesive methods)`,
 		),
@@ -413,30 +418,6 @@ function productionViolations(base: QualityReport | null, current: QualityReport
 			`${d.file}:${d.line} ${d.name} (unused private function in unit)`,
 		),
 	];
-}
-
-function indexFunctionsByName(functions: FunctionMetric[]): Map<string, FunctionMetric[]> {
-	const map = new Map<string, FunctionMetric[]>();
-	for (const fn of functions) {
-		const list = map.get(fn.name);
-		if (list) {
-			list.push(fn);
-		} else {
-			map.set(fn.name, [fn]);
-		}
-	}
-	return map;
-}
-
-function functionViolations(functions: FunctionMetric[], baseFuncs: Map<string, FunctionMetric[]>): string[] {
-	const violations: string[] = [];
-	const seen = new Map<string, number>();
-	for (const fn of functions) {
-		const occ = seen.get(fn.name) ?? 0;
-		seen.set(fn.name, occ + 1);
-		violations.push(...metricViolations(fn, baseFuncs.get(fn.name)?.[occ]));
-	}
-	return violations;
 }
 
 function metricViolations(fn: FunctionMetric, prev: FunctionMetric | undefined): string[] {
