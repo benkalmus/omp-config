@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -111,6 +111,7 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 	assert.equal(resolveTargetDir("bash", { command: "cd -P sub && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/sub");
 	assert.equal(resolveTargetDir("bash", { command: "cd -- sub && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/sub");
 	assert.equal(resolveTargetDir("bash", { command: "WT=/tmp/wt1 && git -C \"$WT\" commit -m 'x'" }, "/tmp/base"), "/tmp/wt1");
+	assert.equal(resolveTargetDir("bash", { command: "WT=\"$HOME/sub\" && git -C \"$WT\" commit -m 'x'" }, "/tmp/base"), join(homedir(), "sub"));
 	assert.equal(resolveTargetDir("bash", { command: "cd \"$(pwd)/sub\" && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/sub");
 	assert.deepEqual(extractScopedAddPaths("bash", { command: "git add pkg/a/foo.go && git commit -m 'x'" }), ["pkg/a/foo.go"]);
 	assert.equal(extractScopedAddPaths("bash", { command: "git add -A && git commit -m 'x'" }), null);
@@ -1048,6 +1049,44 @@ test("never spawns git in missing or unresolved commit directories and fails clo
 		)) as { block?: boolean; reason?: string };
 		assert.equal(resolvedVarBlock?.block, true);
 		assert.match(resolvedVarBlock?.reason ?? "", /\+1 new suppression directive/);
+
+		// 5) Unquoted prefix + unset var (WT=.worktrees/$UNSET_BRANCH) with .worktrees/ present on disk must NOT truncate to .worktrees/.
+		mkdirSync(join(repo, ".worktrees"), { recursive: true });
+		calls.length = 0;
+		const partialUnsetBlock = (await toolCall(
+			{ toolName: "bash", input: { command: "WT=.worktrees/$OMP_UNSET_BRANCH_TEST && git -C \"$WT\" commit -m 'x'" } },
+			{ cwd: repo, hasUI: false, ui },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(partialUnsetBlock?.block, true);
+		assert.match(partialUnsetBlock?.reason ?? "", /cannot resolve commit directory "\$WT"/);
+		assert.equal(calls.filter(c => c.cmd === "git").length, 0);
+
+		// 6) Dynamic reassignment (WT=<repo>; WT=$(mktemp -d)) overrides earlier literal and fails closed with zero git spawns.
+		calls.length = 0;
+		const reassignedDynBlock = (await toolCall(
+			{ toolName: "bash", input: { command: `WT="${repo}"; WT=$(mktemp -d) && git -C "$WT" commit -m 'x'` } },
+			{ cwd: repo, hasUI: false, ui },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(reassignedDynBlock?.block, true);
+		assert.match(reassignedDynBlock?.reason ?? "", /cannot resolve commit directory "\$WT"/);
+		assert.equal(calls.filter(c => c.cmd === "git").length, 0);
+
+		// 7) process.env.WT set to a valid repo does NOT leak through inline WT=$(mktemp -d).
+		const prevEnvWt = process.env.WT;
+		process.env.WT = repo;
+		try {
+			calls.length = 0;
+			const envShadowBlock = (await toolCall(
+				{ toolName: "bash", input: { command: "WT=$(mktemp -d) && git -C \"$WT\" commit -m 'x'" } },
+				{ cwd: repo, hasUI: false, ui },
+			)) as { block?: boolean; reason?: string };
+			assert.equal(envShadowBlock?.block, true);
+			assert.match(envShadowBlock?.reason ?? "", /cannot resolve commit directory "\$WT"/);
+			assert.equal(calls.filter(c => c.cmd === "git").length, 0);
+		} finally {
+			if (prevEnvWt === undefined) delete process.env.WT;
+			else process.env.WT = prevEnvWt;
+		}
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
