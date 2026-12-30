@@ -257,6 +257,16 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: high
+  current-or-muse-w-fallback:
+    modelRoles:
+      default: llama-cpp/current-or-muse
+      slow: llama-cpp/current-or-muse
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: high
   muse-llama-second-bench-w-fallback:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-iq3s-parallel2
@@ -301,6 +311,16 @@ modelPresets:
     modelRoles:
       default: llama-cpp/qwen4-unbound-llamacpp-parallel2
       slow: llama-cpp/qwen4-unbound-llamacpp-parallel2
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: high
+  current-or-qwen4-w-fallback:
+    modelRoles:
+      default: llama-cpp/current-or-qwen4
+      slow: llama-cpp/current-or-qwen4
       smol: openrouter/thinkingmachines/inkling-2-mini
       advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
       task: "@default"

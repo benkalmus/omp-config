@@ -252,6 +252,29 @@ providers:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
+    models:
+      - id: current-or-qwen4
+        name: Current or Qwen4
+        reasoning: true
+        input: [text]
+        supportsTools: true
+        contextWindow: 204800
+        maxTokens: 16384
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+      - id: current-or-muse
+        name: Current or Muse
+        reasoning: true
+        input: [text]
+        supportsTools: true
+        contextWindow: 204800
+        maxTokens: 16384
+        thinking:
+          mode: effort
+          efforts: [low, medium, high, xhigh]
+          defaultLevel: high
   shared-speech:
     baseUrl: http://100.64.0.1:8002/v1
     apiKey: speaches-local
