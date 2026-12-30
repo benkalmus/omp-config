@@ -44,6 +44,7 @@ var stdInterfaceMethods = map[string]bool{
 type dupSpan struct {
 	pos, end token.Pos
 	tokens   []string
+	ngrams   map[string]bool
 	callees  map[string]bool
 }
 
@@ -61,14 +62,15 @@ type dupFuncSig struct {
 }
 
 type dupFunc struct {
-	qual  string
-	bare  string
-	recv  string
-	file  string
-	line  int
-	stmts int
-	cyc   int
-	sig   dupFuncSig
+	qual   string
+	bare   string
+	recv   string
+	file   string
+	line   int
+	stmts  int
+	cyc    int
+	ngrams map[string]bool
+	sig    dupFuncSig
 }
 
 type dupStruct struct {
@@ -187,13 +189,14 @@ func (c *dupCorpus) indexFuncDecl(rel string, d *ast.FuncDecl, isTest bool) {
 		}
 	}
 	c.funcs = append(c.funcs, dupFunc{
-		qual:  qual,
-		bare:  d.Name.Name,
-		recv:  recv,
-		file:  rel,
-		line:  c.fset.Position(d.Pos()).Line,
-		stmts: len(d.Body.List),
-		cyc:   calcCyclomatic(d.Body),
+		qual:   qual,
+		bare:   d.Name.Name,
+		recv:   recv,
+		file:   rel,
+		line:   c.fset.Position(d.Pos()).Line,
+		stmts:  len(d.Body.List),
+		cyc:    calcCyclomatic(d.Body),
+		ngrams: dupNgrams(toks, 3),
 		sig: dupFuncSig{
 			tokens:      toks,
 			callees:     callees,
@@ -444,11 +447,7 @@ func evalFuncTokenDup(a, b dupFunc) (RuleFinding, bool) {
 	if areSiblingDelegatingWrappers(a, b) {
 		return RuleFinding{}, false
 	}
-	ga, gb := dupNgrams(a.sig.tokens, 3), dupNgrams(b.sig.tokens, 3)
-	_, interCall := dupOverlap(a.sig.callees, b.sig.callees)
-	if interCall < 1 {
-		return RuleFinding{}, false
-	}
+	ga, gb := a.ngrams, b.ngrams
 	if jTok := dupJaccard(ga, gb); jTok >= 0.42 {
 		msg := fmt.Sprintf("duplicated function logic: %s (%s) and %s (%s) share 3-gram jaccard=%.2f", a.qual, a.file, b.qual, b.file, jTok)
 		return makeDupFinding(a.file, a.line, "advisory:similar-function", a.qual, b.qual, msg), true
@@ -471,6 +470,9 @@ func evalFuncPairDup(a, b dupFunc) (RuleFinding, bool) {
 	if len(a.sig.tokens) < 4 || len(b.sig.tokens) < 4 {
 		return RuleFinding{}, false
 	}
+	if _, interCall := dupOverlap(a.sig.callees, b.sig.callees); interCall < 1 {
+		return RuleFinding{}, false
+	}
 	if f, ok := evalFuncTokenDup(a, b); ok {
 		return f, true
 	}
@@ -485,23 +487,29 @@ func subSpanMatches(ov float64, inter, sc int) bool {
 	return (sc >= 2 && ov >= 0.65 && inter >= 3) || (sc >= 1 && ov >= 0.80 && inter >= 5)
 }
 
+func evalSubSpanPair(sa, sb dupSpan) float64 {
+	if len(sb.ngrams) < 2 || len(sb.callees) == 0 {
+		return 0
+	}
+	_, sc := dupOverlap(sa.callees, sb.callees)
+	if sc < 1 {
+		return 0
+	}
+	ov, inter := dupOverlap(sa.ngrams, sb.ngrams)
+	if subSpanMatches(ov, inter, sc) {
+		return ov
+	}
+	return 0
+}
+
 func bestSubSpanOverlap(saList, sbList []dupSpan) (float64, bool) {
 	best := 0.0
 	for _, sa := range saList {
-		sga := dupNgrams(sa.tokens, 3)
-		if len(sga) < 2 {
+		if len(sa.ngrams) < 2 || len(sa.callees) == 0 {
 			continue
 		}
 		for _, sb := range sbList {
-			sgb := dupNgrams(sb.tokens, 3)
-			if len(sgb) < 2 {
-				continue
-			}
-			_, sc := dupOverlap(sa.callees, sb.callees)
-			if sc < 1 {
-				continue
-			}
-			if ov, inter := dupOverlap(sga, sgb); subSpanMatches(ov, inter, sc) && ov > best {
+			if ov := evalSubSpanPair(sa, sb); ov > best {
 				best = ov
 			}
 		}
@@ -1086,7 +1094,7 @@ func dupExtractSpans(body *ast.BlockStmt) []dupSpan {
 	add := func(pos, end token.Pos, node ast.Node) {
 		t, c, _, _ := dupTokenize(node)
 		if len(t) >= 4 {
-			spans = append(spans, dupSpan{pos: pos, end: end, tokens: t, callees: c})
+			spans = append(spans, dupSpan{pos: pos, end: end, tokens: t, ngrams: dupNgrams(t, 3), callees: c})
 		}
 	}
 	ast.Inspect(body, func(n ast.Node) bool {

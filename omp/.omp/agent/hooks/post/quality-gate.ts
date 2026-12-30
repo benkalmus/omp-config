@@ -800,7 +800,13 @@ async function analyzeCommit(
 			findings.push(...result.findings);
 			reports.push(...result.reports);
 		}
-		const crossDup = await collectCrossPackageGoDupFindings(pi, repoRoot, units, source === "index", referenceConfig);
+		const crossDup = await collectCrossPackageGoDupFindings(
+			pi,
+			{ repoRoot, baseRoot: baseSnapshot.root, currentRoot: currentSnapshot.root },
+			units,
+			source === "index",
+			referenceConfig,
+		);
 		findings.push(...crossDup);
 	} finally {
 		baseSnapshot.cleanup();
@@ -821,19 +827,54 @@ function commonParentDir(dirs: string[]): string {
 	return common.length === 0 ? "." : common.join("/");
 }
 
-function crossPackageGoScanDir(units: TouchedUnit[]): string | null {
-	const goDirs = units.filter(u => u.adapter.id === "go").map(u => u.relDir);
-	if (goDirs.length === 0) return null;
-	if (goDirs.length === 1) {
-		const slash = goDirs[0].lastIndexOf("/");
-		return slash > 0 ? goDirs[0].slice(0, slash) : null;
-	}
-	return commonParentDir(goDirs);
+function isCloseCrossDupLCA(lca: string, goDirs: string[]): boolean {
+	const prefix = lca === "." ? "" : `${lca}/`;
+	return goDirs.every(d => d === lca || (d.startsWith(prefix) && !d.slice(prefix.length).includes("/")));
 }
 
 interface CrossPkgDiffPayload {
 	before_rule_findings?: RuleFinding[];
 	after_rule_findings?: RuleFinding[];
+}
+
+interface CrossPkgRoots {
+	repoRoot: string;
+	baseRoot: string;
+	currentRoot: string;
+}
+
+function crossDupConfigArgs(cfg: QualityReferenceConfig): string[] {
+	const args = [
+		`-dup-interfaces=${cfg.dupInterfaces}`,
+		`-dup-configs=${cfg.dupConfigs}`,
+		`-min-file-cog=${cfg.minNewFileCognitive}`,
+		`-split-file-cog=${cfg.splitFileCognitive}`,
+	];
+	if (cfg.dupInterfaceExcludeDirs.length > 0) args.push("-dup-iface-exclude", cfg.dupInterfaceExcludeDirs.join(","));
+	return args;
+}
+
+async function execAstcheckJson<T>(
+	pi: ExtensionAPI,
+	args: string[],
+	cwd: string,
+	timeout: number,
+): Promise<{ parsed?: T; error?: string }> {
+	let res: { code: number; stdout: string; stderr?: string };
+	try {
+		res = await pi.exec("astcheck", args, { cwd, timeout });
+	} catch (err) {
+		return { error: err instanceof Error ? err.message : String(err) };
+	}
+	if (res.code !== 0 || !res.stdout.trim()) {
+		const detail = (res.stderr || res.stdout || "empty output").trim();
+		return { error: `${detail}; exit=${res.code}` };
+	}
+	try {
+		return { parsed: JSON.parse(res.stdout) as T };
+	} catch {
+		return { error: "returned invalid JSON" };
+	}
 }
 
 async function runCrossPackageAstcheck(
@@ -843,45 +884,73 @@ async function runCrossPackageAstcheck(
 	stagedOnly: boolean,
 	cfg: QualityReferenceConfig,
 ): Promise<{ parsed?: CrossPkgDiffPayload; error?: string }> {
-	const args = [
-		"-dir",
-		lca,
-		"-diff",
-		"HEAD",
-		`-dup-interfaces=${cfg.dupInterfaces}`,
-		`-dup-configs=${cfg.dupConfigs}`,
-		`-min-file-cog=${cfg.minNewFileCognitive}`,
-		`-split-file-cog=${cfg.splitFileCognitive}`,
-	];
+	const args = ["-dir", lca, "-diff", "HEAD", ...crossDupConfigArgs(cfg)];
 	if (stagedOnly) args.push("-staged");
-	if (cfg.dupInterfaceExcludeDirs.length > 0) args.push("-dup-iface-exclude", cfg.dupInterfaceExcludeDirs.join(","));
-	let res: { code: number; stdout: string; stderr?: string };
-	try {
-		res = await pi.exec("astcheck", args, { cwd: repoRoot, timeout: cfg.analysisTimeoutMs });
-	} catch (err) {
-		return { error: err instanceof Error ? err.message : String(err) };
+	return execAstcheckJson<CrossPkgDiffPayload>(pi, args, repoRoot, cfg.analysisTimeoutMs);
+}
+
+async function runSnapshotCrossDup(
+	pi: ExtensionAPI,
+	roots: CrossPkgRoots,
+	lca: string,
+	cfg: QualityReferenceConfig,
+): Promise<{ parsed?: CrossPkgDiffPayload; error?: string }> {
+	const cfgArgs = crossDupConfigArgs(cfg);
+	const baseDir = lca === "." ? roots.baseRoot : join(roots.baseRoot, lca);
+	const curDir = lca === "." ? roots.currentRoot : join(roots.currentRoot, lca);
+	const before = existsSync(baseDir)
+		? await execAstcheckJson<{ rule_findings?: RuleFinding[] }>(pi, ["-dir", baseDir, ...cfgArgs], roots.repoRoot, cfg.analysisTimeoutMs)
+		: { parsed: { rule_findings: [] } };
+	if (before.error) return { error: before.error };
+	const after = existsSync(curDir)
+		? await execAstcheckJson<{ rule_findings?: RuleFinding[] }>(pi, ["-dir", curDir, ...cfgArgs], roots.repoRoot, cfg.analysisTimeoutMs)
+		: { parsed: { rule_findings: [] } };
+	if (after.error) return { error: after.error };
+	return {
+		parsed: {
+			before_rule_findings: before.parsed?.rule_findings ?? [],
+			after_rule_findings: after.parsed?.rule_findings ?? [],
+		},
+	};
+}
+
+function resolveCrossDupLCA(goDirs: string[]): string | null {
+	if (goDirs.length === 0) return null;
+	if (goDirs.length === 1) return goDirs[0].includes("/") ? dirname(goDirs[0]) : null;
+	return commonParentDir(goDirs);
+}
+
+async function runScopedCrossDup(
+	pi: ExtensionAPI,
+	roots: CrossPkgRoots,
+	lca: string,
+	goDirs: string[],
+	stagedOnly: boolean,
+	cfg: QualityReferenceConfig,
+): Promise<{ result: { parsed?: CrossPkgDiffPayload; error?: string }; scopeNotes: GateFinding[] }> {
+	if (isCloseCrossDupLCA(lca, goDirs)) {
+		return { result: await runCrossPackageAstcheck(pi, roots.repoRoot, lca, stagedOnly, cfg), scopeNotes: [] };
 	}
-	if (res.code !== 0 || !res.stdout.trim()) {
-		const detail = (res.stderr || res.stdout || "empty output").trim();
-		return { error: `${detail}; exit=${res.code}` };
-	}
-	try {
-		return { parsed: JSON.parse(res.stdout) as CrossPkgDiffPayload };
-	} catch {
-		return { error: "returned invalid JSON" };
-	}
+	const scopeNotes: GateFinding[] = [{
+		pkg: lca,
+		severity: "advisory",
+		category: "cross-pkg-scope",
+		message: `cross-package dup scan under ${lca} scoped to ${goDirs.length} touched package(s)`,
+	}];
+	return { result: await runSnapshotCrossDup(pi, roots, lca, cfg), scopeNotes };
 }
 
 async function collectCrossPackageGoDupFindings(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	roots: CrossPkgRoots,
 	units: TouchedUnit[],
 	stagedOnly: boolean,
 	cfg: QualityReferenceConfig,
 ): Promise<GateFinding[]> {
-	const lca = crossPackageGoScanDir(units);
+	const goDirs = units.filter(u => u.adapter.id === "go").map(u => u.relDir);
+	const lca = resolveCrossDupLCA(goDirs);
 	if (!lca) return [];
-	const result = await runCrossPackageAstcheck(pi, repoRoot, lca, stagedOnly, cfg);
+	const { result, scopeNotes } = await runScopedCrossDup(pi, roots, lca, goDirs, stagedOnly, cfg);
 	if (result.error || !result.parsed) {
 		return [{ pkg: lca, severity: "universal", message: `cross-package astcheck failed (${result.error ?? "no output"})` }];
 	}
@@ -894,14 +963,17 @@ async function collectCrossPackageGoDupFindings(
 		makeEmpty(onlyDup(result.parsed.after_rule_findings)),
 	).added_rule_findings;
 	const red = added.filter(f => f.severity !== "advisory" && f.severity !== "commit-hint");
-	if (red.length === 0) return [];
-	return [{
-		pkg: lca,
-		severity: "universal",
-		category: "rule",
-		message: `+${red.length} cross-package duplicate(s) under ${lca}`,
-		details: red.slice(0, 6).map(f => `${f.file}:${f.line} ${f.message}`),
-	}];
+	if (red.length === 0) return scopeNotes;
+	return [
+		{
+			pkg: lca,
+			severity: "universal",
+			category: "rule",
+			message: `+${red.length} cross-package duplicate(s) under ${lca}`,
+			details: red.slice(0, 6).map(f => `${f.file}:${f.line} ${f.message}`),
+		},
+		...scopeNotes,
+	];
 }
 
 const MAX_ADVISORY_BLOCKS_PER_SESSION = 1;
@@ -937,7 +1009,7 @@ function maybeBlockAdvisoryReview(
 ): string | null {
 	if (mode === "advisory" || used >= MAX_ADVISORY_BLOCKS_PER_SESSION) return null;
 	const lines = [
-		...findings.filter(f => f.severity === "advisory").map(f => `  - [${f.pkg}] ${f.message}`),
+		...findings.filter(f => f.severity === "advisory" && f.category !== "cross-pkg-scope").map(f => `  - [${f.pkg}] ${f.message}`),
 		...collectCommitHintLines(reports),
 	];
 	if (lines.length < MIN_ADVISORIES_TO_PAUSE) return null;

@@ -911,3 +911,80 @@ test("cross-package Go dup-code with real astcheck binary: blocks new dup, allow
 		rmSync(binDir, { recursive: true, force: true });
 	}
 });
+
+test("cross-package Go dup-code: blocks single-pkg dup under >16-subdir parent and uses snapshot path for distant LCA", async () => {
+	const binDir = mkdtempSync(join(tmpdir(), "astcheck-bin-wide-"));
+	const binPath = join(binDir, "astcheck");
+	const buildRes = runCommand(process.cwd(), "go", ["-C", "tools/astcheck", "build", "-o", binPath, "."]);
+	assert.equal(buildRes.code, 0, `go build astcheck failed: ${buildRes.stderr || buildRes.stdout}`);
+
+	const ifaceStore = [
+		"type Store interface {",
+		"\tGet(key string) (string, error)",
+		"\tPut(key, val string) error",
+		"\tDelete(key string) error",
+		"}",
+	].join("\n");
+	const initFiles: Record<string, string> = {
+		"go.mod": "module example.com/wide\n\ngo 1.22\n",
+		"compositions/sub18/store.go": `package sub18\n\n${ifaceStore}\n`,
+		"compositions/sub01/a.go": "package sub01\n\nfunc Hello() string { return \"hi\" }\n",
+		"compositions/sub01/a_test.go": "package sub01\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) { _ = Hello() }\n",
+		"modules/pkg/qpv2/q.go": `package qpv2\n\n${ifaceStore}\n`,
+		"modules/services/reducer/ext/e.go": "package ext\n\nfunc Run() string { return \"ok\" }\n",
+		"modules/services/reducer/ext/e_test.go": "package ext\n\nimport \"testing\"\n\nfunc TestRun(t *testing.T) { _ = Run() }\n",
+	};
+	for (let i = 2; i <= 17; i++) {
+		const id = String(i).padStart(2, "0");
+		initFiles[`compositions/sub${id}/p.go`] = `package sub${id}\n\nfunc V${id}() int { return ${i} }\n`;
+	}
+	const repo = initRepo(initFiles);
+	try {
+		const astCalls: string[][] = [];
+		const { pi, handlers } = makePi({
+			astcheck: (args, cwd) => {
+				astCalls.push(args);
+				return runCommand(cwd, binPath, args);
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const toolResult = handlers.get("tool_result")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// 1) Single-package edit inside 18-subdir parent (`compositions`) still scans parent and blocks sibling dup.
+		stageRepoFile(repo, "compositions/sub01/a.go", `package sub01\n\n${ifaceStore.replace("Store", "Repo")}\n\nfunc Hello() string { return "hi" }\n`);
+		const wideBlocked = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'dup in wide parent\n\nNo-Tests: iface'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(wideBlocked?.block, true);
+		assert.match(wideBlocked?.reason ?? "", /cross-package duplicate\(s\) under compositions/);
+		gitRun(repo, ["reset", "--hard", "HEAD"]);
+
+		// 2) Distant LCA (`modules/pkg/qpv2` + `modules/services/reducer/ext`, lca=`modules`) uses snapshot path (no `-dir modules -diff HEAD`) and blocks cross-pkg dup.
+		astCalls.length = 0;
+		stageRepoFile(repo, "modules/pkg/qpv2/q.go", `package qpv2\n\n${ifaceStore}\n\nfunc Q() int { return 1 }\n`);
+		stageRepoFile(repo, "modules/services/reducer/ext/e.go", `package ext\n\n${ifaceStore.replace("Store", "ExtStore")}\n\nfunc Run() string { return "ok" }\n`);
+		const distantBlocked = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'distant dup\n\nNo-Tests: iface'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(distantBlocked?.block, true);
+		assert.match(distantBlocked?.reason ?? "", /cross-package duplicate\(s\) under modules/);
+		assert.equal(astCalls.some(a => a.includes("-diff") && a.includes("modules")), false, "must not run full -dir modules -diff HEAD");
+
+		// 3) Clean distant-LCA commit with exactly 1 real hint (`single-caller-leaf`) does NOT pause on `cross-pkg-scope`, and emits scope note via tool_result.
+		gitRun(repo, ["reset", "--hard", "HEAD"]);
+		stageRepoFile(repo, "modules/pkg/qpv2/q.go", `package qpv2\n// updated\n${ifaceStore}\n`);
+		stageRepoFile(repo, "modules/services/reducer/ext/e.go", "package ext\n\nfunc tiny(s string) string { return s + \"!\" }\nfunc Run() string { return tiny(\"updated\") }\n");
+		const commitEvt = { toolName: "bash", input: { command: "git commit -m 'distant clean with 1 hint\n\nNo-Tests: wiring'" } };
+		const distantClean = await toolCall(commitEvt, ctx);
+		assert.equal(distantClean, undefined, `expected 1 real hint + cross-pkg-scope not to pause commit, got=${JSON.stringify(distantClean)}`);
+		const postCommit = (await toolResult(commitEvt, ctx)) as { additionalContext?: string } | undefined;
+		assert.match(postCommit?.additionalContext ?? "", /cross-package dup scan under modules scoped to 2 touched package\(s\)/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+		rmSync(binDir, { recursive: true, force: true });
+	}
+});
