@@ -120,9 +120,8 @@ export interface QualityReport {
 	ruleFindings: RuleFinding[];
 }
 
-export type QualityReportInput = Omit<QualityReport, "summary" | "ruleFindings"> & {
+export type QualityReportInput = Omit<QualityReport, "summary"> & {
 	productionLines: number;
-	ruleFindings?: RuleFinding[];
 };
 
 export interface DeltaSummary {
@@ -165,6 +164,19 @@ const HOTSPOT_COGNITIVE = 15;
 const HOTSPOT_CYCLOMATIC = 15;
 const REFACTOR_MAX_COGNITIVE_DELTA = 5;
 
+export function emptyQualityReport(): QualityReport {
+	return makeQualityReport({
+		productionLines: 0,
+		functions: [],
+		singleUse: [],
+		spacedSubtests: [],
+		suppressions: [],
+		testSkips: [],
+		deadPrivate: [],
+		ruleFindings: [],
+	});
+}
+
 export function makeQualityReport(input: QualityReportInput): QualityReport {
 	const functions = input.functions;
 	const totalCognitive = functions.reduce((sum, fn) => sum + fn.cognitive, 0);
@@ -202,7 +214,7 @@ export function makeQualityReport(input: QualityReportInput): QualityReport {
 		suppressions: input.suppressions,
 		testSkips: input.testSkips,
 		deadPrivate: input.deadPrivate,
-		ruleFindings: input.ruleFindings ?? [],
+		ruleFindings: input.ruleFindings,
 	};
 }
 
@@ -396,7 +408,6 @@ export function guardViolations(
 export function guardAdvisories(
 	base: QualityReport | null,
 	current: QualityReport,
-	_isTestFile: boolean,
 ): string[] {
 	const currentAmber = (current.ruleFindings ?? []).filter(item => item.severity === "advisory");
 	const baseAmber = (base?.ruleFindings ?? []).filter(item => item.severity === "advisory");
@@ -437,21 +448,14 @@ function metricViolations(fn: FunctionMetric, prev: FunctionMetric | undefined):
 }
 
 function complexityExceeded(fn: FunctionMetric, prev: FunctionMetric | undefined): boolean {
-	const cycBad =
-		fn.cyclomatic > GUARD_MAX_CYCLOMATIC &&
-		(!prev || prev.cyclomatic <= GUARD_MAX_CYCLOMATIC || fn.cyclomatic > prev.cyclomatic);
-	const cogBad =
-		fn.cognitive > GUARD_MAX_COGNITIVE &&
-		(!prev || prev.cognitive <= GUARD_MAX_COGNITIVE || fn.cognitive > prev.cognitive);
-	return cycBad || cogBad;
+	return (
+		exceedsLimit(fn.cyclomatic, prev?.cyclomatic, GUARD_MAX_CYCLOMATIC) ||
+		exceedsLimit(fn.cognitive, prev?.cognitive, GUARD_MAX_COGNITIVE)
+	);
 }
 
 function paramsExceeded(fn: FunctionMetric, prev: FunctionMetric | undefined): boolean {
-	return (
-		!fn.exported &&
-		fn.paramCount > GUARD_MAX_PARAMS &&
-		(!prev || prev.paramCount <= GUARD_MAX_PARAMS || fn.paramCount > prev.paramCount)
-	);
+	return !fn.exported && exceedsLimit(fn.paramCount, prev?.paramCount, GUARD_MAX_PARAMS);
 }
 
 function newNamedViolations<T extends { name: string; line: number }>(

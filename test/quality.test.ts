@@ -23,6 +23,7 @@ function input(overrides: Partial<QualityReportInput> = {}): QualityReportInput 
 		suppressions: [],
 		testSkips: [],
 		deadPrivate: [],
+		ruleFindings: [],
 		...overrides,
 	};
 }
@@ -91,13 +92,13 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 		metadata: { adapter: "go", unit: "pkg/a", shallow: true },
 		productionLines: 100,
 		functions: [{ file: "a.go", name: "F", line: 1, cyclomatic: 4, cognitive: 6, paramCount: 1, passThrough: false, exported: true }],
-		singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [],
+		singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [], ruleFindings: [],
 	});
 	const withinLeash = makeQualityReport({
 		metadata: { adapter: "go", unit: "pkg/a", shallow: true },
 		productionLines: 180,
 		functions: [{ file: "a.go", name: "F", line: 1, cyclomatic: 6, cognitive: 11, paramCount: 1, passThrough: false, exported: true }],
-		singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [],
+		singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [], ruleFindings: [],
 	});
 	assert.deepEqual(evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: diffReports(base, withinLeash) }]), []);
 
@@ -105,7 +106,7 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 		metadata: { adapter: "go", unit: "pkg/a", shallow: true },
 		productionLines: 100,
 		functions: [{ file: "a.go", name: "F", line: 1, cyclomatic: 6, cognitive: 12, paramCount: 1, passThrough: false, exported: true }],
-		singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [],
+		singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [], ruleFindings: [],
 	});
 	const findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: diffReports(base, overLeash) }]);
 	assert.equal(findings.length, 1);

@@ -300,7 +300,7 @@ test("3-zone contract: advisory never blocks in refactor mode and improving lega
 		ruleFindings: [{ file: "a.go", line: 5, rule: "eager-error-arg", message: "hint", severity: "commit-hint" }],
 	});
 	assert.deepEqual(guardViolations(null, hintOnly, false), []);
-	assert.deepEqual(guardAdvisories(null, hintOnly, false), []);
+	assert.deepEqual(guardAdvisories(null, hintOnly), []);
 });
 
 test("pycheck parity: large-string-literal (+25% test limits, docstring exempt), redundant-receiver-param, single-caller-leaf, single-use-global", () => {

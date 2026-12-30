@@ -259,7 +259,7 @@ async function processEditedPath(pi: ExtensionAPI, cwd: string, rel: string): Pr
 		const lineInfo = isTestFile ? "" : prodLineInfo(baseline, src);
 		parts.push(violationNote(rel, current.summary, violations, lineInfo));
 	}
-	const advisories = guardAdvisories(baseline.base, current, isTestFile);
+	const advisories = guardAdvisories(baseline.base, current);
 	if (advisories.length > 0) {
 		parts.push(`NOTE ${rel} (near-limit advisory): ${advisories.slice(0, 4).join("; ")}`);
 	}

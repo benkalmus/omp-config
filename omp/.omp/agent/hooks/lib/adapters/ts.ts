@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
 import {
 	AnalysisError,
+	emptyQualityReport,
 	makeQualityReport,
 	type DirectiveItem,
 	type FunctionMetric,
@@ -109,7 +110,7 @@ const tsAdapter: LanguageAdapter = {
 
 	async analyze(pi: ExtensionAPI, req: AnalyzeRequest): Promise<QualityReport> {
 		const unitFiles = listTsFiles(req.unitDir, req.fileFilter);
-		if (unitFiles.length === 0) return emptyReport();
+		if (unitFiles.length === 0) return emptyQualityReport();
 		const configRoot = req.referenceRoot ?? req.repoRoot ?? req.cwd;
 		const declaredTs = typescriptDeclared(configRoot, req.unitDir);
 		const projectRoot = findTsProjectRoot(configRoot, req.unitDir);
@@ -216,18 +217,6 @@ function listTsFiles(unitDir: string, fileFilter?: string): string[] {
 	return paths;
 }
 
-function emptyReport(): QualityReport {
-	return makeQualityReport({
-		productionLines: 0,
-		functions: [],
-		singleUse: [],
-		spacedSubtests: [],
-		suppressions: [],
-		testSkips: [],
-		deadPrivate: [],
-		ruleFindings: [],
-	});
-}
 
 
 function findTscheck(): string {
@@ -479,6 +468,7 @@ async function runLocalEslint(
 	}
 	if (res.code !== 0 && res.code !== 1) return { findings: [], status: "failed" };
 	const parsed = parseEslintOutput(res.stdout);
+	if (parsed === null) return { findings: [], status: "failed" };
 	return { findings: collectEslintFindings(parsed, req.unitDir, projectRoot), status: "checked" };
 }
 
@@ -491,7 +481,7 @@ function rawList<T>(raw: Record<string, unknown>, ...keys: string[]): T[] {
 		const value = raw[key];
 		if (Array.isArray(value)) return value as T[];
 	}
-	return [];
+	throw new AnalysisError("tscheck", `missing required report field (${keys.join("|")})`);
 }
 
 function mapRawFunction(fn: RawFuncMetric): FunctionMetric {
@@ -543,6 +533,7 @@ function mapReport(raw: Record<string, unknown>): QualityReport {
 		line: hit.line,
 		name: hit.name,
 	}));
+	const ruleFindings = rawList<RuleFinding>(raw, "ruleFindings", "rule_findings");
 	return makeQualityReport({
 		productionLines: firstNum(raw.production_lines as number | undefined, raw.productionLines as number | undefined),
 		functions,
@@ -551,6 +542,7 @@ function mapReport(raw: Record<string, unknown>): QualityReport {
 		suppressions,
 		testSkips,
 		deadPrivate,
+		ruleFindings,
 	});
 }
 
