@@ -8,6 +8,11 @@ const CHALLENGER_ALLOWED_TOOLS: Record<string, true> = {
 	find: true,
 	ast_grep: true,
 };
+const DIRECT_MUTATING_TOOLS: Record<string, true> = {
+	edit: true,
+	write: true,
+	ast_edit: true,
+};
 const MUTATING_LSP_ACTIONS: Record<string, true> = {
 	rename: true,
 	code_actions: true,
@@ -28,20 +33,24 @@ export function createGateState(enabled = false): GateState {
 	return { sessionId: "", enabled, passed: false };
 }
 
-export function isMutatingToolCall(toolName: string, input: unknown): boolean {
-	if (toolName === "edit" || toolName === "write" || toolName === "ast_edit") {
-		return true;
-	}
-	if (toolName === "lsp" && input && typeof input === "object" && "action" in input) {
-		return Boolean(MUTATING_LSP_ACTIONS[String(input.action ?? "")]);
-	}
-	if (toolName === "bash" && input && typeof input === "object" && "command" in input) {
+function isMutatingBashOrEval(toolName: string, input: Record<string, unknown>): boolean {
+	if (toolName === "bash" && "command" in input) {
 		return SHELL_MUTATION_RE.test(String(input.command ?? ""));
 	}
-	if (toolName === "eval" && input && typeof input === "object" && "code" in input) {
+	if (toolName === "eval" && "code" in input) {
 		return EVAL_MUTATION_RE.test(String(input.code ?? ""));
 	}
 	return false;
+}
+
+export function isMutatingToolCall(toolName: string, input: unknown): boolean {
+	if (DIRECT_MUTATING_TOOLS[toolName]) return true;
+	if (!input || typeof input !== "object") return false;
+	const obj = input as Record<string, unknown>;
+	if (toolName === "lsp") {
+		return "action" in obj && Boolean(MUTATING_LSP_ACTIONS[String(obj.action ?? "")]);
+	}
+	return isMutatingBashOrEval(toolName, obj);
 }
 
 export function isChallengerTaskCall(toolName: string, input: unknown): boolean {

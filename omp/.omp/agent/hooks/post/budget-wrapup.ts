@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 const WRAPUP_TAG = "[budget-wrapup]";
 const CHECKPOINTS = [25, 50, 75, 90] as const;
 
-interface WrapupState {
+export interface WrapupState {
 	sessionId: string;
 	budgetTokens: number;
 	usedTokens: number;
@@ -29,13 +29,25 @@ export function formatTokens(tokens: number): string {
 	return String(tokens);
 }
 
+function numericField(record: Record<string, unknown>, primary: string, fallback: string): number {
+	return Number(record[primary] ?? record[fallback] ?? 0) || 0;
+}
+
 export function extractBillableTokens(usage: unknown): number {
 	if (!usage || typeof usage !== "object") return 0;
 	const u = usage as Record<string, unknown>;
-	const input = Number(u.input ?? u.inputTokens ?? 0) || 0;
-	const output = Number(u.output ?? u.outputTokens ?? 0) || 0;
-	const cacheWrite = Number(u.cacheWrite ?? u.cacheCreationInputTokens ?? 0) || 0;
-	return input + output + cacheWrite;
+	return (
+		numericField(u, "input", "inputTokens") +
+		numericField(u, "output", "outputTokens") +
+		numericField(u, "cacheWrite", "cacheCreationInputTokens")
+	);
+}
+
+function extractAssistantUsage(event: unknown): unknown {
+	if (!event || typeof event !== "object" || !("message" in event)) return undefined;
+	const msg = event.message;
+	if (!msg || typeof msg !== "object" || !("role" in msg) || msg.role !== "assistant") return undefined;
+	return "usage" in msg ? msg.usage : undefined;
 }
 
 function checkpointGuidance(pct: number): string {
@@ -125,10 +137,8 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (state.sessionId !== sessionId) reset(sessionId);
 
-		if (!event || typeof event !== "object" || !("message" in event)) return;
-		const msg = event.message;
-		if (!msg || typeof msg !== "object" || !("role" in msg) || msg.role !== "assistant") return;
-		const usage = "usage" in msg ? msg.usage : undefined;
+		const usage = extractAssistantUsage(event);
+		if (usage === undefined) return;
 		state.usedTokens += extractBillableTokens(usage);
 
 		const notice = checkMilestones(state, Date.now());

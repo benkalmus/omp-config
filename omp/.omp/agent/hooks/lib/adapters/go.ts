@@ -103,15 +103,17 @@ const goAdapter: LanguageAdapter = {
 			stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
 		throw new AnalysisError("astcheck", detail, "astcheck analyze", res.code);
 	}
-		let parsed: RawReport;
-		try {
-			parsed = JSON.parse(res.stdout) as RawReport;
-		} catch {
-			throw new AnalysisError("astcheck", "returned invalid JSON");
-		}
-		return mapReport(parsed);
+		return mapReport(parseGoReport(res.stdout));
 	},
 };
+
+function parseGoReport(stdout: string): RawReport {
+	try {
+		return JSON.parse(stdout) as RawReport;
+	} catch {
+		throw new AnalysisError("astcheck", "returned invalid JSON");
+	}
+}
 
 function mapReport(parsed: RawReport): QualityReport {
 	const functions: FunctionMetric[] = (parsed.functions ?? []).map(fn => ({

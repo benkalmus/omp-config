@@ -13,9 +13,9 @@ import (
 )
 
 type dupOptions struct {
-	checkInterfaces     bool
-	checkConfigs        bool
-	ifaceExcludeDirs    []string
+	checkInterfaces  bool
+	checkConfigs     bool
+	ifaceExcludeDirs []string
 }
 
 var dupStdlibNoise = map[string]bool{

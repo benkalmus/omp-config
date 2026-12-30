@@ -151,7 +151,7 @@ func findModeParamFindings(fset *token.FileSet, pkg *packageData) []RuleFinding 
 	}
 	var findings []RuleFinding
 	for _, info := range targets {
-		findings = append(findings, evalModeTarget(info, evidence[info.name])...)
+		findings = append(findings, info.eval(evidence[info.name])...)
 	}
 	return findings
 }
@@ -190,15 +190,14 @@ func recordModeCallsInFunc(
 		}
 		info, exists := targets[calleeName(call.Fun)]
 		if exists {
-			recordModeCallArgs(call, info, callerParams, evidence)
+			info.recordCallArgs(call, callerParams, evidence)
 		}
 		return true
 	})
 }
 
-func recordModeCallArgs(
+func (info *unexportedFuncInfo) recordCallArgs(
 	call *ast.CallExpr,
-	info *unexportedFuncInfo,
 	callerParams map[string]bool,
 	evidence map[string]map[int]*paramEvidence,
 ) {
@@ -207,21 +206,24 @@ func recordModeCallArgs(
 			continue
 		}
 		ev := ensureParamEvidence(evidence, info.name, p.index)
-		arg := call.Args[p.index]
-		if lit, isLit := literalKey(arg); isLit {
-			ev.literals[lit] = true
-			if p.kind == "bool" {
-				ev.localBoolArg = true
-			}
-			continue
-		}
-		if p.kind == "bool" && !isForwardedParam(arg, callerParams) {
-			ev.localBoolArg = true
-		}
+		ev.recordArg(p, call.Args[p.index], callerParams)
 	}
 }
 
-func evalModeTarget(info *unexportedFuncInfo, byParam map[int]*paramEvidence) []RuleFinding {
+func (ev *paramEvidence) recordArg(p funcParamSpec, arg ast.Expr, callerParams map[string]bool) {
+	if lit, isLit := literalKey(arg); isLit {
+		ev.literals[lit] = true
+		if p.kind == "bool" {
+			ev.localBoolArg = true
+		}
+		return
+	}
+	if p.kind == "bool" && !isForwardedParam(arg, callerParams) {
+		ev.localBoolArg = true
+	}
+}
+
+func (info *unexportedFuncInfo) eval(byParam map[int]*paramEvidence) []RuleFinding {
 	var out []RuleFinding
 	for _, p := range info.params {
 		ev := byParam[p.index]
@@ -549,31 +551,36 @@ func countStructFields(st *ast.StructType) (int, bool) {
 	return count, hasTag
 }
 
+type structLifetimeChecker struct {
+	fset          *token.FileSet
+	pkg           *packageData
+	singleUseSet  map[string]bool
+	constructions map[string]map[string]bool
+	callers       map[string]map[string]bool
+}
+
 func findStructLifetimeFindings(fset *token.FileSet, pkg *packageData, singleUseSet map[string]bool) []RuleFinding {
-	constructions := countCompositeLitOwners(pkg)
-	callers := buildCallerSets(pkg)
+	checker := structLifetimeChecker{
+		fset:          fset,
+		pkg:           pkg,
+		singleUseSet:  singleUseSet,
+		constructions: countCompositeLitOwners(pkg),
+		callers:       buildCallerSets(pkg),
+	}
 	var findings []RuleFinding
 	for _, item := range prodTypeDecls(pkg) {
 		st, ok := item.spec.Type.(*ast.StructType)
 		if !ok {
 			continue
 		}
-		if f, hit := evalStructLifetime(fset, item, st, pkg, singleUseSet, constructions, callers); hit {
+		if f, hit := checker.eval(item, st); hit {
 			findings = append(findings, f)
 		}
 	}
 	return findings
 }
 
-func evalStructLifetime(
-	fset *token.FileSet,
-	item prodTypeDecl,
-	st *ast.StructType,
-	pkg *packageData,
-	singleUseSet map[string]bool,
-	constructions map[string]map[string]bool,
-	callers map[string]map[string]bool,
-) (RuleFinding, bool) {
+func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (RuleFinding, bool) {
 	name := item.spec.Name.Name
 	fields, hasTag := countStructFields(st)
 	if hasTag || isExemptStructName(name) {
@@ -584,14 +591,14 @@ func evalStructLifetime(
 	if exported {
 		amber, red, scope = publicStructAmberFields, publicStructRedFields, "exported"
 	}
-	line := fset.Position(item.spec.Pos()).Line
+	line := c.fset.Position(item.spec.Pos()).Line
 	if fields > red {
 		return RuleFinding{File: item.rel, Line: line, Rule: "type-lifetime", Message: fmt.Sprintf("%s struct %s has %d fields (max %d); split cohesive concerns", scope, name, fields, red), Source: "astcheck:type-lifetime", Severity: "error", Symbol: name, Value: fields}, true
 	}
 	if fields >= amber {
 		return RuleFinding{File: item.rel, Line: line, Rule: "type-lifetime", Message: fmt.Sprintf("%s struct %s has %d fields (approaching limit %d)", scope, name, fields, red), Source: "astcheck:type-lifetime", Severity: "advisory", Symbol: name, Value: fields}, true
 	}
-	if !exported && pkg.methodReceivers[name] == 0 && !singleUseSet[name] && isBreadthOneChain(name, pkg, constructions, callers) {
+	if !exported && c.pkg.methodReceivers[name] == 0 && !c.singleUseSet[name] && isBreadthOneChain(name, c.pkg, c.constructions, c.callers) {
 		return RuleFinding{File: item.rel, Line: line, Rule: "type-lifetime", Message: fmt.Sprintf("unexported 0-method struct %s has breadth-1 lifetime (constructed in 1 func and only forwarded down a single-caller chain); pass values directly or add cohesive methods", name), Source: "astcheck:type-lifetime", Severity: "error", Symbol: name}, true
 	}
 	return RuleFinding{}, false
@@ -773,14 +780,13 @@ func findInterfaceLifetimeFindings(fset *token.FileSet, pkg *packageData) []Rule
 		if !ok || iface.Methods == nil || len(iface.Methods.List) == 0 {
 			continue
 		}
-		findings = append(findings, evalInterfaceLifetime(fset, item, iface, methodsByType)...)
+		findings = append(findings, item.evalInterfaceLifetime(fset, iface, methodsByType)...)
 	}
 	return findings
 }
 
-func evalInterfaceLifetime(
+func (item prodTypeDecl) evalInterfaceLifetime(
 	fset *token.FileSet,
-	item prodTypeDecl,
 	iface *ast.InterfaceType,
 	methodsByType map[string]map[string]bool,
 ) []RuleFinding {
@@ -898,6 +904,10 @@ func findRedundantReceiverParamFindings(fset *token.FileSet, pkg *packageData) [
 	fieldsByStruct := collectStructFieldTypes(pkg)
 	var findings []RuleFinding
 	for _, item := range prodFuncDecls(pkg) {
+		fn := item.fn
+		if fn.Recv == nil || len(fn.Recv.List) == 0 || fn.Type.Params == nil || ast.IsExported(fn.Name.Name) {
+			continue
+		}
 		findings = append(findings, evalRedundantReceiverParams(fset, item, fieldsByStruct)...)
 	}
 	return findings
@@ -909,9 +919,6 @@ func evalRedundantReceiverParams(
 	fieldsByStruct map[string]map[string]string,
 ) []RuleFinding {
 	fn := item.fn
-	if fn.Recv == nil || len(fn.Recv.List) == 0 || fn.Type.Params == nil || ast.IsExported(fn.Name.Name) {
-		return nil
-	}
 	recvField := fn.Recv.List[0]
 	recvType := receiverBaseName(recvField.Type)
 	structFields := fieldsByStruct[recvType]

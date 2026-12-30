@@ -127,14 +127,15 @@ function stableStringify(value: unknown): string {
 	return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
 }
 
-function isTextChunk(chunk: unknown): chunk is { type: "text"; text?: unknown } {
-	return Boolean(chunk && typeof chunk === "object" && "type" in chunk && chunk.type === "text");
-}
-
 function resultText(content: unknown): string {
 	if (!Array.isArray(content)) return String(content ?? "");
 	return content
-		.map(chunk => (isTextChunk(chunk) ? String(chunk.text ?? "") : JSON.stringify(chunk)))
+		.map(chunk => {
+			if (chunk && typeof chunk === "object" && "type" in chunk && chunk.type === "text") {
+				return "text" in chunk ? String(chunk.text ?? "") : "";
+			}
+			return JSON.stringify(chunk);
+		})
 		.join("\n");
 }
 
@@ -213,10 +214,6 @@ function isSilentBashSuccess(observation: ToolObservation, normalized: string): 
 	return SEARCH_MUTATION_RE.test(cmd);
 }
 
-function resultFingerprint(normalized: string, isError: boolean): string {
-	return createHash("sha256").update(`${isError ? "error" : "ok"}\n${normalized}`).digest("hex");
-}
-
 function pushObservation(state: GuardState, observation: Observation): void {
 	state.window.push(observation);
 	if (state.window.length > OBSERVATION_WINDOW) state.window.shift();
@@ -258,6 +255,19 @@ function detectLoop(
 	return { stop: false };
 }
 
+function resetOnDistinctFileEdit(state: GuardState, observation: ToolObservation, callKey: string): void {
+	// A distinct successful file edit/write changes workspace state, clearing
+	// prior blocks and read/build/test entries while keeping prior edit/write
+	// entries so alternating A->B->A->B edits still trip IDENTICAL_CALL_LIMIT.
+	if (observation.isError || !MUTATING_FILE_TOOLS[observation.toolName]) return;
+	if (state.window.some(entry => entry.callKey === callKey)) return;
+	state.blockedCalls.clear();
+	state.blockedShapes.clear();
+	state.window = state.window
+		.filter(entry => MUTATING_FILE_TOOLS[entry.toolName])
+		.map(entry => ({ ...entry, countsResult: false }));
+}
+
 export function observeToolResult(state: GuardState, observation: ToolObservation): GuardDecision {
 	if (IGNORED_TOOLS.has(observation.toolName)) {
 		return { stop: false };
@@ -265,24 +275,12 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
 	const callKey = callKeyFor(observation.toolName, observation.input);
 	const shapeKey = shapeKeyFor(observation.toolName, observation.input);
-	const resultHash = resultFingerprint(normalized, observation.isError);
+	const prefix = observation.isError ? "error" : "ok";
+	const resultHash = createHash("sha256").update(`${prefix}\n${normalized}`).digest("hex");
 	const identicalKey = `${callKey}\n${resultHash}`;
 
-	// A distinct successful file edit/write changes workspace state, clearing
-	// prior blocks and read/build/test entries while keeping prior edit/write
-	// entries so alternating A->B->A->B edits still trip IDENTICAL_CALL_LIMIT.
+	resetOnDistinctFileEdit(state, observation, callKey);
 	const isMutatingFileTool = Boolean(MUTATING_FILE_TOOLS[observation.toolName]);
-	if (
-		!observation.isError &&
-		isMutatingFileTool &&
-		!state.window.some(entry => entry.callKey === callKey)
-	) {
-		state.blockedCalls.clear();
-		state.blockedShapes.clear();
-		state.window = state.window
-			.filter(entry => MUTATING_FILE_TOOLS[entry.toolName])
-			.map(entry => ({ ...entry, countsResult: false }));
-	}
 
 	const repeatedShape = state.window.some(entry => entry.shapeKey === shapeKey);
 	const countsResult =
@@ -337,15 +335,6 @@ function originalRequest(ctx: ExtensionContext): string | undefined {
 		fallback ??= clipped;
 	}
 	return fallback;
-}
-
-function buildRecoveryMessage(goal: string, summary: string): string {
-	return [
-		`${GUARD_TAG} ${RECOVERY_MARKER}.`,
-		`The previous turn was stopped because ${summary}.`,
-		"Do not repeat that tool call or a close variant of it. Choose a different tool or approach and continue the task.",
-		`Original user request: ${goal}`,
-	].join("\n");
 }
 
 export default function toolLoopGuard(pi: ExtensionAPI): void {
@@ -427,7 +416,15 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 			return notice;
 		}
 		state.recoveries += 1;
-		scheduleRecovery(ctx, buildRecoveryMessage(goal, summary));
+		scheduleRecovery(
+			ctx,
+			[
+				`${GUARD_TAG} ${RECOVERY_MARKER}.`,
+				`The previous turn was stopped because ${summary}.`,
+				"Do not repeat that tool call or a close variant of it. Choose a different tool or approach and continue the task.",
+				`Original user request: ${goal}`,
+			].join("\n"),
+		);
 		const notice = `${GUARD_TAG} Loop detected (${summary}); stopping the turn to auto-continue (${state.recoveries}/${MAX_LOOP_RECOVERIES}).`;
 		if (ctx.hasUI) ctx.ui.notify(notice, "warning");
 		return notice;

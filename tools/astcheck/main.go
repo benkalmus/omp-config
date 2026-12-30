@@ -106,9 +106,7 @@ type structDecl struct {
 	hasTag bool
 }
 
-type packageData struct {
-	funcs               []*funcInfo
-	structs             []structDecl
+type packageTypeRefs struct {
 	methodReceivers     map[string]int
 	paramTypeRefs       map[string]int
 	resultTypeRefs      map[string]int
@@ -116,10 +114,16 @@ type packageData struct {
 	varTypeRefs         map[string]int
 	fieldTypeRefs       map[string]int
 	directParamTypeRefs map[string]int
-	imports             map[string]struct{}
-	identRefs           map[string]bool
-	prodFiles           []parsedFile
-	testFiles           []parsedFile
+}
+
+type packageData struct {
+	packageTypeRefs
+	funcs     []*funcInfo
+	structs   []structDecl
+	imports   map[string]struct{}
+	identRefs map[string]bool
+	prodFiles []parsedFile
+	testFiles []parsedFile
 }
 
 type packageIndex struct {
@@ -155,7 +159,11 @@ func main() {
 	var payload any
 	var err error
 	if *diffBase != "" {
-		payload, err = analyzeDiff(*dir, *diffBase, *fileFilter, *rootFunc, *shallow, *staged)
+		if *staged {
+			payload, err = analyzeStagedDiff(*dir, *diffBase, *fileFilter, *rootFunc, *shallow)
+		} else {
+			payload, err = analyzeWorktreeDiff(*dir, *diffBase, *fileFilter, *rootFunc, *shallow)
+		}
 	} else {
 		payload, err = analyzeDir(*dir, *fileFilter, *rootFunc, *shallow)
 	}
@@ -352,7 +360,7 @@ func (st *walkState) visitEntry(path string, d fs.DirEntry, err error) error {
 		return err
 	}
 	if d.IsDir() {
-		return skipIgnoredDir(path, st.root, d.Name(), st.shallow)
+		return st.visitDir(path, d.Name())
 	}
 	if !strings.HasSuffix(path, ".go") {
 		return nil
@@ -360,11 +368,11 @@ func (st *walkState) visitEntry(path string, d fs.DirEntry, err error) error {
 	return st.parseGoFile(path)
 }
 
-func skipIgnoredDir(path, root, name string, shallow bool) error {
-	if path == root {
+func (st *walkState) visitDir(path, name string) error {
+	if path == st.root {
 		return nil
 	}
-	if shallow {
+	if st.shallow {
 		return filepath.SkipDir
 	}
 	if name == ".git" || name == "vendor" || name == "node_modules" || name == "testdata" {
@@ -415,15 +423,17 @@ func (st *walkState) ensurePackage(pkgDir string) *packageData {
 		return pkg
 	}
 	pkg := &packageData{
-		methodReceivers:     make(map[string]int),
-		paramTypeRefs:       make(map[string]int),
-		resultTypeRefs:      make(map[string]int),
-		bodyTypeUsers:       make(map[string]int),
-		varTypeRefs:         make(map[string]int),
-		fieldTypeRefs:       make(map[string]int),
-		directParamTypeRefs: make(map[string]int),
-		imports:             make(map[string]struct{}),
-		identRefs:           make(map[string]bool),
+		packageTypeRefs: packageTypeRefs{
+			methodReceivers:     make(map[string]int),
+			paramTypeRefs:       make(map[string]int),
+			resultTypeRefs:      make(map[string]int),
+			bodyTypeUsers:       make(map[string]int),
+			varTypeRefs:         make(map[string]int),
+			fieldTypeRefs:       make(map[string]int),
+			directParamTypeRefs: make(map[string]int),
+		},
+		imports:   make(map[string]struct{}),
+		identRefs: make(map[string]bool),
 	}
 	st.packages[pkgDir] = pkg
 	return pkg
