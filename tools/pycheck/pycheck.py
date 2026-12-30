@@ -706,6 +706,7 @@ def build_report(root: Path, unit: str, reference_roots: list[str] | None, file_
     if file_filter:
         single_use = [item for item in single_use if _single_use_in_selected(item, corpus, selected_set)]
 
+    rule_findings = _collect_design_rule_findings(corpus, selected_set)
     summary = _build_summary(production_lines, functions_out, single_use, spaced_subtests,
                              suppressions, test_skips, dead_private)
     return {
@@ -716,8 +717,255 @@ def build_report(root: Path, unit: str, reference_roots: list[str] | None, file_
         "suppressions": suppressions,
         "testSkips": test_skips,
         "deadPrivate": dead_private,
-        "ruleFindings": [],
+        "ruleFindings": rule_findings,
     }
+
+
+_PY_EAGER_ERR_CTORS = frozenset({"ValueError", "RuntimeError", "TypeError", "KeyError", "Exception"})
+_PY_PRIVATE_AMBER_FIELDS = 9
+_PY_PRIVATE_RED_FIELDS = 10
+_PY_PUBLIC_AMBER_FIELDS = 13
+_PY_PUBLIC_RED_FIELDS = 15
+
+
+def _py_is_private_name(name: str) -> bool:
+    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+
+def _py_literal_key(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool):
+            return f"bool:{node.value}"
+        if isinstance(node.value, (str, int)):
+            return f"{type(node.value).__name__}:{node.value!r}"
+    return None
+
+
+def _py_collect_names(expr: ast.AST, out: set[str]) -> None:
+    for sub in ast.walk(expr):
+        if isinstance(sub, ast.Name):
+            out.add(sub.id)
+
+
+def _py_branch_idents(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    used: set[str] = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.If):
+            _py_collect_names(node.test, used)
+        elif hasattr(ast, "Match") and isinstance(node, ast.Match):
+            _py_collect_names(node.subject, used)
+    return used
+
+
+def _py_param_kind(arg: ast.arg) -> str:
+    if isinstance(arg.annotation, ast.Name) and arg.annotation.id in ("bool", "str", "int"):
+        return arg.annotation.id
+    return ""
+
+
+def _py_callee_name(call: ast.Call) -> str:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    return ""
+
+
+def _py_mode_params_of(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[int | None, str, str]]:
+    pos_args = [a for a in node.args.args if a.arg not in ("self", "cls")]
+    params: list[tuple[int | None, str, str]] = []
+    for pos_idx, arg in enumerate(pos_args):
+        if kind := _py_param_kind(arg):
+            params.append((pos_idx, arg.arg, kind))
+    for arg in node.args.kwonlyargs:
+        if kind := _py_param_kind(arg):
+            params.append((None, arg.arg, kind))
+    return params
+
+
+def _py_index_mode_targets(prod_trees: list[tuple[str, ast.AST]]) -> dict[str, tuple[str, int, list[tuple[int | None, str, str]], set[str]]]:
+    targets: dict[str, tuple[str, int, list[tuple[int | None, str, str]], set[str]]] = {}
+    for rel, tree in prod_trees:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _py_is_private_name(node.name):
+                if params := _py_mode_params_of(node):
+                    targets[node.name] = (rel, node.lineno, params, _py_branch_idents(node))
+    return targets
+
+
+def _py_call_arg(call: ast.Call, pos_idx: int | None, pname: str) -> ast.AST | None:
+    if pos_idx is not None and pos_idx < len(call.args):
+        return call.args[pos_idx]
+    return next((kw.value for kw in call.keywords if kw.arg == pname), None)
+
+
+def _py_record_call_evidence(
+    call: ast.Call,
+    cname: str,
+    params: list[tuple[int | None, str, str]],
+    caller_params: set[str],
+    lits: dict[tuple[str, str], set[str]],
+    local_bool: set[tuple[str, str]],
+) -> None:
+    for pos_idx, pname, kind in params:
+        arg_node = _py_call_arg(call, pos_idx, pname)
+        if arg_node is None:
+            continue
+        key = (cname, pname)
+        lk = _py_literal_key(arg_node)
+        if lk is not None:
+            lits.setdefault(key, set()).add(lk)
+            if kind == "bool":
+                local_bool.add(key)
+        elif kind == "bool" and not (isinstance(arg_node, ast.Name) and arg_node.id in caller_params):
+            local_bool.add(key)
+
+
+def _py_scan_mode_calls(
+    prod_trees: list[tuple[str, ast.AST]],
+    targets: dict[str, tuple[str, int, list[tuple[int | None, str, str]], set[str]]],
+) -> tuple[dict[tuple[str, str], set[str]], set[tuple[str, str]]]:
+    lits: dict[tuple[str, str], set[str]] = {}
+    local_bool: set[tuple[str, str]] = set()
+    for _, tree in prod_trees:
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            caller_params = {a.arg for a in fn.args.args} | {a.arg for a in fn.args.kwonlyargs}
+            for sub in ast.walk(fn):
+                if isinstance(sub, ast.Call) and (cname := _py_callee_name(sub)) in targets:
+                    _py_record_call_evidence(sub, cname, targets[cname][2], caller_params, lits, local_bool)
+    return lits, local_bool
+
+
+def _py_eval_mode_target(
+    cname: str,
+    entry: tuple[str, int, list[tuple[int | None, str, str]], set[str]],
+    lits: dict[tuple[str, str], set[str]],
+    local_bool: set[tuple[str, str]],
+) -> list[dict[str, object]]:
+    rel, line, params, bvars = entry
+    out: list[dict[str, object]] = []
+    for _, pname, kind in params:
+        if pname not in bvars:
+            continue
+        key = (cname, pname)
+        if len(lits.get(key, ())) >= 2:
+            out.append({"file": rel, "line": line, "rule": "mode-param", "message": f"{cname} branches on {kind} param {pname!r} called with split literals; split into focused helpers", "source": "pycheck:mode-param", "severity": "error"})
+        elif kind == "bool" and key in local_bool:
+            out.append({"file": rel, "line": line, "rule": "mode-param", "message": f"{cname} branches on bool mode param {pname!r} (caller-computed or literal); split into two focused helpers", "source": "pycheck:mode-param", "severity": "error"})
+    return out
+
+
+def _py_collect_mode_params(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    targets = _py_index_mode_targets(prod_trees)
+    if not targets:
+        return []
+    lits, local_bool = _py_scan_mode_calls(prod_trees, targets)
+    findings: list[dict[str, object]] = []
+    for cname, entry in targets.items():
+        if entry[0] in selected_rels:
+            findings.extend(_py_eval_mode_target(cname, entry, lits, local_bool))
+    return findings
+
+
+def _py_eager_ctor_in_call(call: ast.Call) -> str | None:
+    for arg in list(call.args) + [kw.value for kw in call.keywords]:
+        if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) and arg.func.id in _PY_EAGER_ERR_CTORS:
+            return arg.func.id
+    return None
+
+
+def _py_collect_eager_error_args(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    local_private = {
+        node.name
+        for _, tree in prod_trees
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _py_is_private_name(node.name)
+    }
+    findings: list[dict[str, object]] = []
+    for rel, tree in prod_trees:
+        if rel not in selected_rels:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and (cname := _py_callee_name(node)) in local_private:
+                if ctor := _py_eager_ctor_in_call(node):
+                    findings.append({"file": rel, "line": node.lineno, "rule": "eager-error-arg", "message": f"call to {cname} eagerly constructs {ctor}(...) as an argument; pass structured context and build errors lazily", "source": "pycheck:eager-error-arg", "severity": "commit-hint"})
+    return findings
+
+
+def _py_eval_protocol_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict[str, set[str]]) -> dict[str, object] | None:
+    req = methods_by_class.get(node.name, set())
+    if not req:
+        return None
+    impls = sum(1 for c, m in methods_by_class.items() if c != node.name and req.issubset(m))
+    if impls >= 2:
+        return None
+    return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"private Protocol {node.name} has < 2 in-unit implementations (prod+tests); verify external impls or use the concrete type directly", "source": "pycheck:type-lifetime", "severity": "advisory", "symbol": node.name}
+
+
+def _py_base_name(base: ast.expr) -> str:
+    if isinstance(base, ast.Name):
+        return base.id
+    return base.attr if isinstance(base, ast.Attribute) else ""
+
+
+def _py_eval_class_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict[str, set[str]]) -> dict[str, object] | None:
+    if node.name.endswith(("Options", "Config")):
+        return None
+    is_private = _py_is_private_name(node.name)
+    if any(_py_base_name(b) == "Protocol" for b in node.bases):
+        return _py_eval_protocol_lifetime(rel, node, methods_by_class) if is_private else None
+    fields = sum(1 for item in node.body if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name))
+    amber, red = (_PY_PRIVATE_AMBER_FIELDS, _PY_PRIVATE_RED_FIELDS) if is_private else (_PY_PUBLIC_AMBER_FIELDS, _PY_PUBLIC_RED_FIELDS)
+    scope = "private" if is_private else "public"
+    if fields > red:
+        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (max {red}); split cohesive concerns", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": fields}
+    if fields >= amber:
+        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (approaching limit {red})", "source": "pycheck:type-lifetime", "severity": "advisory", "symbol": node.name, "value": fields}
+    return None
+
+
+def _py_collect_type_lifetime(
+    prod_trees: list[tuple[str, ast.AST]],
+    all_trees: list[tuple[str, ast.AST]],
+    selected_rels: set[str],
+) -> list[dict[str, object]]:
+    methods_by_class: dict[str, set[str]] = {
+        node.name: {item.name for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not item.name.startswith("__")}
+        for _, tree in all_trees
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef)
+    }
+    findings: list[dict[str, object]] = []
+    for rel, tree in prod_trees:
+        if rel not in selected_rels:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and (hit := _py_eval_class_lifetime(rel, node, methods_by_class)):
+                findings.append(hit)
+    return findings
+
+
+def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
+    selected_rels = {corpus.rel_to_unit(p) for p in selected_set}
+    prod_trees: list[tuple[str, ast.AST]] = []
+    all_trees: list[tuple[str, ast.AST]] = []
+    for path in corpus.unit_files:
+        tree = corpus.trees.get(path)
+        if tree is None:
+            continue
+        rel = corpus.rel_to_unit(path)
+        all_trees.append((rel, tree))
+        if not is_test_file(path):
+            prod_trees.append((rel, tree))
+    findings = (
+        _py_collect_mode_params(prod_trees, selected_rels)
+        + _py_collect_eager_error_args(prod_trees, selected_rels)
+        + _py_collect_type_lifetime(prod_trees, all_trees, selected_rels)
+    )
+    findings.sort(key=lambda item: (str(item["file"]), int(str(item["line"])), str(item["rule"])))
+    return findings
 
 
 def _select_unit_files(corpus: Corpus, file_filter: str) -> list[Path]:

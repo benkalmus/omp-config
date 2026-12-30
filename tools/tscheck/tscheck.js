@@ -1560,6 +1560,7 @@ function buildReport(options) {
   checkAnalysisTimeout(options.timeoutMs || 0);
   const singleUse = collectSingleUse(modules, productionModules).map((hit) => ({ ...hit, file: stripUnit(hit.file) }));
 
+  const ruleFindings = collectDesignRuleFindings(modules, productionModules, stripUnit);
   const summary = buildSummary(functions, singleUse, productionLines, suppressions, testSkips, deadPrivate, modules);
   return {
     summary,
@@ -1569,11 +1570,272 @@ function buildReport(options) {
     suppressions,
     testSkips,
     deadPrivate,
-    ruleFindings: [],
+    ruleFindings,
     reference,
     elapsedMs: elapsedMs(),
     filesLoaded: modules.length,
   };
+}
+
+const TS_EAGER_ERR_CTORS = new Set(["Error", "TypeError", "RangeError", "SyntaxError"]);
+const TS_PRIVATE_AMBER_PROPS = 9;
+const TS_PRIVATE_RED_PROPS = 10;
+const TS_PUBLIC_AMBER_PROPS = 13;
+const TS_PUBLIC_RED_PROPS = 15;
+
+function tsHasExportModifier(node) {
+  return Boolean(node.modifiers && node.modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+}
+
+function tsLiteralKey(node) {
+  if (!node) return null;
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return "bool:true";
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return "bool:false";
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return `string:${node.text}`;
+  if (ts.isNumericLiteral(node)) return `number:${node.text}`;
+  return null;
+}
+
+function tsParamKind(param) {
+  if (!param.type) return "";
+  if (param.type.kind === ts.SyntaxKind.BooleanKeyword) return "boolean";
+  if (param.type.kind === ts.SyntaxKind.StringKeyword) return "string";
+  if (param.type.kind === ts.SyntaxKind.NumberKeyword) return "number";
+  return "";
+}
+
+function tsCollectBranchIdents(body) {
+  const used = new Set();
+  const record = (expr) => {
+    if (!expr) return;
+    const visit = (n) => {
+      if (ts.isIdentifier(n)) used.add(n.text);
+      ts.forEachChild(n, visit);
+    };
+    visit(expr);
+  };
+  const walk = (n) => {
+    if (ts.isIfStatement(n)) record(n.expression);
+    else if (ts.isSwitchStatement(n)) record(n.expression);
+    else if (ts.isConditionalExpression(n)) record(n.condition);
+    ts.forEachChild(n, walk);
+  };
+  if (body) walk(body);
+  return used;
+}
+
+function tsCalleeName(expr) {
+  if (ts.isIdentifier(expr)) return expr.text;
+  if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
+  return "";
+}
+
+function indexTsModeTargets(prodMods, stripUnit) {
+  const targets = new Map();
+  for (const mod of prodMods) {
+    const sf = mod.sourceFile;
+    const walk = (n) => {
+      if (ts.isFunctionDeclaration(n) && n.name && n.body && !tsHasExportModifier(n)) {
+        const params = [];
+        n.parameters.forEach((p, idx) => {
+          const kind = tsParamKind(p);
+          if (kind && ts.isIdentifier(p.name)) params.push({ idx, name: p.name.text, kind });
+        });
+        if (params.length > 0) {
+          const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+          targets.set(n.name.text, { file: stripUnit(mod.relFile), line, params, bvars: tsCollectBranchIdents(n.body) });
+        }
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return targets;
+}
+
+function recordTsModeArg(key, kind, arg, callerParams, lits, localBool) {
+  const lk = tsLiteralKey(arg);
+  if (lk !== null) {
+    if (!lits.has(key)) lits.set(key, new Set());
+    lits.get(key).add(lk);
+    if (kind === "boolean") localBool.add(key);
+    return;
+  }
+  if (kind === "boolean" && !(ts.isIdentifier(arg) && callerParams.has(arg.text))) localBool.add(key);
+}
+
+function scanTsModeCalls(prodMods, targets) {
+  const lits = new Map();
+  const localBool = new Set();
+  for (const mod of prodMods) {
+    const visitTop = (n) => {
+      if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isArrowFunction(n)) && n.body) {
+        const callerParams = new Set(n.parameters.filter((p) => ts.isIdentifier(p.name)).map((p) => p.name.text));
+        const walkBody = (c) => {
+          const info = ts.isCallExpression(c) ? targets.get(tsCalleeName(c.expression)) : null;
+          if (info) {
+            const cname = tsCalleeName(c.expression);
+            for (const p of info.params) {
+              if (c.arguments[p.idx]) recordTsModeArg(`${cname}:${p.idx}`, p.kind, c.arguments[p.idx], callerParams, lits, localBool);
+            }
+          }
+          ts.forEachChild(c, walkBody);
+        };
+        walkBody(n.body);
+      }
+      ts.forEachChild(n, visitTop);
+    };
+    visitTop(mod.sourceFile);
+  }
+  return { lits, localBool };
+}
+
+function evalTsModeTarget(cname, info, lits, localBool) {
+  const out = [];
+  for (const p of info.params) {
+    if (!info.bvars.has(p.name)) continue;
+    const key = `${cname}:${p.idx}`;
+    if ((lits.get(key)?.size ?? 0) >= 2) {
+      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on ${p.kind} param "${p.name}" called with split literals; split into focused helpers`, source: "tscheck:mode-param" });
+    } else if (p.kind === "boolean" && localBool.has(key)) {
+      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on boolean mode param "${p.name}" (caller-computed or literal); split into two focused helpers`, source: "tscheck:mode-param" });
+    }
+  }
+  return out;
+}
+
+function collectTsModeParamFindings(prodMods, reportedSet, stripUnit) {
+  const targets = indexTsModeTargets(prodMods, stripUnit);
+  if (targets.size === 0) return [];
+  const { lits, localBool } = scanTsModeCalls(prodMods, targets);
+  const findings = [];
+  for (const [cname, info] of targets) {
+    if (reportedSet.has(info.file)) findings.push(...evalTsModeTarget(cname, info, lits, localBool));
+  }
+  return findings;
+}
+
+function collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit) {
+  const localPrivate = new Set();
+  for (const mod of prodMods) {
+    const walk = (n) => {
+      if (ts.isFunctionDeclaration(n) && n.name && !tsHasExportModifier(n)) localPrivate.add(n.name.text);
+      ts.forEachChild(n, walk);
+    };
+    walk(mod.sourceFile);
+  }
+  const findings = [];
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    if (!reportedSet.has(file)) continue;
+    const sf = mod.sourceFile;
+    const walk = (n) => {
+      if (ts.isCallExpression(n)) {
+        const cname = tsCalleeName(n.expression);
+        if (localPrivate.has(cname)) {
+          for (const arg of n.arguments) {
+            if (ts.isNewExpression(arg) && ts.isIdentifier(arg.expression) && TS_EAGER_ERR_CTORS.has(arg.expression.text)) {
+              findings.push({
+                file,
+                line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+                rule: "eager-error-arg",
+                message: `call to ${cname} eagerly constructs new ${arg.expression.text}(...) as an argument; pass structured context and build errors lazily`,
+                source: "tscheck:eager-error-arg",
+                severity: "commit-hint",
+              });
+              break;
+            }
+          }
+        }
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return findings;
+}
+
+function collectTsImplMethodSets(modules) {
+  const sets = [];
+  const isFnProp = (p) => ts.isPropertyAssignment(p) && (ts.isArrowFunction(p.initializer) || ts.isFunctionExpression(p.initializer));
+  for (const mod of modules) {
+    const walk = (n) => {
+      if (ts.isClassDeclaration(n) && n.name) {
+        sets.push(new Set(n.members.filter((m) => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)).map((m) => m.name.text)));
+      } else if (ts.isObjectLiteralExpression(n) && n.properties.length > 0) {
+        const names = n.properties.filter((p) => (ts.isMethodDeclaration(p) || isFnProp(p)) && ts.isIdentifier(p.name)).map((p) => p.name.text);
+        if (names.length > 0) sets.push(new Set(names));
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(mod.sourceFile);
+  }
+  return sets;
+}
+
+function evalTsPropCap(file, line, name, exported, props) {
+  const amber = exported ? TS_PUBLIC_AMBER_PROPS : TS_PRIVATE_AMBER_PROPS;
+  const red = exported ? TS_PUBLIC_RED_PROPS : TS_PRIVATE_RED_PROPS;
+  const scope = exported ? "exported" : "unexported";
+  if (props > red) {
+    return { file, line, rule: "type-lifetime", message: `${scope} type ${name} has ${props} properties (max ${red}); split cohesive concerns`, source: "tscheck:type-lifetime", severity: "error", symbol: name, value: props };
+  }
+  if (props >= amber) {
+    return { file, line, rule: "type-lifetime", message: `${scope} type ${name} has ${props} properties (approaching limit ${red})`, source: "tscheck:type-lifetime", severity: "advisory", symbol: name, value: props };
+  }
+  return null;
+}
+
+function evalTsInterfaceNode(n, sf, file, implMethodSets) {
+  const name = n.name.text;
+  if (/(?:Options|Config|Props|State)$/.test(name)) return null;
+  const exported = tsHasExportModifier(n);
+  const methods = n.members.filter((m) => ts.isMethodSignature(m) && ts.isIdentifier(m.name)).map((m) => m.name.text);
+  const props = n.members.filter((m) => ts.isPropertySignature(m)).length;
+  const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  if (!exported && methods.length > 0 && props === 0) {
+    const impls = implMethodSets.filter((mset) => methods.every((m) => mset.has(m))).length;
+    if (impls < 2) {
+      return { file, line, rule: "type-lifetime", message: `unexported interface ${name} has ${impls} in-unit implementation(s) (prod+tests); verify external impls or use the concrete type directly`, source: "tscheck:type-lifetime", severity: "advisory", symbol: name };
+    }
+    return null;
+  }
+  return evalTsPropCap(file, line, name, exported, props);
+}
+
+function collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit) {
+  const implMethodSets = collectTsImplMethodSets(modules);
+  const findings = [];
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    if (!reportedSet.has(file)) continue;
+    const sf = mod.sourceFile;
+    const walk = (n) => {
+      if (ts.isInterfaceDeclaration(n)) {
+        const hit = evalTsInterfaceNode(n, sf, file, implMethodSets);
+        if (hit) findings.push(hit);
+      } else if (ts.isTypeAliasDeclaration(n) && ts.isTypeLiteralNode(n.type) && !/(?:Options|Config|Props|State)$/.test(n.name.text)) {
+        const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+        const hit = evalTsPropCap(file, line, n.name.text, tsHasExportModifier(n), n.type.members.filter((m) => ts.isPropertySignature(m)).length);
+        if (hit) findings.push(hit);
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return findings;
+}
+
+function collectDesignRuleFindings(modules, productionModules, stripUnit) {
+  const reportedSet = new Set(productionModules.map((m) => stripUnit(m.relFile)));
+  const prodMods = modules.filter((m) => !isTestFile(m.relFile));
+  const findings = [
+    ...collectTsModeParamFindings(prodMods, reportedSet, stripUnit),
+    ...collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit),
+    ...collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit),
+  ];
+  findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
+  return findings;
 }
 
 const VALUE_FLAGS = { "-dir": "dir", "-unit": "unit", "-file": "file", "-reference": "reference", "-root": "root" };

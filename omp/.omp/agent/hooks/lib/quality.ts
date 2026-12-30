@@ -11,7 +11,7 @@ export interface AnalyzerMetadata {
 	durationMs?: number;
 	filesLoaded?: number;
 }
-export type Severity = "universal" | "refactor";
+export type Severity = "universal" | "refactor" | "advisory";
 
 export interface GateFinding {
 	pkg: string;
@@ -87,6 +87,9 @@ export interface RuleFinding {
 	line: number;
 	message: string;
 	source?: string;
+	severity?: "error" | "advisory" | "commit-hint";
+	symbol?: string;
+	value?: number;
 }
 
 export interface QualitySummary {
@@ -220,7 +223,7 @@ export function parseGateMode(raw: string): GateMode | null {
 
 export function shouldBlock(mode: GateMode, findings: GateFinding[]): boolean {
 	if (mode === "off" || mode === "advisory" || findings.length === 0) return false;
-	if (mode === "refactor") return true;
+	if (mode === "refactor") return findings.some(f => f.severity !== "advisory");
 	return findings.some(f => f.severity === "universal");
 }
 
@@ -250,36 +253,58 @@ export function diffReports(before: QualityReport, after: QualityReport): Qualit
 	};
 }
 
-function addedOrChangedProblemFunctions(functions: QualityDelta["functions"]): FunctionMetric[] {
-	const before = new Map(functions.changed.map(change => [functionKey(change.before), change.before]));
-	const problems = [...functions.added];
-	for (const change of functions.changed) {
-		const previous = before.get(functionKey(change.after));
-		const hotspotNow = change.after.cyclomatic >= HOTSPOT_CYCLOMATIC || change.after.cognitive >= HOTSPOT_COGNITIVE;
-		const hotspotBefore = previous ? previous.cyclomatic >= HOTSPOT_CYCLOMATIC || previous.cognitive >= HOTSPOT_COGNITIVE : false;
-		const wrapperBefore = previous?.passThrough ?? false;
-		if ((hotspotNow && !hotspotBefore) || (change.after.passThrough && !wrapperBefore)) problems.push(change.after);
+function collectPerFunctionFindings(functions: QualityDelta["functions"]): {
+	complexity: string[];
+	params: string[];
+	wrappers: string[];
+} {
+	const complexity: string[] = [];
+	const params: string[] = [];
+	const wrappers: string[] = [];
+	const check = (fn: FunctionMetric, prev?: FunctionMetric) => {
+		const cycBad = fn.cyclomatic > GUARD_MAX_CYCLOMATIC && (!prev || fn.cyclomatic > prev.cyclomatic);
+		const cogBad = fn.cognitive > GUARD_MAX_COGNITIVE && (!prev || fn.cognitive > prev.cognitive);
+		if (cycBad || cogBad) {
+			complexity.push(`${fn.file}:${fn.line} ${fn.name} (cyc=${fn.cyclomatic}/10, cog=${fn.cognitive}/15)`);
+		}
+		if (!fn.exported && fn.paramCount > GUARD_MAX_PARAMS && (!prev || fn.paramCount > prev.paramCount)) {
+			params.push(`${fn.file}:${fn.line} ${fn.name} (params=${fn.paramCount}, max ${GUARD_MAX_PARAMS})`);
+		}
+		if (fn.passThrough && !prev?.passThrough) {
+			wrappers.push(`${fn.file}:${fn.line} ${fn.name}`);
+		}
+	};
+	const removedByName = new Map<string, FunctionMetric[]>();
+	for (const fn of functions.removed) {
+		const list = removedByName.get(fn.name) ?? [];
+		list.push(fn);
+		removedByName.set(fn.name, list);
 	}
-	return problems;
+	for (const fn of functions.added) {
+		const movedPrev = removedByName.get(fn.name)?.shift();
+		check(fn, movedPrev);
+	}
+	for (const change of functions.changed) check(change.after, change.before);
+	return { complexity, params, wrappers };
 }
 
 export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[] {
 	const findings: GateFinding[] = [];
-	const d = diff.delta;
-	const problemFunctions = addedOrChangedProblemFunctions(diff.functions);
-	const hotspotDetails = problemFunctions.filter(fn => fn.cyclomatic >= HOTSPOT_CYCLOMATIC || fn.cognitive >= HOTSPOT_COGNITIVE);
-	const wrapperDetails = problemFunctions.filter(fn => fn.passThrough);
-	if (d.hotspot_count > 0) {
-		findings.push({ pkg, severity: "universal", category: "complexity", message: `+${d.hotspot_count} complexity hotspot(s) (cog>=15 or cyc>=15)`, details: hotspotDetails.map(fn => `${fn.file}:${fn.line} ${fn.name} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`) });
+	const fnIssues = collectPerFunctionFindings(diff.functions);
+	if (fnIssues.complexity.length > 0) {
+		findings.push({ pkg, severity: "universal", category: "complexity", message: `+${fnIssues.complexity.length} complexity hotspot(s) exceeding limits (cyc>10 or cog>15)`, details: fnIssues.complexity });
 	}
-	if (d.pass_through_count > 0) {
-		findings.push({ pkg, severity: "universal", category: "pass-through", message: `+${d.pass_through_count} pass-through wrapper(s)`, details: wrapperDetails.map(fn => `${fn.file}:${fn.line} ${fn.name}`) });
+	if (fnIssues.params.length > 0) {
+		findings.push({ pkg, severity: "universal", category: "params", message: `+${fnIssues.params.length} unexported function(s) exceed param limit (max ${GUARD_MAX_PARAMS})`, details: fnIssues.params });
 	}
-	if (d.single_use_count > 0) {
-		findings.push({ pkg, severity: "universal", category: "single-use", message: `+${d.single_use_count} single-use parameter-bag type(s)`, details: diff.added_single_use.map(item => `${item.file}:${item.line} ${item.name} (refs=${item.refs})`) });
+	if (fnIssues.wrappers.length > 0) {
+		findings.push({ pkg, severity: "universal", category: "pass-through", message: `+${fnIssues.wrappers.length} pass-through wrapper(s)`, details: fnIssues.wrappers });
 	}
-	if (d.spaced_subtest_count > 0) {
-		findings.push({ pkg, severity: "universal", category: "spaced-subtest", message: `+${d.spaced_subtest_count} spaced subtest(s)`, details: diff.added_spaced_subtests.map(item => `${item.file}:${item.line} ${JSON.stringify(item.name)}`) });
+	if (diff.added_single_use.length > 0) {
+		findings.push({ pkg, severity: "universal", category: "single-use", message: `+${diff.added_single_use.length} single-use parameter-bag type(s)`, details: diff.added_single_use.map(item => `${item.file}:${item.line} ${item.name} (refs=${item.refs})`) });
+	}
+	if (diff.added_spaced_subtests.length > 0) {
+		findings.push({ pkg, severity: "universal", category: "spaced-subtest", message: `+${diff.added_spaced_subtests.length} spaced subtest(s)`, details: diff.added_spaced_subtests.map(item => `${item.file}:${item.line} ${JSON.stringify(item.name)}`) });
 	}
 	if (diff.added_suppressions.length > 0) {
 		findings.push({ pkg, severity: "universal", category: "suppression", message: `+${diff.added_suppressions.length} new suppression directive(s)`, details: diff.added_suppressions.map(item => `${item.file}:${item.line} ${item.text}${item.source ? ` [${item.source}]` : ""}`) });
@@ -291,14 +316,26 @@ export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[
 		const names = diff.added_dead_private.map(s => s.name).join(", ");
 		findings.push({ pkg, severity: "universal", category: "dead-private", message: `unused private function(s): ${names}`, details: diff.added_dead_private.map(item => `${item.file}:${item.line} ${item.name}`) });
 	}
-	if (diff.added_rule_findings.length > 0) {
-		const rules = [...new Set(diff.added_rule_findings.map(f => f.rule))].sort().join(", ");
+	const redRules = diff.added_rule_findings.filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
+	if (redRules.length > 0) {
+		const rules = [...new Set(redRules.map(f => f.rule))].sort().join(", ");
 		findings.push({
 			pkg,
 			severity: "universal",
 			category: "rule",
-			message: `+${diff.added_rule_findings.length} new rule finding(s) (${rules})`,
-			details: diff.added_rule_findings.map(item => `${item.file}:${item.line} ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`),
+			message: `+${redRules.length} new rule finding(s) (${rules})`,
+			details: redRules.map(item => `${item.file}:${item.line} ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`),
+		});
+	}
+	const amberRules = diff.added_rule_findings.filter(item => item.severity === "advisory");
+	if (amberRules.length > 0) {
+		const rules = [...new Set(amberRules.map(f => f.rule))].sort().join(", ");
+		findings.push({
+			pkg,
+			severity: "advisory",
+			category: "rule-advisory",
+			message: `+${amberRules.length} near-limit advisory finding(s) (${rules})`,
+			details: amberRules.map(item => `${item.file}:${item.line} ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`),
 		});
 	}
 	return findings;
@@ -335,13 +372,25 @@ export function guardViolations(
 	if (!isTestFile) {
 		violations.push(...productionViolations(base, current));
 	}
+	const currentRed = (current.ruleFindings ?? []).filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
+	const baseRed = (base?.ruleFindings ?? []).filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
 	violations.push(
-		...countKeyViolations(current.ruleFindings ?? [], countRuleFindings(base?.ruleFindings ?? []), ruleFindingKey, hit => `${hit.file}:${hit.line} ${hit.rule}: ${hit.message}${hit.source ? ` [${hit.source}]` : ""}`),
+		...diffRuleFindings(baseRed, currentRed).map(hit => `${hit.file}:${hit.line} ${hit.rule}: ${hit.message}${hit.source ? ` [${hit.source}]` : ""}`),
 		...countKeyViolations(current.suppressions, countByText(base?.suppressions ?? []), hit => hit.text, hit => `${hit.file}:${hit.line} new suppression (${hit.text})${hit.source ? ` [${hit.source}]` : ""}`),
 		...countKeyViolations(current.testSkips, countByText(base?.testSkips ?? []), hit => hit.text, hit => `${hit.file}:${hit.line} new test skip (${hit.text})${hit.source ? ` [${hit.source}]` : ""}`),
 		...countKeyViolations(current.spacedSubtests, countByName(base?.spacedSubtests ?? []), s => s.name, s => `${s.file}:${s.line} spaced subtest ${JSON.stringify(s.name)}`),
 	);
 	return violations;
+}
+
+export function guardAdvisories(
+	base: QualityReport | null,
+	current: QualityReport,
+	_isTestFile: boolean,
+): string[] {
+	const currentAmber = (current.ruleFindings ?? []).filter(item => item.severity === "advisory");
+	const baseAmber = (base?.ruleFindings ?? []).filter(item => item.severity === "advisory");
+	return diffRuleFindings(baseAmber, currentAmber).map(hit => `${hit.file}:${hit.line} ${hit.rule}: ${hit.message}`);
 }
 
 function productionViolations(base: QualityReport | null, current: QualityReport): string[] {
@@ -494,36 +543,31 @@ function diffSingleUse(before: SingleUseItem[], after: SingleUseItem[]): SingleU
 }
 
 function ruleFindingKey(item: RuleFinding): string {
+	if (item.symbol) return `${item.file}|${item.rule}|${item.symbol}`;
 	return `${item.file}|${item.rule}|${item.message}`;
 }
 
 function diffRuleFindings(before: RuleFinding[], after: RuleFinding[]): RuleFinding[] {
-	const counts = new Map<string, number>();
+	const baseValues = new Map<string, number[]>();
 	for (const item of before) {
 		const key = ruleFindingKey(item);
-		counts.set(key, (counts.get(key) ?? 0) + 1);
+		const list = baseValues.get(key) ?? [];
+		list.push(item.value ?? 0);
+		baseValues.set(key, list);
 	}
 	const added: RuleFinding[] = [];
 	for (const item of after) {
 		const key = ruleFindingKey(item);
-		const remaining = counts.get(key) ?? 0;
-		if (remaining > 0) {
-			counts.set(key, remaining - 1);
-			continue;
+		const list = baseValues.get(key);
+		if (list && list.length > 0) {
+			const prevVal = list.shift()!;
+			if (item.value === undefined || item.value <= prevVal) continue;
 		}
 		added.push(item);
 	}
 	return added;
 }
 
-function countRuleFindings(items: RuleFinding[]): Map<string, number> {
-	const counts = new Map<string, number>();
-	for (const item of items) {
-		const key = ruleFindingKey(item);
-		counts.set(key, (counts.get(key) ?? 0) + 1);
-	}
-	return counts;
-}
 
 function diffSubtests(before: SubtestItem[], after: SubtestItem[]): SubtestItem[] {
 	const counts = new Map<string, number>();

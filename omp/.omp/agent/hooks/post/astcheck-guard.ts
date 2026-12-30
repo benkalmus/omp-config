@@ -2,7 +2,9 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { adapterForPath, type LanguageAdapter } from "../lib/adapters.ts";
-import { guardViolations, type QualityReport, type ReferenceCorpus } from "../lib/quality.ts";
+import { 	guardAdvisories,
+	guardViolations,
+	type QualityReport, type ReferenceCorpus } from "../lib/quality.ts";
 import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 import { diffTestCases, extractTestCases, formatTestCaseDiff } from "../lib/test-cases.ts";
@@ -252,9 +254,23 @@ async function processEditedPath(pi: ExtensionAPI, cwd: string, rel: string): Pr
 	if (violations.length > 0) {
 		parts.push(violationNote(rel, baseline, current, isTestFile, src, violations));
 	}
+	const advisories = guardAdvisories(baseline.base, current, isTestFile);
+	if (advisories.length > 0) {
+		parts.push(`NOTE ${rel} (near-limit advisory): ${advisories.slice(0, 4).join("; ")}`);
+	}
 	const tcNote = isTestFile ? testCaseNote(rel, baseline.baseSrc, src) : null;
 	if (tcNote) parts.push(tcNote);
+	const cycNote = !isTestFile ? cyclomaticSlicingNote(rel, baseline.base, current) : null;
+	if (cycNote) parts.push(cycNote);
 	return parts.length > 0 ? parts.join("\n- ") : null;
+}
+
+function cyclomaticSlicingNote(rel: string, base: QualityReport | null, current: QualityReport): string | null {
+	if (!base) return null;
+	const cycDelta = current.summary.totalCyclomatic - base.summary.totalCyclomatic;
+	const cogDelta = current.summary.totalCognitive - base.summary.totalCognitive;
+	if (cycDelta <= 8 || cogDelta >= 0) return null;
+	return `NOTE ${rel}: total_cyclomatic grew +${cycDelta} vs HEAD (${current.summary.funcCount} funcs vs ${base.summary.funcCount}) while total_cognitive dropped ${cogDelta} — prefer unifying duplicate branches over slicing into single-caller micro-helpers`;
 }
 
 function testCaseNote(rel: string, baseSrc: string | undefined, src: string): string | null {

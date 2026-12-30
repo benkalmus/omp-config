@@ -35,10 +35,18 @@ function baseOrCurrent(args: string[], current: Record<string, unknown>) {
 test("detects commit commands and staged-index usage", () => {
 	assert.equal(isGitCommitCommand("bash", { command: "git commit -m 'msg'" }), true);
 	assert.equal(isGitCommitCommand("bash", { command: "git -C repo commit --amend" }), true);
+	assert.equal(isGitCommitCommand("bash", { command: "git --no-pager commit -m 'x'" }), true);
+	assert.equal(isGitCommitCommand("bash", { command: `git -c user.name="A B" commit -m 'x'` }), true);
 	assert.equal(isGitCommitCommand("eval", { code: "await d.commit('feat: x')" }), true);
+	assert.equal(isGitCommitCommand("eval", { code: `subprocess.run(["git", "-C", d, "commit", "-m", "x"])` }), true);
 	assert.equal(isGitCommitCommand("bash", { command: "git status --short" }), false);
+	assert.equal(isGitCommitCommand("bash", { command: "git --no-pager log --grep commit" }), false);
+	assert.equal(isGitCommitCommand("bash", { command: "git log --abbrev-commit" }), false);
+	assert.equal(isGitCommitCommand("bash", { command: "git diff-tree --no-commit-id HEAD" }), false);
+	assert.equal(isGitCommitCommand("bash", { command: "git add .pre-commit-config.yaml" }), false);
 	assert.equal(isGitCommitCommand("read", { path: "main.go" }), false);
 	assert.equal(usesStagedIndex("bash", { command: "git commit -m 'msg'" }), true);
+	assert.equal(usesStagedIndex("bash", { command: "git commit -m 'add tests'" }), true);
 	assert.equal(usesStagedIndex("bash", { command: "git add foo.go && git commit -m 'msg'" }), false);
 	assert.equal(usesStagedIndex("bash", { command: "git commit -am 'msg'" }), false);
 });
@@ -95,6 +103,7 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 	assert.equal(resolveTargetDir("bash", { command: "cd worktree && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/worktree");
 	assert.equal(resolveTargetDir("bash", { command: "git commit -m 'x' && git -C /other push" }, "/tmp/base"), "/tmp/base");
 	assert.equal(resolveTargetDir("bash", { command: "git -C /a status && git -C /b commit -m 'x'" }, "/tmp/base"), "/b");
+	assert.equal(resolveTargetDir("bash", { command: "git --no-pager -C /b commit -m 'x'" }, "/tmp/base"), "/b");
 	assert.deepEqual(extractScopedAddPaths("bash", { command: "git add pkg/a/foo.go && git commit -m 'x'" }), ["pkg/a/foo.go"]);
 	assert.equal(extractScopedAddPaths("bash", { command: "git add -A && git commit -m 'x'" }), null);
 	assert.equal(extractScopedAddPaths("bash", { command: "P=pkg/a && git add $P/foo.go && git commit -m 'x'" }), null);
@@ -398,22 +407,21 @@ test("pauses once on removed or edited test cases (including deleted test files)
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		)) as { block?: boolean; reason?: string };
 		assert.equal(first?.block, true);
-		assert.match(first?.reason ?? "", /Test-case change check \(one-shot confirmation\): removed \(1\): TestDrop; edited \(1\): TestKeep/);
+		assert.match(first?.reason ?? "", /Test-case change check: removed \(1\): TestDrop; edited \(1\): TestKeep/);
 
-		// A further edit to the same test changes the signature and pauses again.
-		stageRepoFile(repo, "pkg/a/a_test.go", `package a\nimport "testing"\nfunc TestKeep(t *testing.T) { _ = 2 }\n`);
-		const secondEdit = (await toolCall(
+		// Blind retry without Allow-Test-Edit trailer stays blocked.
+		const blindRetry = (await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		)) as { block?: boolean; reason?: string };
-		assert.equal(secondEdit?.block, true);
+		assert.equal(blindRetry?.block, true);
 
-		// Identical retry passes through (no deadlock).
-		const retry = await toolCall(
-			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+		// Explicit Allow-Test-Edit trailer passes.
+		const withTrailer = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Test-Edit: replaced obsolete case'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		);
-		assert.equal(retry, undefined);
+		assert.equal(withTrailer, undefined);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
@@ -425,7 +433,7 @@ test("pauses once on removed or edited test cases (including deleted test files)
 		"pkg/b/b_test.go": before,
 	});
 	try {
-		writeRepoFile(delRepo, "pkg/a/a.go", "package a\nfunc F() {}\n");
+		writeRepoFile(delRepo, "pkg/a/a.go", "package a\nfunc f() {}\n");
 		writeRepoFile(delRepo, "pkg/b/b_test.go", "package b\n"); // unrelated dirty test file
 		const { pi, handlers } = makePi({
 			astcheck: () => ({ code: 0, stdout: JSON.stringify(astReport()), stderr: "" }),
@@ -450,5 +458,368 @@ test("pauses once on removed or edited test cases (including deleted test files)
 		assert.match(delRes?.reason ?? "", /removed \(2\): TestDrop, TestKeep/);
 	} finally {
 		rmSync(delRepo, { recursive: true, force: true });
+	}
+});
+
+test("pauses once on missing tests and micro-helper slicing without re-pausing on partial consolidation", async () => {
+	const repo = initRepo({
+		"pkg/a/a.go": "package a\nfunc Run() {}\n",
+		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\n`,
+	});
+	try {
+		let curFuncs = [
+			{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 8, cognitive: 8, exported: true, param_count: 0 },
+			{ name: "Helper", file: "pkg/a/a.go", line: 10, cyclomatic: 8, cognitive: 7, exported: false, param_count: 0 },
+		];
+		const baseFuncs = [
+			{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 5, cognitive: 10, exported: true, param_count: 0 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => {
+				const isBase = args.some(a => a.includes("quality-rev-"));
+				return {
+					code: 0,
+					stdout: JSON.stringify(astReport({ functions: isBase ? baseFuncs : curFuncs })),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		// 1) Large feature diff (|cyc|=15 >= 10) with 0 test files: HARD BLOCK in strict mode (retry still blocks until tests added!).
+		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc Run() { _ = 1 }\n");
+		const hardBlock = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(hardBlock?.block, true);
+		assert.match(hardBlock?.reason ?? "", /large production change.*0 added\/updated test cases/);
+		// Deleting a test file does NOT satisfy missing-tests.
+		execFileSync("git", ["rm", "-q", "pkg/a/a_test.go"], { cwd: repo });
+		const delStillBlocked = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(delStillBlocked?.block, true);
+		assert.match(delStillBlocked?.reason ?? "", /large production change.*0 added\/updated test cases/);
+		// Explicit No-Tests trailer unblocks missing-tests (note: test-case check still pauses for deleted TestRun).
+		execFileSync("git", ["checkout", "HEAD", "--", "pkg/a/a_test.go"], { cwd: repo });
+		const withTrailer = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat\n\nNo-Tests: dead code removal'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(withTrailer, undefined);
+
+		// Medium diff (|cyc|=5, |cog|=4) with 0 test files: one-shot confirmation pause, retry passes.
+		curFuncs = [{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 10, cognitive: 14, exported: true, param_count: 0 }];
+		const noTest = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(noTest?.block, true);
+		assert.match(noTest?.reason ?? "", /Missing-test check:/);
+		assert.doesNotMatch(noTest?.reason ?? "", /Micro-helper slicing check/);
+
+		const retryFeat = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat\n\nNo-Tests: covered by integration suite'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(retryFeat, undefined);
+
+		// 2) Refactor slicing diff (cyc +20, cog -6) WITH test file: pauses once for slicing, NOT missing tests.
+		curFuncs = Array.from({ length: 5 }, (_, i) => ({
+			name: `h${i}`,
+			file: "pkg/a/a.go",
+			line: 2 + i * 5,
+			cyclomatic: 5,
+			cognitive: i === 0 ? 4 : 0,
+			exported: false,
+			param_count: 0,
+		}));
+		stageRepoFile(repo, "pkg/a/a_test.go", `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\nfunc TestRun2(t *testing.T) { Run() }\n`);
+		const slicePause = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(slicePause?.block, true);
+		assert.match(slicePause?.reason ?? "", /Micro-helper slicing check:/);
+		assert.doesNotMatch(slicePause?.reason ?? "", /Missing-test check/);
+
+		// 3) Explicit Allow-Slicing trailer passes via both bash and eval d.commit(...).
+		const withEvalTrailer = await toolCall(
+			{ toolName: "eval", input: { code: `await d.commit("refactor", ["Allow-Slicing: helpers shared across handlers"])` } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(withEvalTrailer, undefined);
+		const withSliceTrailer = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Slicing: helpers shared across handlers'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(withSliceTrailer, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("flags thin new Go package, over-exported symbols (pre-commit pause), and go.mod-scoped internal import fanout", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/app\n\ngo 1.22\n",
+		"pkg/a/a.go": "package a\nfunc Run() {}\n",
+		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\n`,
+	});
+	try {
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => {
+				const isBase = args.some(a => a.includes("quality-rev-"));
+				return {
+					code: 0,
+					stdout: JSON.stringify(
+						astReport({
+							production_lines: isBase ? 20 : 10,
+							functions: isBase
+								? [{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 5, cognitive: 10, exported: true, param_count: 0 }]
+								: [{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 5, cognitive: 5, exported: true, param_count: 0 }],
+						}),
+					),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const toolResult = handlers.get("tool_result")!;
+
+		// New thin package + over-exported func + internal import on refactor (with test file so missing-test doesn't fire).
+		stageRepoFile(repo, "pkg/thin/thin.go", "package thin\nfunc OnlyLocal() {}\n");
+		stageRepoFile(repo, "pkg/thin/thin_test.go", `package thin\nimport "testing"\nfunc TestThin(t *testing.T) { OnlyLocal() }\n`);
+		stageRepoFile(repo, "pkg/a/a.go", `package a\nimport "example.com/app/pkg/other"\nfunc Run() { _ = other.X }\n`);
+
+		const first = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(first?.block, true);
+		assert.match(first?.reason ?? "", /Thin new package check:/);
+		assert.match(first?.reason ?? "", /Over-exported symbol check:.*thin\.OnlyLocal/);
+
+		// Explicit trailers pass and surface the go.mod-scoped internal-import-fanout advisory in tool_result.
+		const retry = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Thin-Package: shared boundary\nAllow-Export: planned external API'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(retry, undefined);
+		const res = (await toolResult(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { additionalContext?: string };
+		assert.match(res?.additionalContext ?? "", /internal package import\(s\) added during refactor/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("blocks per-function cyc=12, 7-param unexported helper, and swapped hotspots (net 0) at commit time", async () => {
+	const repo = initRepo({
+		"pkg/a/a.go": "package a\nfunc OldHot() {}\n",
+		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestA(t *testing.T) { OldHot() }\n`,
+	});
+	try {
+		const baseFuncs = [
+			{ name: "OldHot", file: "pkg/a/a.go", line: 2, cyclomatic: 18, cognitive: 20, exported: true, param_count: 0 },
+		];
+		const curFuncs = [
+			// OldHot removed (net hotspot_count = 0), but NewBad has cyc=12 and helper7 has 7 params!
+			{ name: "NewBad", file: "pkg/a/a.go", line: 2, cyclomatic: 12, cognitive: 8, exported: true, param_count: 1 },
+			{ name: "helper7", file: "pkg/a/a.go", line: 20, cyclomatic: 2, cognitive: 1, exported: false, param_count: 7 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(astReport({ functions: args.some(a => a.includes("quality-rev-")) ? baseFuncs : curFuncs })),
+				stderr: "",
+			}),
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc NewBad() {}\n");
+		stageRepoFile(repo, "pkg/a/a_test.go", `package a\nimport "testing"\nfunc TestA(t *testing.T) { NewBad() }\nfunc TestB(t *testing.T) { NewBad() }\n`);
+		const blocked = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(blocked?.block, true);
+		assert.match(blocked?.reason ?? "", /complexity hotspot\(s\) exceeding limits \(cyc>10 or cog>15\)/);
+		assert.match(blocked?.reason ?? "", /exceed param limit \(max 6\)/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("allows pure legacy function move, blocks worsened move, and reads trailers from -F commit file", async () => {
+	const repo = initRepo({
+		"pkg/a/a.go": "package a\nfunc Legacy() {}\n",
+		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestLegacy(t *testing.T) { Legacy() }\n`,
+	});
+	try {
+		const baseFuncs = [
+			{ name: "Legacy", file: "pkg/a/a.go", line: 2, cyclomatic: 18, cognitive: 20, exported: true, param_count: 0 },
+		];
+		let movedCyc = 18;
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(
+					astReport({
+						functions: args.some(a => a.includes("quality-rev-"))
+							? baseFuncs
+							: [{ name: "Legacy", file: "pkg/a/b.go", line: 2, cyclomatic: movedCyc, cognitive: 20, exported: true, param_count: 0 }],
+					}),
+				),
+				stderr: "",
+			}),
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		// Pure move to b.go with same cyc=18 passes with -F trailer file!
+		stageRepoFile(repo, "pkg/a/b.go", "package a\nfunc legacy() {}\n");
+		writeRepoFile(repo, "msg.txt", "refactor: move legacy\n\nNo-Tests: pure move\n");
+		const pureMove = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -F msg.txt" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(pureMove, undefined);
+
+		// Worsened move (cyc 18 -> 19) blocks!
+		movedCyc = 19;
+		const worseMove = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -F msg.txt" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(worseMove?.block, true);
+		assert.match(worseMove?.reason ?? "", /complexity hotspot/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("additive table row passes without trailer, inserted return blocks, and comment-only test edit fails missing-tests", async () => {
+	const baseTest = `package a
+import "testing"
+func TestTable(t *testing.T) {
+	tests := []struct{ name string; v int }{
+		{name: "case-a", v: 1},
+	}
+	for _, tt := range tests { _ = tt.v }
+}
+`;
+	const repo = initRepo({
+		"pkg/a/a.go": "package a\nfunc Run() {}\n",
+		"pkg/a/a_test.go": baseTest,
+	});
+	try {
+		const baseFuncs = [{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 2, cognitive: 2, exported: true, param_count: 0 }];
+		const bigFuncs = [
+			{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 8, cognitive: 8, exported: true, param_count: 0 },
+			{ name: "helper", file: "pkg/a/a.go", line: 10, cyclomatic: 8, cognitive: 8, exported: false, param_count: 0 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(astReport({ functions: args.some(a => a.includes("quality-rev-")) ? baseFuncs : bigFuncs })),
+				stderr: "",
+			}),
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc Run() { _ = 1 }\n");
+
+		// 1) Comment-only edit in a_test.go does NOT satisfy missing-tests.
+		stageRepoFile(repo, "pkg/a/a_test.go", `${baseTest}// just a comment\n`);
+		const commentOnly = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(commentOnly?.block, true);
+		assert.match(commentOnly?.reason ?? "", /0 added\/updated test cases/);
+
+		// 2) Purely adding a table row passes BOTH missing-tests AND Test-case change check without a trailer!
+		const addedRow = baseTest.replace(
+			`{name: "case-a", v: 1},`,
+			`{name: "case-a", v: 1},\n\t\t{name: "case-b", v: 2},`,
+		);
+		stageRepoFile(repo, "pkg/a/a_test.go", addedRow);
+		const rowPass = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(rowPass, undefined);
+
+		// 3) Inserting an early `return` inside TestTable (0 deletions) STILL blocks on Test-case change check!
+		const earlyReturn = baseTest.replace(`for _, tt := range tests`, `return\n\tfor _, tt := range tests`);
+		stageRepoFile(repo, "pkg/a/a_test.go", earlyReturn);
+		const retBlocked = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(retBlocked?.block, true);
+		assert.match(retBlocked?.reason ?? "", /Test-case change check: edited \(1\): TestTable/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("capped advisory budget: 1 advisory passes, >=2 advisories pauses once per session", async () => {
+	const repo = initRepo({
+		"pkg/a/a.go": "package a\nfunc Run() {}\n",
+		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\n`,
+	});
+	try {
+		let curRuleFindings: Array<Record<string, unknown>> = [
+			{ file: "pkg/a/a.go", line: 2, rule: "eager-error-arg", message: "hint 1", severity: "commit-hint" },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(
+					astReport(args.some(a => a.includes("quality-rev-")) ? {} : { rule_findings: curRuleFindings }),
+				),
+				stderr: "",
+			}),
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc Run() { _ = 1 }\n");
+		// 1 advisory does NOT pause.
+		const single = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(single, undefined);
+
+		// 2 advisories pauses ONCE pre-commit.
+		curRuleFindings = [
+			{ file: "pkg/a/a.go", line: 2, rule: "eager-error-arg", message: "hint 1", severity: "commit-hint" },
+			{ file: "pkg/a/a.go", line: 5, rule: "single-caller-leaf", message: "leaf 1", severity: "commit-hint" },
+		];
+		const paused = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(paused?.block, true);
+		assert.match(paused?.reason ?? "", /Advisory review \(capped at 1 pause\/session; 2 advisories\)/);
+
+		// Budget exhausted: next commit attempt in the same session passes cleanly.
+		const second = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(second, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
 	}
 });

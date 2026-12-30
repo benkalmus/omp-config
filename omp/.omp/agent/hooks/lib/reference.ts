@@ -75,7 +75,7 @@ export function loadReferenceConfig(repoRoot: string): QualityReferenceConfig {
 	return defaultReferenceConfig();
 }
 
-function parseReferenceConfig(raw: Record<string, unknown>): QualityReferenceConfig {
+export function parseReferenceConfig(raw: Record<string, unknown>): QualityReferenceConfig {
 	const config = defaultReferenceConfig();
 	config.corpus = enumField(raw.referenceCorpus, ["unit", "package", "repo"] as const, "referenceCorpus") ?? config.corpus;
 	config.roots = stringList(raw.referenceRoots);

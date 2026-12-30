@@ -76,7 +76,7 @@ test("parses gate modes and blocks by severity", () => {
 	assert.equal(shouldBlock("refactor", combinedFindings), false);
 
 	const shortcut = emptyDelta();
-	shortcut.delta.hotspot_count = 1;
+	shortcut.functions.added = [{ file: "a.go", name: "hotFn", line: 1, cyclomatic: 15, cognitive: 16, paramCount: 0, exported: false, passThrough: false }];
 	shortcut.added_suppressions = [{ file: "a.go", line: 10, text: "//nolint:gocyclo" }];
 	shortcut.added_dead_private = [{ file: "a.go", line: 20, name: "unusedFn" }];
 	const shortcutFindings = evaluateGateDelta("internal/types", shortcut);

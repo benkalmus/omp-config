@@ -117,6 +117,7 @@ export interface RawAstReportOptions {
 	nolints?: Array<Record<string, unknown>>;
 	test_skips?: Array<Record<string, unknown>>;
 	dead_unexported?: Array<Record<string, unknown>>;
+	rule_findings?: Array<Record<string, unknown>>;
 }
 
 export function astReport(options: RawAstReportOptions = {}): Record<string, unknown> {
@@ -128,5 +129,6 @@ export function astReport(options: RawAstReportOptions = {}): Record<string, unk
 		nolints: options.nolints ?? [],
 		test_skips: options.test_skips ?? [],
 		dead_unexported: options.dead_unexported ?? [],
+		rule_findings: options.rule_findings ?? [],
 	};
 }

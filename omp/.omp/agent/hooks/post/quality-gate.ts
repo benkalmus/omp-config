@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import {
 	adapterForPath,
 	isHandledPath,
@@ -18,7 +18,7 @@ import {
 	type GateMode,
 	type QualityDelta,
 } from "../lib/quality.ts";
-import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
+import { defaultReferenceConfig, parseReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 import { diffTestCases, extractTestCases, formatTestCaseDiff, type TestCaseEntry } from "../lib/test-cases.ts";
 import { isAdvisoryCategory } from "../lib/quality.ts";
 import {
@@ -30,13 +30,21 @@ import {
 } from "../lib/snapshot.ts";
 
 const GATE_TAG = "[quality-gate]";
-const GIT_COMMIT_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b/;
-const GIT_COMMIT_ALL_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b[^\n]*(?:\s-[a-zA-Z]*a[a-zA-Z]*\b|\s--all\b)/;
-const GIT_ADD_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*add\b/;
-const EVAL_COMMIT_RE = /\.commit\s*\(/;
+const GIT_VAL = `(?:"[^"]*"|'[^']*'|[^\\s"'])+`;
+const GIT_OPT = `(?:-[Cc]\\s+${GIT_VAL}|--(?:git-dir|work-tree|namespace)\\s+${GIT_VAL}|--[\\w-]+(?:=${GIT_VAL})?|-[A-Za-z])`;
+const GIT_COMMIT_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*commit(?=\\s|$)`);
+const GIT_COMMIT_ALL_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*commit\\b[^\\n&|;]*(?:\\s-[a-zA-Z]*a[a-zA-Z]*\\b|\\s--all\\b)`);
+const GIT_ADD_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*add(?=\\s|$)`);
+const EVAL_COMMIT_RE = new RegExp(`\\.commit\\s*\\(|["']git["']\\s*,[^\\n\\]]*["']commit["']|\\bgit\\s+(?:${GIT_OPT}\\s+)*commit(?=\\s|$)`);
+const NO_TESTS_TRAILER_RE = /\bNo-Tests:\s*\S+/i;
+const ALLOW_TEST_EDIT_RE = /\bAllow-Test-Edit:\s*\S+/i;
+const ALLOW_SLICING_RE = /\bAllow-Slicing:\s*\S+/i;
+const ALLOW_THIN_PKG_RE = /\bAllow-Thin-Package:\s*\S+/i;
+const ALLOW_EXPORT_RE = /\bAllow-Export:\s*\S+/i;
+const COMMIT_FILE_FLAG_RE = /(?:^|\s)(?:-F|--file)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/;
 const LEADING_CD_RE = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*(?:&&|;|\n)/;
-const GIT_C_DIR_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b/;
-const GIT_ADD_SEGMENT_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*add\s+([^&|;\n]+)/g;
+const GIT_C_DIR_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*-C\\s+(?:"([^"]+)"|'([^']+)'|(\\S+))\\s+(?:${GIT_OPT}\\s+)*commit(?=\\s|$)`);
+const GIT_ADD_SEGMENT_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*add\\s+([^&|;\\n]+)`, "g");
 
 interface TouchedUnit {
 	adapter: LanguageAdapter;
@@ -313,23 +321,296 @@ async function collectCommitTestCaseDiff(
 	return { summary, signature: diff.signature };
 }
 
-async function checkTestCasePause(
+const MAX_REFACTOR_CYCLOMATIC_DELTA = 14;
+
+
+function checkSlicingPause(reports: Array<{ pkg: string; diff: QualityDelta }>): string | null {
+	let totalCyc = 0;
+	let totalCog = 0;
+	for (const { diff } of reports) {
+		totalCyc += diff.delta.total_cyclomatic;
+		totalCog += diff.delta.total_cognitive;
+	}
+	if (totalCyc <= MAX_REFACTOR_CYCLOMATIC_DELTA || totalCog >= 0) return null;
+	return (
+		`${GATE_TAG} Micro-helper slicing check: total_cyclomatic grew +${totalCyc} (max +${MAX_REFACTOR_CYCLOMATIC_DELTA}) while total_cognitive dropped ${totalCog}.\n` +
+		`Consolidate single-caller micro-helpers and unify duplicate branches, or include "Allow-Slicing: <reason>" in the commit message.`
+	);
+}
+
+function extractCommitText(rawInput: unknown, targetDir: string): string {
+	if (!rawInput || typeof rawInput !== "object") return "";
+	const obj = rawInput as { command?: unknown; code?: unknown };
+	const base = typeof obj.command === "string" ? obj.command : typeof obj.code === "string" ? obj.code : "";
+	const fileMatch = COMMIT_FILE_FLAG_RE.exec(base);
+	const msgPath = fileMatch?.[1] ?? fileMatch?.[2] ?? fileMatch?.[3];
+	if (msgPath) {
+		const abs = resolve(targetDir, msgPath);
+		if (existsSync(abs)) {
+			try {
+				return `${base}\n${readFileSync(abs, "utf8")}`;
+			} catch {
+				// ignore unreadable file
+			}
+		}
+	}
+	return base;
+}
+
+async function checkMissingTestPause(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	files: string[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	stagedOnly: boolean,
+): Promise<string | null> {
+	const prodFiles = files.filter(f => adapterForPath(f) !== null && !isHandledTestFile(f));
+	if (prodFiles.length === 0) return null;
+	let absCog = 0;
+	let absCyc = 0;
+	for (const { diff } of reports) {
+		absCog += Math.abs(diff.delta.total_cognitive);
+		absCyc += Math.abs(diff.delta.total_cyclomatic);
+	}
+	if (absCog < 5 && absCyc < 5) return null;
+	if (await hasRealTestCaseUpdate(pi, repoRoot, files, stagedOnly)) return null;
+	const sorted = [...prodFiles].sort();
+	return (
+		`${GATE_TAG} Missing-test check: ${sorted.length} production file(s) changed with 0 added/updated test cases (${sorted.slice(0, 4).join(", ")}).\n` +
+		`Add or update table-driven tests, or include "No-Tests: <reason>" in the commit message.`
+	);
+}
+
+async function checkCommitConfirmations(
 	pi: ExtensionAPI,
 	repoRoot: string,
 	listed: { files: string[]; error?: string },
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
 	stagedOnly: boolean,
-	mode: GateMode,
-	confirmedTestSig: string | null,
-): Promise<{ signature: string; reason: string } | null> {
-	if (listed.error || mode === "advisory") return null;
-	const tcCheck = await collectCommitTestCaseDiff(pi, repoRoot, listed.files, stagedOnly);
-	if (!tcCheck || tcCheck.signature === confirmedTestSig) return null;
-	return {
-		signature: tcCheck.signature,
-		reason:
-			`${GATE_TAG} Test-case change check (one-shot confirmation): ${tcCheck.summary}\n` +
-			`Verify that every removed or edited test case is intentional and behavior is still covered, then retry git commit.`,
-	};
+	commitText: string,
+): Promise<string | null> {
+	if (listed.error) return null;
+	const msgs: string[] = [];
+	const tcCheck = !ALLOW_TEST_EDIT_RE.test(commitText) ? await collectCommitTestCaseDiff(pi, repoRoot, listed.files, stagedOnly) : null;
+	if (tcCheck) {
+		msgs.push(
+			`${GATE_TAG} Test-case change check: ${tcCheck.summary}\n` +
+			`Verify every removed or edited test case is intentional and include "Allow-Test-Edit: <reason>" in the commit message.`,
+		);
+	}
+	const sliceMsg = !ALLOW_SLICING_RE.test(commitText) ? checkSlicingPause(reports) : null;
+	if (sliceMsg) msgs.push(sliceMsg);
+	const noTestMsg = !NO_TESTS_TRAILER_RE.test(commitText)
+		? await checkMissingTestPause(pi, repoRoot, listed.files, reports, stagedOnly)
+		: null;
+	if (noTestMsg) msgs.push(noTestMsg);
+	const thinPkgMsg = !ALLOW_THIN_PKG_RE.test(commitText) ? await checkThinNewPackagePause(pi, repoRoot, listed.files, reports) : null;
+	if (thinPkgMsg) msgs.push(thinPkgMsg);
+	const overExpMsg = !ALLOW_EXPORT_RE.test(commitText) ? await checkOverExportedPause(pi, repoRoot, listed.files, stagedOnly) : null;
+	if (overExpMsg) msgs.push(overExpMsg);
+	return msgs.length > 0 ? msgs.join("\n") : null;
+}
+
+function hasUnmatchedTestCase(beforeCases: TestCaseEntry[], afterCases: TestCaseEntry[]): boolean {
+	const beforeCounts = new Map<string, number>();
+	for (const c of beforeCases) {
+		const k = `${c.name}|${c.bodyHash}`;
+		beforeCounts.set(k, (beforeCounts.get(k) ?? 0) + 1);
+	}
+	for (const c of afterCases) {
+		const k = `${c.name}|${c.bodyHash}`;
+		const rem = beforeCounts.get(k) ?? 0;
+		if (rem > 0) beforeCounts.set(k, rem - 1);
+		else return true;
+	}
+	return false;
+}
+
+async function hasRealTestCaseUpdate(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	files: string[],
+	stagedOnly: boolean,
+): Promise<boolean> {
+	for (const rel of files.filter(isHandledTestFile)) {
+		const curSrc = await readCurrentTestSource(pi, repoRoot, rel, stagedOnly);
+		if (curSrc === null) continue;
+		const afterCases = extractTestCases(rel, curSrc);
+		if (afterCases.length === 0) continue;
+		const baseSrc = (await readGitObject(pi, repoRoot, `HEAD:${rel}`)) ?? "";
+		if (hasUnmatchedTestCase(extractTestCases(rel, baseSrc), afterCases)) return true;
+	}
+	return false;
+}
+
+async function checkHardMissingTests(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	files: string[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	stagedOnly: boolean,
+	commitText: string,
+): Promise<GateFinding[]> {
+	if (process.env.OMP_GATE_ALLOW_NO_TESTS === "1") return [];
+	if (NO_TESTS_TRAILER_RE.test(commitText)) return [];
+	const prodFiles = files.filter(f => adapterForPath(f) !== null && !isHandledTestFile(f));
+	if (prodFiles.length === 0) return [];
+	let absCog = 0;
+	let absCyc = 0;
+	for (const { diff } of reports) {
+		absCog += Math.abs(diff.delta.total_cognitive);
+		absCyc += Math.abs(diff.delta.total_cyclomatic);
+	}
+	if (absCog < 10 && absCyc < 10) return [];
+	if (await hasRealTestCaseUpdate(pi, repoRoot, files, stagedOnly)) return [];
+	return [
+		{
+			pkg: ".",
+			severity: "universal",
+			category: "missing-tests",
+			message: `large production change (|cog|=${absCog}, |cyc|=${absCyc}) with 0 added/updated test cases; add table-driven tests or include a "No-Tests: <reason>" commit trailer`,
+			details: prodFiles.slice(0, 6),
+		},
+	];
+}
+
+function groupGoProdDirs(files: string[]): string[] {
+	const dirs = new Set<string>();
+	for (const rel of files) {
+		if (rel.endsWith(".go") && !rel.endsWith("_test.go")) {
+			const dir = dirname(rel);
+			if (dir !== ".") dirs.add(dir);
+		}
+	}
+	return [...dirs];
+}
+
+async function checkThinNewPackagePause(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	files: string[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+): Promise<string | null> {
+	const newPkgs: string[] = [];
+	const byPkg = new Map(reports.map(r => [r.pkg, r.diff]));
+	for (const dir of groupGoProdDirs(files)) {
+		const headRes = await pi.exec("git", ["ls-tree", "--name-only", "HEAD", "--", dir], { cwd: repoRoot });
+		if (headRes.code === 0 && headRes.stdout.trim() !== "") continue;
+		const diff = byPkg.get(dir);
+		if (!diff) continue;
+		const prodLines = diff.delta.production_lines;
+		const funcs = diff.functions.added.length;
+		if (funcs <= 2 || prodLines < 40) newPkgs.push(`${dir} (${funcs} func(s), ${prodLines} prod lines)`);
+	}
+	if (newPkgs.length === 0) return null;
+	return (
+		`${GATE_TAG} Thin new package check: ${newPkgs.join(", ")}.\n` +
+		`Keep helpers in an existing owning package or include "Allow-Thin-Package: <reason>" in the commit message.`
+	);
+}
+
+function goPackageNameOf(src: string): string | null {
+	const m = /^package\s+([A-Za-z_]\w*)/m.exec(src);
+	return m && m[1] !== "main" ? m[1] : null;
+}
+
+function newExportedGoSymbols(curSrc: string, baseSrc: string): string[] {
+	const decls = [
+		...[...curSrc.matchAll(/^func\s+([A-Z]\w*)\s*\(/gm)].map(m => m[1]),
+		...[...curSrc.matchAll(/^type\s+([A-Z]\w*)\b/gm)].map(m => m[1]),
+	];
+	return [...new Set(decls)].filter(sym => !new RegExp(`^(?:func|type)\\s+${sym}\\b`, "m").test(baseSrc));
+}
+
+async function hasExternalGoCaller(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	pkgDir: string,
+	qualified: string,
+	stagedOnly: boolean,
+): Promise<boolean> {
+	const grepArgs = ["grep", "-l", ...(stagedOnly ? [] : ["--untracked"]), "-F", qualified, "--", "*.go"];
+	const grepRes = await pi.exec("git", grepArgs, { cwd: repoRoot });
+	return grepRes.stdout.split("\n").map(s => s.trim()).some(s => s && dirname(s) !== pkgDir);
+}
+
+async function checkOverExportedPause(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	files: string[],
+	stagedOnly: boolean,
+): Promise<string | null> {
+	const overExported: string[] = [];
+	for (const rel of files.filter(f => f.endsWith(".go") && !f.endsWith("_test.go") && dirname(f) !== ".")) {
+		const curSrc = await readCurrentTestSource(pi, repoRoot, rel, stagedOnly);
+		const pkgName = curSrc ? goPackageNameOf(curSrc) : null;
+		if (!curSrc || !pkgName) continue;
+		const baseSrc = (await readGitObject(pi, repoRoot, `HEAD:${rel}`)) ?? "";
+		for (const sym of newExportedGoSymbols(curSrc, baseSrc)) {
+			if (!(await hasExternalGoCaller(pi, repoRoot, dirname(rel), `${pkgName}.${sym}`, stagedOnly))) {
+				overExported.push(`${rel}: ${pkgName}.${sym}`);
+			}
+		}
+	}
+	if (overExported.length === 0) return null;
+	return (
+		`${GATE_TAG} Over-exported symbol check: ${overExported.slice(0, 6).join(", ")} have 0 external package callers.\n` +
+		`Unexport internal helpers/types or include "Allow-Export: <reason>" in the commit message.`
+	);
+}
+
+function readGoModulePath(repoRoot: string): string | null {
+	const goMod = join(repoRoot, "go.mod");
+	if (!existsSync(goMod)) return null;
+	const m = /^module\s+(\S+)/m.exec(readFileSync(goMod, "utf8"));
+	return m ? m[1] : null;
+}
+
+function extractGoImports(src: string): Set<string> {
+	const imps = new Set<string>();
+	for (const block of src.matchAll(/\bimport\s*\(([\s\S]*?)\)/g)) {
+		for (const m of block[1].matchAll(/"([^"\s]+)"/g)) imps.add(m[1]);
+	}
+	for (const m of src.matchAll(/^import\s+(?:[A-Za-z_.]\w*\s+)?"([^"\s]+)"/gm)) {
+		imps.add(m[1]);
+	}
+	return imps;
+}
+
+function diffInternalImports(rel: string, baseSrc: string, curSrc: string, modPath: string): string[] {
+	const baseImps = extractGoImports(baseSrc);
+	const added: string[] = [];
+	for (const imp of extractGoImports(curSrc)) {
+		if (imp.startsWith(`${modPath}/`) && !baseImps.has(imp)) added.push(`${rel}: ${imp}`);
+	}
+	return added;
+}
+
+async function collectRepoScopeAdvisories(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	files: string[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	stagedOnly: boolean,
+): Promise<GateFinding[]> {
+	const modPath = readGoModulePath(repoRoot);
+	const isRefactor = reports.reduce((s, r) => s + r.diff.delta.total_cognitive, 0) < 0;
+	if (!modPath || !isRefactor) return [];
+	const newImports: string[] = [];
+	for (const rel of files.filter(f => f.endsWith(".go") && !f.endsWith("_test.go"))) {
+		const curSrc = await readCurrentTestSource(pi, repoRoot, rel, stagedOnly);
+		if (!curSrc) continue;
+		const baseSrc = (await readGitObject(pi, repoRoot, `HEAD:${rel}`)) ?? "";
+		newImports.push(...diffInternalImports(rel, baseSrc, curSrc, modPath));
+	}
+	if (newImports.length === 0) return [];
+	return [{
+		pkg: ".",
+		severity: "advisory",
+		category: "internal-import-fanout",
+		message: `${newImports.length} new internal package import(s) added during refactor`,
+		details: newImports.slice(0, 6),
+	}];
 }
 
 function collectSpecs(units: TouchedUnit[], repoRoot: string): UnitSnapshotSpec[] {
@@ -417,7 +698,6 @@ async function analyzeCommit(
 	units: TouchedUnit[],
 	stagedOnly: boolean,
 ): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }> }> {
-	const referenceConfig = loadReferenceConfig(repoRoot);
 	const specs = collectSpecs(units, repoRoot);
 
 	let baseSnapshot: SnapshotResult;
@@ -437,6 +717,19 @@ async function analyzeCommit(
 		return { findings, reports: [] };
 	}
 
+	const headCfgRaw = await readGitObject(pi, repoRoot, "HEAD:.omp-quality.json");
+	let referenceConfig: QualityReferenceConfig;
+	try {
+		referenceConfig = headCfgRaw ? parseReferenceConfig(JSON.parse(headCfgRaw) as Record<string, unknown>) : defaultReferenceConfig();
+	} catch (err) {
+		baseSnapshot.cleanup();
+		currentSnapshot.cleanup();
+		const detail = err instanceof Error ? err.message : String(err);
+		return {
+			findings: [{ pkg: ".", severity: "universal", message: `invalid HEAD:.omp-quality.json (${detail})` }],
+			reports: [],
+		};
+	}
 	const findings: GateFinding[] = [];
 	const reports: Array<{ pkg: string; diff: QualityDelta }> = [];
 	try {
@@ -452,6 +745,50 @@ async function analyzeCommit(
 	return { findings, reports };
 }
 
+const MAX_ADVISORY_BLOCKS_PER_SESSION = 1;
+const MIN_ADVISORIES_TO_PAUSE = 2;
+
+function collectCommitHintLines(reports: Array<{ pkg: string; diff: QualityDelta }>): string[] {
+	const eager: string[] = [];
+	const leaves: string[] = [];
+	for (const { diff } of reports) {
+		for (const item of diff.added_rule_findings) {
+			if (item.severity !== "commit-hint") continue;
+			if (item.rule === "eager-error-arg" && eager.length < 2) {
+				eager.push(`  - ${item.file}:${item.line} ${item.message}`);
+			} else if (item.rule === "single-caller-leaf" && leaves.length < 3) {
+				leaves.push(`  - ${item.file}:${item.line} ${item.message}`);
+			}
+		}
+	}
+	return [...eager, ...leaves];
+}
+
+function formatCommitHints(reports: Array<{ pkg: string; diff: QualityDelta }>): string {
+	const lines = collectCommitHintLines(reports);
+	if (lines.length === 0) return "";
+	return `\n${GATE_TAG} Hints (capped):\n${lines.join("\n")}`;
+}
+
+function maybeBlockAdvisoryReview(
+	mode: GateMode,
+	used: number,
+	findings: GateFinding[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+): string | null {
+	if (mode === "advisory" || used >= MAX_ADVISORY_BLOCKS_PER_SESSION) return null;
+	const lines = [
+		...findings.filter(f => f.severity === "advisory").map(f => `  - [${f.pkg}] ${f.message}`),
+		...collectCommitHintLines(reports),
+	];
+	if (lines.length < MIN_ADVISORIES_TO_PAUSE) return null;
+	return (
+		`${GATE_TAG} Advisory review (capped at ${MAX_ADVISORY_BLOCKS_PER_SESSION} pause/session; ${lines.length} advisories):\n` +
+		`${lines.join("\n")}\n` +
+		`Address what improves clarity or retry git commit to proceed.`
+	);
+}
+
 async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<string> {
 	const root = await resolveGitRoot(pi, targetDir);
 	return root ? canonicalize(root) : canonicalize(targetDir);
@@ -460,7 +797,8 @@ async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<str
 export default function qualityGate(pi: ExtensionAPI): void {
 	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE || process.env.OMP_GO_GATE_MODE || "") ?? "strict";
 	let pendingAdvisory: string | null = null;
-	let confirmedTestSig: string | null = null;
+	let advisoryBlocksUsed = 0;
+	const confirmed = new Set<string>();
 
 	pi.registerCommand("gate", {
 		description: "Configure pre-commit quality gate: /gate [advisory|strict|refactor|off|status]",
@@ -482,7 +820,8 @@ export default function qualityGate(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async () => {
 		pendingAdvisory = null;
-		confirmedTestSig = null;
+		advisoryBlocksUsed = 0;
+		confirmed.clear();
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
@@ -494,15 +833,21 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		const stagedOnly = usesStagedIndex(event.toolName, event.input);
 		const scopedAddPaths = extractScopedAddPaths(event.toolName, event.input);
 		const listed = await listTouchedUnits(pi, repoRoot, targetDir, stagedOnly, scopedAddPaths);
+		const commitText = extractCommitText(event.input, targetDir);
 		let findings: GateFinding[];
+		let reports: Array<{ pkg: string; diff: QualityDelta }> = [];
 		if (listed.error) {
 			findings = [{ pkg: ".", severity: "universal", message: listed.error }];
 		} else {
 			if (listed.units.length === 0) return;
-			const { findings: unitFindings, reports } = await analyzeCommit(pi, repoRoot, listed.units, stagedOnly);
-			findings = [...unitFindings, ...evaluateCombinedRefactorDelta(reports)];
+			const analyzed = await analyzeCommit(pi, repoRoot, listed.units, stagedOnly);
+			reports = analyzed.reports;
+			const missingTests = await checkHardMissingTests(pi, repoRoot, listed.files, reports, stagedOnly, commitText);
+			const repoAdvisories = await collectRepoScopeAdvisories(pi, repoRoot, listed.files, reports, stagedOnly);
+			findings = [...analyzed.findings, ...missingTests, ...evaluateCombinedRefactorDelta(reports), ...repoAdvisories];
 		}
 
+		const hints = formatCommitHints(reports);
 		const summary = formatFindings(findings);
 		if (shouldBlock(mode, findings)) {
 			const tail = ctx.hasUI
@@ -510,15 +855,20 @@ export default function qualityGate(pi: ExtensionAPI): void {
 				: `Fix the findings above and retry git commit.`;
 			return {
 				block: true,
-				reason: `${GATE_TAG} Blocked git commit in "${mode}" mode:\n${summary}\n${tail}`,
+				reason: `${GATE_TAG} Blocked git commit in "${mode}" mode:\n${summary}${hints}\n${tail}`,
 			};
 		}
-		const tcPause = await checkTestCasePause(pi, repoRoot, listed, stagedOnly, mode, confirmedTestSig);
-		if (tcPause) {
-			confirmedTestSig = tcPause.signature;
-			return { block: true, reason: tcPause.reason };
+		const pauseReason = mode === "advisory"
+			? null
+			: await checkCommitConfirmations(pi, repoRoot, listed, reports, stagedOnly, commitText);
+		if (pauseReason) {
+			return { block: true, reason: `${pauseReason}${hints}` };
 		}
-		confirmedTestSig = null;
+		const advBlock = maybeBlockAdvisoryReview(mode, advisoryBlocksUsed, findings, reports);
+		if (advBlock) {
+			advisoryBlocksUsed += 1;
+			return { block: true, reason: advBlock };
+		}
 		if (findings.length > 0) {
 			pendingAdvisory = `${GATE_TAG} Advisory findings (mode=${mode}):\n${summary}`;
 		}

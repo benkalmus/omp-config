@@ -10,6 +10,7 @@ import {
 	type SubtestItem,
 	type DirectiveItem,
 	type SymbolItem,
+	type RuleFinding,
 } from "../quality.ts";
 
 const IGNORE_SEGMENTS = [".git", "vendor", "node_modules", "testdata"];
@@ -54,6 +55,17 @@ interface RawSymbol {
 	name: string;
 }
 
+interface RawRuleFinding {
+	file: string;
+	line: number;
+	rule: string;
+	message: string;
+	source?: string;
+	severity?: "error" | "advisory" | "commit-hint";
+	symbol?: string;
+	value?: number;
+}
+
 interface RawReport {
 	production_lines?: number;
 	functions?: RawFuncMetric[];
@@ -62,6 +74,7 @@ interface RawReport {
 	nolints?: RawDirective[];
 	test_skips?: RawDirective[];
 	dead_unexported?: RawSymbol[];
+	rule_findings?: RawRuleFinding[];
 }
 
 function normalizePath(path: string): string {
@@ -173,6 +186,16 @@ function mapReport(parsed: RawReport): QualityReport {
 		line: sym.line,
 		name: sym.name,
 	}));
+	const ruleFindings: RuleFinding[] = (parsed.rule_findings ?? []).map(item => ({
+		file: item.file,
+		line: item.line,
+		rule: item.rule,
+		message: item.message,
+		source: item.source,
+		severity: item.severity,
+		symbol: item.symbol,
+		value: item.value,
+	}));
 	return {
 		...makeQualityReport({
 			productionLines: parsed.production_lines ?? 0,
@@ -190,6 +213,7 @@ function mapReport(parsed: RawReport): QualityReport {
 			suppressions,
 			testSkips,
 			deadPrivate,
+			ruleFindings,
 		}),
 	};
 }
