@@ -109,7 +109,7 @@ function classifyAddToken(tok: string, afterDoubleDash: boolean): AddToken {
 	if (!afterDoubleDash && tok.startsWith("-")) {
 		return BROAD_ADD_FLAGS[tok] ? { kind: "broad" } : { kind: "skip" };
 	}
-	if (tok === "." || tok === "./" || tok === "/" || /[*?[\]]/.test(tok)) return { kind: "glob" };
+	if (tok === "." || tok === "./" || tok === "/" || /[*?[\]$`{~]/.test(tok)) return { kind: "glob" };
 	return { kind: "path", path: tok };
 }
 
@@ -209,11 +209,16 @@ function relToRoot(canonRoot: string, canonTarget: string, rawAdd: string): stri
 	return rel;
 }
 
-function addDirtyUnder(units: Map<string, TouchedUnit>, dirtyFiles: string[], rel: string): void {
+function addDirtyUnder(units: Map<string, TouchedUnit>, dirtyFiles: string[], rel: string): boolean {
 	const prefix = `${rel}/`;
+	let matched = false;
 	for (const file of dirtyFiles) {
-		if (file === rel || file.startsWith(prefix)) addUnits(units, [file]);
+		if (file === rel || file.startsWith(prefix)) {
+			addUnits(units, [file]);
+			matched = true;
+		}
 	}
+	return matched;
 }
 
 async function scopedAddUnits(
@@ -230,20 +235,15 @@ async function scopedAddUnits(
 	addUnits(units, staged.files);
 	const dirty = await listGitFiles(pi, canonRoot, false);
 	if (dirty.error) return { units, error: dirty.error };
-	let fellOutsideRoot = false;
+	let needsFullDirty = false;
 	for (const rawAdd of scopedAddPaths) {
 		const rel = relToRoot(canonRoot, canonTarget, rawAdd);
-		if (rel === null) {
-			fellOutsideRoot = true;
+		if (rel === null || !addDirtyUnder(units, dirty.files, rel)) {
+			needsFullDirty = true;
 			break;
 		}
-		if (isHandledPath(rel)) {
-			addUnits(units, [rel]);
-			continue;
-		}
-		addDirtyUnder(units, dirty.files, rel);
 	}
-	if (fellOutsideRoot) addUnits(units, dirty.files);
+	if (needsFullDirty) addUnits(units, dirty.files);
 	return { units };
 }
 
@@ -437,11 +437,12 @@ export default function qualityGate(pi: ExtensionAPI): void {
 
 		const summary = formatFindings(findings);
 		if (shouldBlock(mode, findings)) {
+			const tail = ctx.hasUI
+				? `Fix the findings above or run "/gate advisory" to downgrade to non-blocking warnings.`
+				: `Fix the findings above and retry git commit.`;
 			return {
 				block: true,
-				reason:
-					`${GATE_TAG} Blocked git commit in "${mode}" mode:\n${summary}\n` +
-					`Fix the findings above or run "/gate advisory" to downgrade to non-blocking warnings.`,
+				reason: `${GATE_TAG} Blocked git commit in "${mode}" mode:\n${summary}\n${tail}`,
 			};
 		}
 		pendingAdvisory = `${GATE_TAG} Advisory findings (mode=${mode}):\n${summary}`;

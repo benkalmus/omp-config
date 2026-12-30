@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import test from "node:test";
 import astcheckGuard from "../omp/.omp/agent/hooks/post/astcheck-guard.ts";
@@ -178,6 +179,37 @@ test("extracts edited paths from edit input", async () => {
 		);
 		assert.equal(result, undefined);
 		assert.ok(calls.some(c => c.cmd === "astcheck" && c.args.includes("foo.go")));
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("caches HEAD baseline at same HEAD and invalidates on new commit", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\nfunc A() {}\n" });
+	try {
+		let revSnapshots = 0;
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) revSnapshots++;
+				return { code: 0, stdout: JSON.stringify(astReport()), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+
+		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } }, { cwd: repo });
+		assert.equal(revSnapshots, 1);
+
+		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } }, { cwd: repo });
+		assert.equal(revSnapshots, 1);
+
+		writeRepoFile(repo, "pkg/a/foo.go", "package a\nfunc A() {}\nfunc B() {}\n");
+		execFileSync("git", ["add", "pkg/a/foo.go"], { cwd: repo });
+		execFileSync("git", ["commit", "-m", "advance"], { cwd: repo });
+
+		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } }, { cwd: repo });
+		assert.equal(revSnapshots, 2);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

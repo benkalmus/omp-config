@@ -6,12 +6,23 @@ import { guardViolations, type QualityReport, type ReferenceCorpus } from "../li
 import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 
+// Split so edit-tool header sanitization cannot insert U+200B into the literal prefix.
 const EDIT_OPEN_PREFIX = "@" + "@:open ";
 
 interface BaselineResult {
 	base: QualityReport | null;
 	baseLines?: number;
 	error?: string;
+}
+
+const headFileCache = new Map<string, BaselineResult>();
+
+async function resolveHeadSha(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
+	const res = await pi
+		.exec("git", ["rev-parse", "HEAD"], { cwd: repoRoot })
+		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	if (res.code !== 0) return null;
+	return res.stdout.trim() || null;
 }
 
 function countLines(src: string): number {
@@ -95,7 +106,7 @@ async function analyzeHeadBase(
 	}
 }
 
-async function loadHeadBaseline(
+async function computeHeadBaseline(
 	pi: ExtensionAPI,
 	adapter: LanguageAdapter,
 	repoRoot: string,
@@ -125,6 +136,24 @@ async function loadHeadBaseline(
 	} finally {
 		snapshot.cleanup();
 	}
+}
+
+async function loadHeadBaseline(
+	pi: ExtensionAPI,
+	adapter: LanguageAdapter,
+	repoRoot: string,
+	repoRel: string,
+	pkgDir: string,
+	targetBase: string,
+): Promise<BaselineResult> {
+	const headSha = await resolveHeadSha(pi, repoRoot);
+	const cacheKey = headSha ? `${repoRoot}|${headSha}|${repoRel}` : null;
+	if (cacheKey && headFileCache.has(cacheKey)) {
+		return headFileCache.get(cacheKey)!;
+	}
+	const res = await computeHeadBaseline(pi, adapter, repoRoot, repoRel, pkgDir, targetBase);
+	if (cacheKey && !res.error) headFileCache.set(cacheKey, res);
+	return res;
 }
 
 function adapterReferenceSpecs(adapter: LanguageAdapter, repoRoot: string, unitRel: string): UnitSnapshotSpec[] {
