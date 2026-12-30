@@ -117,7 +117,7 @@ async function runRuff(
 	files: string[],
 ): Promise<RuleFinding[]> {
 	const cwd = req.cwd;
-	const config = loadReferenceConfig(cwd);
+	const config = req.referenceConfig ?? loadReferenceConfig(cwd);
 	const ruffRules = config.ruffProfile === "strict" ? STRICT_RUFF_RULES : DEFAULT_RUFF_RULES;
 	const args = [
 		"check",
@@ -198,7 +198,7 @@ async function runPyright(
 	files: string[],
 ): Promise<RuleFinding[]> {
 	const cwd = req.cwd;
-	const config = loadReferenceConfig(cwd);
+	const config = req.referenceConfig ?? loadReferenceConfig(cwd);
 	const args = ["--outputjson"];
 	if (req.repoRoot) {
 		args.push("--project", req.repoRoot);
