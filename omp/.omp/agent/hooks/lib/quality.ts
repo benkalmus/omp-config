@@ -89,6 +89,7 @@ export interface RuleFinding {
 	source?: string;
 	severity?: "error" | "advisory" | "commit-hint";
 	symbol?: string;
+	caller?: string;
 	value?: number;
 }
 
@@ -163,6 +164,7 @@ const GUARD_MAX_PARAMS = 6;
 const HOTSPOT_COGNITIVE = 15;
 const HOTSPOT_CYCLOMATIC = 15;
 const REFACTOR_MAX_COGNITIVE_DELTA = 5;
+const PURE_PREDICATE_RE = /^(?:_?(?:is|has|same|can|should))(?:[A-Z_]|$)/;
 
 export function emptyQualityReport(): QualityReport {
 	return makeQualityReport({
@@ -328,7 +330,7 @@ export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[
 		const names = diff.added_dead_private.map(s => s.name).join(", ");
 		findings.push({ pkg, severity: "universal", category: "dead-private", message: `unused private function(s): ${names}`, details: diff.added_dead_private.map(item => `${item.file}:${item.line} ${item.name}`) });
 	}
-	findings.push(...collectRuleGateFindings(pkg, diff.added_rule_findings));
+	findings.push(...collectRuleGateFindings(pkg, diff));
 	return findings;
 }
 
@@ -336,9 +338,32 @@ function formatRuleDetails(items: RuleFinding[]): string[] {
 	return items.map(item => `${item.file}:${item.line} ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`);
 }
 
-function collectRuleGateFindings(pkg: string, added: RuleFinding[]): GateFinding[] {
+function shrunkCallerNames(changed: FunctionChange[]): Set<string> {
+	const names = new Set<string>();
+	for (const c of changed) {
+		if (c.after.cyclomatic < c.before.cyclomatic || c.after.cognitive < c.before.cognitive) {
+			names.add(c.after.name);
+		}
+	}
+	return names;
+}
+
+function isPromotedMicroSlice(item: RuleFinding, shrunkCallers: Set<string>): boolean {
+	if (item.rule !== "single-caller-leaf") return false;
+	if (!item.symbol || PURE_PREDICATE_RE.test(item.symbol)) return false;
+	return Boolean(item.caller && shrunkCallers.has(item.caller));
+}
+
+function collectRuleGateFindings(pkg: string, diff: QualityDelta): GateFinding[] {
 	const findings: GateFinding[] = [];
-	const redRules = added.filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
+	const added = diff.added_rule_findings;
+	// Prevent micro-slicing hotspots into trivial single-caller helpers
+	const shrunkCallers = shrunkCallerNames(diff.functions.changed);
+	const redRules = added.filter(
+		item =>
+			(item.severity !== "advisory" && item.severity !== "commit-hint") ||
+			isPromotedMicroSlice(item, shrunkCallers),
+	);
 	if (redRules.length > 0) {
 		const rules = [...new Set(redRules.map(f => f.rule))].sort().join(", ");
 		findings.push({
@@ -349,7 +374,9 @@ function collectRuleGateFindings(pkg: string, added: RuleFinding[]): GateFinding
 			details: formatRuleDetails(redRules),
 		});
 	}
-	const amberRules = added.filter(item => item.severity === "advisory");
+	const amberRules = clusterAdvisoryDupFindings(
+		added.filter(item => item.severity === "advisory"),
+	);
 	if (amberRules.length > 0) {
 		const rules = [...new Set(amberRules.map(f => f.rule))].sort().join(", ");
 		findings.push({
@@ -361,6 +388,81 @@ function collectRuleGateFindings(pkg: string, added: RuleFinding[]): GateFinding
 		});
 	}
 	return findings;
+}
+
+function parseAdvisoryDupPair(item: RuleFinding): [string, string] | null {
+	if (item.rule !== "dup-code" || item.severity !== "advisory") return null;
+	if (!item.symbol?.startsWith("pair:")) return null;
+	const parts = item.symbol.slice(5).split("|");
+	if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+	return [parts[0], parts[1]];
+}
+
+function addUndirectedEdge(adj: Map<string, Set<string>>, a: string, b: string): void {
+	let setA = adj.get(a);
+	if (!setA) {
+		setA = new Set();
+		adj.set(a, setA);
+	}
+	setA.add(b);
+	let setB = adj.get(b);
+	if (!setB) {
+		setB = new Set();
+		adj.set(b, setB);
+	}
+	setB.add(a);
+}
+
+function collectComponent(start: string, adj: Map<string, Set<string>>, visited: Set<string>): string[] {
+	const nodes: string[] = [];
+	const queue = [start];
+	visited.add(start);
+	while (queue.length > 0) {
+		const cur = queue.shift()!;
+		nodes.push(cur);
+		for (const next of adj.get(cur) ?? []) {
+			if (!visited.has(next)) {
+				visited.add(next);
+				queue.push(next);
+			}
+		}
+	}
+	return nodes.sort();
+}
+
+export function clusterAdvisoryDupFindings(findings: RuleFinding[]): RuleFinding[] {
+	const out: RuleFinding[] = [];
+	const pairEdges: Array<{ item: RuleFinding; a: string; b: string }> = [];
+	const adj = new Map<string, Set<string>>();
+	for (const item of findings) {
+		const pair = parseAdvisoryDupPair(item);
+		if (!pair) {
+			out.push(item);
+			continue;
+		}
+		pairEdges.push({ item, a: pair[0], b: pair[1] });
+		addUndirectedEdge(adj, pair[0], pair[1]);
+	}
+	if (pairEdges.length === 0) return findings;
+	const visited = new Set<string>();
+	for (const node of adj.keys()) {
+		if (visited.has(node)) continue;
+		const members = collectComponent(node, adj, visited);
+		const memberSet = new Set(members);
+		const group = pairEdges.filter(e => memberSet.has(e.a)).map(e => e.item);
+		if (members.length < 3) {
+			out.push(...group);
+			continue;
+		}
+		const first = group[0];
+		out.push({
+			...first,
+			message: `${members.length} functions share duplicated pattern: ${members.join(", ")}`,
+			symbol: `cluster:${members.join("|")}`,
+			value: members.length,
+		});
+	}
+	return out;
 }
 
 export function evaluateCombinedRefactorDelta(
@@ -411,7 +513,9 @@ export function guardAdvisories(
 ): string[] {
 	const currentAmber = (current.ruleFindings ?? []).filter(item => item.severity === "advisory");
 	const baseAmber = (base?.ruleFindings ?? []).filter(item => item.severity === "advisory");
-	return diffRuleFindings(baseAmber, currentAmber).map(hit => `${hit.file}:${hit.line} ${hit.rule}: ${hit.message}`);
+	return clusterAdvisoryDupFindings(diffRuleFindings(baseAmber, currentAmber)).map(
+		hit => `${hit.file}:${hit.line} ${hit.rule}: ${hit.message}`,
+	);
 }
 
 function productionViolations(base: QualityReport | null, current: QualityReport): string[] {

@@ -55,8 +55,8 @@ func (i itemScope) UnmarshalJSON(b []byte) error { return nil }
 		}
 	}
 	joined := strings.Join(sources, ",")
-	if !strings.Contains(joined, "A-same-meth:pair:itemScope.build|mainScope.build") {
-		t.Fatalf("expected A-same-meth on build, got=%v", sources)
+	if !strings.Contains(joined, "parallel-method:pair:itemScope.build|mainScope.build") {
+		t.Fatalf("expected parallel-method on build, got=%v", sources)
 	}
 	if strings.Contains(joined, "UnmarshalJSON") {
 		t.Fatalf("standard interface method UnmarshalJSON must be exempt, got=%v", sources)
@@ -100,12 +100,12 @@ func (m LocalMockStore) Put(id string) error { return nil }
 			sources[f.Source] = true
 		}
 	}
-	for _, want := range []string{"astcheck:dup-code:C-iface", "astcheck:dup-code:C-enum", "astcheck:dup-code:C-error", "astcheck:dup-code:C-mock"} {
+	for _, want := range []string{"astcheck:dup-code:duplicate-interface", "astcheck:dup-code:duplicate-enum", "astcheck:dup-code:duplicate-error", "astcheck:dup-code:duplicate-mock"} {
 		if !sources[want] {
 			t.Fatalf("missing expected %s in findings=%+v", want, rep.RuleFindings)
 		}
 	}
-	if sources["astcheck:dup-code:C-struct"] {
+	if sources["astcheck:dup-code:duplicate-struct"] {
 		t.Fatalf("config structs must be skipped when checkConfigs=false, got=%+v", rep.RuleFindings)
 	}
 
@@ -117,10 +117,10 @@ func (m LocalMockStore) Put(id string) error { return nil }
 			sources2[f.Source] = true
 		}
 	}
-	if sources2["astcheck:dup-code:C-iface"] {
+	if sources2["astcheck:dup-code:duplicate-interface"] {
 		t.Fatalf("interfaces must be skipped when checkInterfaces=false")
 	}
-	if !sources2["astcheck:dup-code:C-struct"] {
+	if !sources2["astcheck:dup-code:duplicate-struct"] {
 		t.Fatalf("expected config struct match when checkConfigs=true, got=%+v", rep2.RuleFindings)
 	}
 }
@@ -143,7 +143,7 @@ func checkB(it Item) bool {
 	}, dupOptions{checkInterfaces: true})
 	var gotGuard bool
 	for _, f := range rep.RuleFindings {
-		if f.Source == "astcheck:dup-code:G-guard-pred" && f.Symbol == `guard:.Index==""` && f.Value == 2 {
+		if f.Source == "astcheck:dup-code:repeated-guard" && f.Symbol == `guard:.Index==""` && f.Value == 2 {
 			gotGuard = true
 		}
 		if f.Rule == "dup-code" && strings.Contains(f.Symbol, "BaseDeps") && strings.Contains(f.Symbol, "Wrapper") {
@@ -151,7 +151,7 @@ func checkB(it Item) bool {
 		}
 	}
 	if !gotGuard {
-		t.Fatalf("expected clustered G-guard-pred for .Index==\"\" with value=2, got=%+v", rep.RuleFindings)
+		t.Fatalf("expected clustered repeated-guard for .Index==\"\" with value=2, got=%+v", rep.RuleFindings)
 	}
 }
 
@@ -190,15 +190,15 @@ func (m MockStore) Close() error          { return nil }
 	// Assert
 	var gotEnum bool
 	for _, f := range rep.RuleFindings {
-		if f.Source == "astcheck:dup-code:C-enum" && f.Symbol == "pair:Status|Status" {
+		if f.Source == "astcheck:dup-code:duplicate-enum" && f.Symbol == "pair:Status|Status" {
 			gotEnum = true
 		}
-		if f.Source == "astcheck:dup-code:C-mock" {
-			t.Fatalf("unrelated same-named mocks must not be merged or flagged as C-mock: %+v", f)
+		if f.Source == "astcheck:dup-code:duplicate-mock" {
+			t.Fatalf("unrelated same-named mocks must not be merged or flagged as duplicate-mock: %+v", f)
 		}
 	}
 	if !gotEnum {
-		t.Fatalf("expected C-enum finding with move-stable symbol pair:Status|Status, got=%+v", rep.RuleFindings)
+		t.Fatalf("expected duplicate-enum finding with move-stable symbol pair:Status|Status, got=%+v", rep.RuleFindings)
 	}
 }
 
@@ -225,18 +225,18 @@ func DistinctLoops(xs, ys []string, f, g func(string)) {
 	rep := analyzeMultiPkgFixture(t, map[string]string{"pos.go": pos, "neg.go": neg}, dupOptions{checkInterfaces: true})
 	var gotPos, gotNeg bool
 	for _, f := range rep.RuleFindings {
-		if f.Source == "astcheck:dup-code:A-intra" && f.Symbol == "intra-block:UpdateFacetCountForEvictedVariant" {
+		if f.Source == "astcheck:dup-code:repeated-block" && f.Symbol == "intra-block:UpdateFacetCountForEvictedVariant" {
 			gotPos = true
 		}
-		if f.Source == "astcheck:dup-code:A-intra" && f.Symbol == "intra-block:DistinctLoops" {
+		if f.Source == "astcheck:dup-code:repeated-block" && f.Symbol == "intra-block:DistinctLoops" {
 			gotNeg = true
 		}
 	}
 	if !gotPos {
-		t.Fatalf("expected A-intra on UpdateFacetCountForEvictedVariant, got=%+v", rep.RuleFindings)
+		t.Fatalf("expected repeated-block on UpdateFacetCountForEvictedVariant, got=%+v", rep.RuleFindings)
 	}
 	if gotNeg {
-		t.Fatalf("unexpected A-intra on DistinctLoops, got=%+v", rep.RuleFindings)
+		t.Fatalf("unexpected repeated-block on DistinctLoops, got=%+v", rep.RuleFindings)
 	}
 }
 

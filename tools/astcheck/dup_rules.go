@@ -397,10 +397,10 @@ func evalParallelMethodDup(a, b dupFunc) (RuleFinding, bool) {
 	ovSel, interSel := dupOverlap(a.sig.selectors, b.sig.selectors)
 	msg := fmt.Sprintf("parallel receiver methods %s (%s) and %s (%s) duplicate logic", a.qual, a.file, b.qual, b.file)
 	if (ov2 >= 0.60 && (interCall >= 1 || interSel >= 2)) || (ovSel >= 0.65 && interSel >= 3) {
-		return makeDupFinding(a.file, a.line, "error:A-same-meth", a.qual, b.qual, msg), true
+		return makeDupFinding(a.file, a.line, "error:parallel-method", a.qual, b.qual, msg), true
 	}
 	if ov2 >= 0.40 || (ovSel >= 0.50 && interSel >= 2) {
-		return makeDupFinding(a.file, a.line, "advisory:A-same-meth", a.qual, b.qual, msg), true
+		return makeDupFinding(a.file, a.line, "advisory:parallel-method", a.qual, b.qual, msg), true
 	}
 	return RuleFinding{}, false
 }
@@ -410,7 +410,7 @@ func evalFuncAdvisoryDup(a, b dupFunc) (RuleFinding, bool) {
 	jCall := dupJaccard(a.sig.callees, b.sig.callees)
 	if interCall >= 3 && jCall >= 0.50 && ovCall >= 0.65 {
 		msg := fmt.Sprintf("sibling helpers %s (%s) and %s (%s) share %d domain callees (jaccard=%.2f)", a.qual, a.file, b.qual, b.file, interCall, jCall)
-		return makeDupFinding(a.file, a.line, "advisory:B-callees", a.qual, b.qual, msg), true
+		return makeDupFinding(a.file, a.line, "advisory:shared-callees", a.qual, b.qual, msg), true
 	}
 	return RuleFinding{}, false
 }
@@ -423,11 +423,11 @@ func evalFuncTokenDup(a, b dupFunc) (RuleFinding, bool) {
 	}
 	if jTok := dupJaccard(ga, gb); jTok >= 0.42 {
 		msg := fmt.Sprintf("duplicated function logic: %s (%s) and %s (%s) share 3-gram jaccard=%.2f", a.qual, a.file, b.qual, b.file, jTok)
-		return makeDupFinding(a.file, a.line, "advisory:A-whole", a.qual, b.qual, msg), true
+		return makeDupFinding(a.file, a.line, "advisory:similar-function", a.qual, b.qual, msg), true
 	}
 	if ovTok, interTok := dupOverlap(ga, gb); ovTok >= 0.55 && interTok >= 4 {
 		msg := fmt.Sprintf("duplicated branch skeleton: %s (%s) and %s (%s) share 3-gram overlap=%.2f", a.qual, a.file, b.qual, b.file, ovTok)
-		return makeDupFinding(a.file, a.line, "advisory:A-contained", a.qual, b.qual, msg), true
+		return makeDupFinding(a.file, a.line, "advisory:shared-skeleton", a.qual, b.qual, msg), true
 	}
 	return RuleFinding{}, false
 }
@@ -435,7 +435,7 @@ func evalFuncTokenDup(a, b dupFunc) (RuleFinding, bool) {
 func evalFuncPairDup(a, b dupFunc) (RuleFinding, bool) {
 	if a.sig.exactBody != "" && a.sig.exactBody == b.sig.exactBody {
 		msg := fmt.Sprintf("exact duplicate function body: %s (%s) and %s (%s)", a.qual, a.file, b.qual, b.file)
-		return makeDupFinding(a.file, a.line, "error:A-exact", a.qual, b.qual, msg), true
+		return makeDupFinding(a.file, a.line, "error:exact-body", a.qual, b.qual, msg), true
 	}
 	if f, ok := evalParallelMethodDup(a, b); ok {
 		return f, true
@@ -448,7 +448,7 @@ func evalFuncPairDup(a, b dupFunc) (RuleFinding, bool) {
 	}
 	if subOv, ok := bestSubSpanOverlap(a.sig.spans, b.sig.spans); ok {
 		msg := fmt.Sprintf("duplicated loop/guard block: %s (%s) and %s (%s) share subblock overlap=%.2f", a.qual, a.file, b.qual, b.file, subOv)
-		return makeDupFinding(a.file, a.line, "advisory:A-subspan", a.qual, b.qual, msg), true
+		return makeDupFinding(a.file, a.line, "advisory:shared-block", a.qual, b.qual, msg), true
 	}
 	return evalFuncAdvisoryDup(a, b)
 }
@@ -529,15 +529,15 @@ func makeIntraDupFinding(a dupFunc, signal, kind, msg string) RuleFinding {
 func evalIntraFuncDup(a dupFunc) (RuleFinding, bool) {
 	if a.sig.dupSwitch {
 		msg := fmt.Sprintf("%s repeats the same control-flow skeleton across 3+ switch cases; unify into a helper or table", a.qual)
-		return makeIntraDupFinding(a, "A-switch", "intra-switch", msg), true
+		return makeIntraDupFinding(a, "repeated-case", "intra-switch", msg), true
 	}
 	if a.sig.dupCompLit != "" {
 		msg := fmt.Sprintf("%s repeats composite literal %s 3+ times; extract a constructor or helper", a.qual, a.sig.dupCompLit)
-		return makeIntraDupFinding(a, "A-complit", "intra-complit", msg), true
+		return makeIntraDupFinding(a, "repeated-literal", "intra-complit", msg), true
 	}
 	if jc := findDisjointSiblingJaccard(a.sig.spans); jc > 0 {
 		msg := fmt.Sprintf("%s repeats a sibling block (jaccard=%.2f); extract or unify", a.qual, jc)
-		return makeIntraDupFinding(a, "A-intra", "intra-block", msg), true
+		return makeIntraDupFinding(a, "repeated-block", "intra-block", msg), true
 	}
 	return RuleFinding{}, false
 }
@@ -570,7 +570,7 @@ func (c *dupCorpus) findGuardPredicateClusters() []RuleFinding {
 			Line:     sites[0].line,
 			Rule:     "dup-code",
 			Message:  fmt.Sprintf("guard predicate %q repeated across %d functions (%s); centralize in one validator", pred, len(sites), strings.Join(names, ", ")),
-			Source:   "astcheck:dup-code:G-guard-pred",
+			Source:   "astcheck:dup-code:repeated-guard",
 			Severity: "advisory",
 			Symbol:   "guard:" + pred,
 			Value:    len(sites),
@@ -612,13 +612,13 @@ func evalSpecialStructDup(a, b dupStruct) (RuleFinding, bool) {
 	if a.kind == "mock" && b.kind == "mock" {
 		if ov, inter := dupOverlap(a.methods, b.methods); ov >= 0.70 && inter >= 2 {
 			msg := fmt.Sprintf("duplicate test double: %s (%s) and %s (%s) share %d methods; reuse shared testutils/testhelpers", a.name, a.file, b.name, b.file, inter)
-			return makeDupFinding(a.file, a.line, "error:C-mock", a.name, b.name, msg), true
+			return makeDupFinding(a.file, a.line, "error:duplicate-mock", a.name, b.name, msg), true
 		}
 	}
 	if a.kind == "error" && b.kind == "error" && len(a.fnames) >= 2 && len(b.fnames) >= 2 {
 		if jF := dupJaccard(a.fnames, b.fnames); jF >= 0.60 {
 			msg := fmt.Sprintf("duplicate custom error struct: %s (%s) and %s (%s) share field jaccard=%.2f", a.name, a.file, b.name, b.file, jF)
-			return makeDupFinding(a.file, a.line, "error:C-error", a.name, b.name, msg), true
+			return makeDupFinding(a.file, a.line, "error:duplicate-error", a.name, b.name, msg), true
 		}
 	}
 	return RuleFinding{}, false
@@ -645,11 +645,11 @@ func evalStructShapeDup(a, b dupStruct) (RuleFinding, bool) {
 	jT := dupJaccard(a.ftypes, b.ftypes)
 	if nonMeta >= 2 && jF >= 0.60 {
 		msg := fmt.Sprintf("duplicated struct shape: %s (%s) and %s (%s) share %d fields (jaccard=%.2f)", a.name, a.file, b.name, b.file, interF, jF)
-		return makeDupFinding(a.file, a.line, "error:C-struct", a.name, b.name, msg), true
+		return makeDupFinding(a.file, a.line, "error:duplicate-struct", a.name, b.name, msg), true
 	}
 	if nonMeta >= 6 || (nonMeta >= 2 && ovF >= 0.55 && interF >= 3) || isNameBoostedStructMatch(a, b, nonMeta, ovF, jT) {
 		msg := fmt.Sprintf("similar structs %s (%s) and %s (%s) share %d fields; verify whether one can be unified", a.name, a.file, b.name, b.file, interF)
-		return makeDupFinding(a.file, a.line, "advisory:N-name-boost", a.name, b.name, msg), true
+		return makeDupFinding(a.file, a.line, "advisory:similar-struct", a.name, b.name, msg), true
 	}
 	return RuleFinding{}, false
 }
@@ -680,7 +680,7 @@ func (c *dupCorpus) evalParamBagDup(st dupStruct) (RuleFinding, bool) {
 		}
 		if ov, inter := dupOverlap(st.fnames, fn.sig.paramNames); inter >= 4 && ov >= 0.75 {
 			msg := fmt.Sprintf("struct %s mirrors %d/%d parameters of %s", st.name, inter, len(fn.sig.paramNames), fn.qual)
-			return makeDupFinding(st.file, st.line, "advisory:C-parambag", st.name, fn.qual, msg), true
+			return makeDupFinding(st.file, st.line, "advisory:param-bag-mirror", st.name, fn.qual, msg), true
 		}
 	}
 	return RuleFinding{}, false
@@ -715,7 +715,7 @@ func (c *dupCorpus) findInterfaceDuplicates() []RuleFinding {
 	for _, it := range c.ifaces {
 		sets = append(sets, dupNamedSet{name: it.name, file: it.file, line: it.line, items: it.methods})
 	}
-	return findNamedSetDuplicates(sets, "error:C-iface", "overlapping interfaces %s (%s) and %s (%s) share %d methods; consolidate in a shared interfaces package")
+	return findNamedSetDuplicates(sets, "error:duplicate-interface", "overlapping interfaces %s (%s) and %s (%s) share %d methods; consolidate in a shared interfaces package")
 }
 
 func (c *dupCorpus) findEnumDuplicates() []RuleFinding {
@@ -731,7 +731,7 @@ func (c *dupCorpus) findEnumDuplicates() []RuleFinding {
 		}
 		return sets[i].file < sets[j].file
 	})
-	return findNamedSetDuplicates(sets, "error:C-enum", "duplicate enum constant sets %s (%s) and %s (%s) share %d values")
+	return findNamedSetDuplicates(sets, "error:duplicate-enum", "duplicate enum constant sets %s (%s) and %s (%s) share %d values")
 }
 
 func dupTypeKey(rel, name string) string {

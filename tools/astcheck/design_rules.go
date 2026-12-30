@@ -37,6 +37,7 @@ type RuleFinding struct {
 	Source   string `json:"source,omitempty"`
 	Severity string `json:"severity,omitempty"`
 	Symbol   string `json:"symbol,omitempty"`
+	Caller   string `json:"caller,omitempty"`
 	Value    int    `json:"value,omitempty"`
 }
 
@@ -1009,16 +1010,23 @@ func findSingleCallerLeafFindings(fset *token.FileSet, pkg *packageData) []RuleF
 		}
 		startLine := fset.Position(fn.Pos()).Line
 		lines := fset.Position(fn.End()).Line - startLine + 1
-		if lines <= singleCallerLeafMaxLines && calcCyclomatic(fn.Body) <= singleCallerLeafMaxCyc {
-			findings = append(findings, RuleFinding{
-				File:     item.rel,
-				Line:     startLine,
-				Rule:     "single-caller-leaf",
-				Message:  fmt.Sprintf("unexported %s has 1 caller, %d lines, cyc <= %d; consider inlining instead of micro-slicing", fn.Name.Name, lines, singleCallerLeafMaxCyc),
-				Source:   "astcheck:single-caller-leaf",
-				Severity: "commit-hint",
-			})
+		if lines > singleCallerLeafMaxLines || calcCyclomatic(fn.Body) > singleCallerLeafMaxCyc {
+			continue
 		}
+		var soleCaller string
+		for c := range callers[fn.Name.Name] {
+			soleCaller = c
+		}
+		findings = append(findings, RuleFinding{
+			File:     item.rel,
+			Line:     startLine,
+			Rule:     "single-caller-leaf",
+			Message:  fmt.Sprintf("unexported %s has 1 caller, %d lines, cyc <= %d; consider inlining instead of micro-slicing", fn.Name.Name, lines, singleCallerLeafMaxCyc),
+			Source:   "astcheck:single-caller-leaf",
+			Severity: "commit-hint",
+			Symbol:   fn.Name.Name,
+			Caller:   soleCaller,
+		})
 	}
 	return findings
 }

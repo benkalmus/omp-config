@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+	clusterAdvisoryDupFindings,
 	diffReports,
 	evaluateCombinedRefactorDelta,
 	evaluateGateDelta,
+	guardAdvisories,
 	guardViolations,
 	makeQualityReport,
 	parseGateMode,
@@ -12,6 +14,7 @@ import {
 	type FunctionMetric,
 	type QualityReport,
 	type QualityReportInput,
+	type RuleFinding,
 } from "../omp/.omp/agent/hooks/lib/quality.ts";
 
 function input(overrides: Partial<QualityReportInput> = {}): QualityReportInput {
@@ -286,4 +289,203 @@ test("diffReports pairs same-named anonymous functions by exact metrics before p
 	assert.equal(findings.length, 1);
 	assert.match(findings[0].details?.[0] ?? "", /hook\.ts:20 hook\.<anonymous> \(cyc=14\/10/);
 	assert.deepEqual(guardViolations(base, grown, false), ["hook.ts:20 hook.<anonymous> (cyc=14, cog=12)"]);
+});
+
+test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components and leaves errors unclustered", () => {
+	const advAB: RuleFinding = {
+		file: "a.go",
+		line: 10,
+		rule: "dup-code",
+		message: "similar A and B",
+		severity: "advisory",
+		symbol: "pair:A|B",
+		value: 1,
+	};
+	const advBC: RuleFinding = {
+		file: "b.go",
+		line: 20,
+		rule: "dup-code",
+		message: "similar B and C",
+		severity: "advisory",
+		symbol: "pair:B|C",
+		value: 1,
+	};
+	const advDE: RuleFinding = {
+		file: "d.go",
+		line: 30,
+		rule: "dup-code",
+		message: "similar D and E",
+		severity: "advisory",
+		symbol: "pair:D|E",
+		value: 1,
+	};
+	const nonPairAdv: RuleFinding = {
+		file: "e.go",
+		line: 40,
+		rule: "dup-code",
+		message: "guard repeated 3x",
+		severity: "advisory",
+		symbol: "guard:.Cfg()==nil",
+		value: 3,
+	};
+
+	const clustered = clusterAdvisoryDupFindings([advAB, advBC, advDE, nonPairAdv]);
+	assert.equal(clustered.length, 3);
+	assert.deepEqual(clustered[0], nonPairAdv);
+	assert.equal(clustered[1].message, "3 functions share duplicated pattern: A, B, C");
+	assert.equal(clustered[1].severity, "advisory");
+	assert.deepEqual(clustered[2], advDE);
+
+	const errAB: RuleFinding = { ...advAB, severity: "error", value: 2 };
+	const errBC: RuleFinding = { ...advBC, severity: "error", value: 2 };
+	const errClustered = clusterAdvisoryDupFindings([errAB, errBC]);
+	assert.deepEqual(errClustered, [errAB, errBC]);
+
+	const base = report();
+	const afterAdv = report({ ruleFindings: [advAB, advBC] });
+	assert.deepEqual(guardAdvisories(base, afterAdv), [
+		"a.go:10 dup-code: 3 functions share duplicated pattern: A, B, C",
+	]);
+	const gateAdv = evaluateGateDelta("pkg/a", diffReports(base, afterAdv));
+	assert.equal(gateAdv.length, 1);
+	assert.equal(gateAdv[0].severity, "advisory");
+	assert.deepEqual(gateAdv[0].details, [
+		"a.go:10 dup-code: 3 functions share duplicated pattern: A, B, C",
+	]);
+
+	const afterErr = report({ ruleFindings: [errAB, errBC] });
+	const gateErr = evaluateGateDelta("pkg/a", diffReports(base, afterErr));
+	assert.equal(gateErr.length, 1);
+	assert.equal(gateErr[0].severity, "universal");
+	assert.equal(gateErr[0].details?.length, 2);
+});
+
+test("micro-slicing ratchet blocks new leaf under shrunk caller, allows resized leaf, new caller, and pure predicates", () => {
+	const base = report({
+		functions: [
+			fn({ name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
+		],
+		ruleFindings: [
+			{
+				file: "a.go",
+				line: 40,
+				rule: "single-caller-leaf",
+				message: "existingLeaf has 1 caller, 4 lines",
+				severity: "commit-hint",
+				symbol: "existingLeaf",
+				caller: "handleReq",
+			},
+		],
+	});
+
+	// (a) New leaf under shrunk functions.changed caller blocks.
+	const microSliced = report({
+		functions: [
+			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
+			fn({ name: "extractStep", line: 50, cyclomatic: 2, cognitive: 1 }),
+		],
+		ruleFindings: [
+			{
+				file: "a.go",
+				line: 40,
+				rule: "single-caller-leaf",
+				message: "existingLeaf has 1 caller, 4 lines",
+				severity: "commit-hint",
+				symbol: "existingLeaf",
+				caller: "handleReq",
+			},
+			{
+				file: "a.go",
+				line: 50,
+				rule: "single-caller-leaf",
+				message: "extractStep has 1 caller, 4 lines",
+				severity: "commit-hint",
+				symbol: "extractStep",
+				caller: "handleReq",
+			},
+		],
+	});
+	const blocked = evaluateGateDelta("pkg/a", diffReports(base, microSliced));
+	assert.equal(blocked.length, 1);
+	assert.equal(blocked[0].severity, "universal");
+	assert.match(blocked[0].message, /single-caller-leaf/);
+	assert.equal(shouldBlock("strict", blocked), true);
+
+	// (b) Resized existing leaf (same symbol, message changes 4->5 lines) does NOT block.
+	const resizedLeaf = report({
+		functions: [
+			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
+		],
+		ruleFindings: [
+			{
+				file: "a.go",
+				line: 40,
+				rule: "single-caller-leaf",
+				message: "existingLeaf has 1 caller, 5 lines",
+				severity: "commit-hint",
+				symbol: "existingLeaf",
+				caller: "handleReq",
+			},
+		],
+	});
+	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, resizedLeaf)), []);
+
+	// (c) New leaf under brand-new functions.added caller does NOT block.
+	const newCallerLeaf = report({
+		functions: [
+			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
+			fn({ name: "brandNewFlow", line: 60, cyclomatic: 3, cognitive: 2 }),
+			fn({ name: "helperStep", line: 70, cyclomatic: 1, cognitive: 0 }),
+		],
+		ruleFindings: [
+			{
+				file: "a.go",
+				line: 40,
+				rule: "single-caller-leaf",
+				message: "existingLeaf has 1 caller, 4 lines",
+				severity: "commit-hint",
+				symbol: "existingLeaf",
+				caller: "handleReq",
+			},
+			{
+				file: "a.go",
+				line: 70,
+				rule: "single-caller-leaf",
+				message: "helperStep has 1 caller, 4 lines",
+				severity: "commit-hint",
+				symbol: "helperStep",
+				caller: "brandNewFlow",
+			},
+		],
+	});
+	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, newCallerLeaf)), []);
+
+	// (d) Pure boolean predicate isValid under shrunk caller does NOT block.
+	const predicateLeaf = report({
+		functions: [
+			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
+			fn({ name: "isValid", line: 80, cyclomatic: 2, cognitive: 1 }),
+		],
+		ruleFindings: [
+			{
+				file: "a.go",
+				line: 40,
+				rule: "single-caller-leaf",
+				message: "existingLeaf has 1 caller, 4 lines",
+				severity: "commit-hint",
+				symbol: "existingLeaf",
+				caller: "handleReq",
+			},
+			{
+				file: "a.go",
+				line: 80,
+				rule: "single-caller-leaf",
+				message: "isValid has 1 caller, 3 lines",
+				severity: "commit-hint",
+				symbol: "isValid",
+				caller: "handleReq",
+			},
+		],
+	});
+	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, predicateLeaf)), []);
 });
