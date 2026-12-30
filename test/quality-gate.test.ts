@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -405,5 +406,39 @@ test("pauses once on removed or edited test cases (including deleted test files)
 		assert.equal(retry, undefined);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
+	}
+
+	// Deleting an entire tracked test file is caught on git commit, while unrelated dirty test files are ignored by scoped git add.
+	const delRepo = initRepo({
+		"pkg/a/a.go": "package a\n",
+		"pkg/a/a_test.go": before,
+		"pkg/b/b_test.go": before,
+	});
+	try {
+		writeRepoFile(delRepo, "pkg/a/a.go", "package a\nfunc F() {}\n");
+		writeRepoFile(delRepo, "pkg/b/b_test.go", "package b\n"); // unrelated dirty test file
+		const { pi, handlers } = makePi({
+			astcheck: () => ({ code: 0, stdout: JSON.stringify(astReport()), stderr: "" }),
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		// Scoped git add pkg/a/a.go must NOT pause on unrelated dirty pkg/b/b_test.go.
+		const scopedRes = await toolCall(
+			{ toolName: "bash", input: { command: "git add pkg/a/a.go && git commit -m 'only a'" } },
+			{ cwd: delRepo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(scopedRes, undefined);
+
+		// Deleting pkg/a/a_test.go via git rm must pause with both removed test names.
+		execFileSync("git", ["rm", "-q", "pkg/a/a_test.go"], { cwd: delRepo });
+		const delRes = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'drop test file'" } },
+			{ cwd: delRepo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(delRes?.block, true);
+		assert.match(delRes?.reason ?? "", /removed \(2\): TestDrop, TestKeep/);
+	} finally {
+		rmSync(delRepo, { recursive: true, force: true });
 	}
 });

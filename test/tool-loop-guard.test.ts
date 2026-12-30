@@ -587,9 +587,16 @@ test("classifies read-only tools and bash readers without treating mutating bash
 	assert.equal(isReadOnlyToolCall("bash", { command: "cat a.go | head -n 10" }), true);
 	assert.equal(isReadOnlyToolCall("bash", { command: "rg TODO pkg/" }), true);
 	assert.equal(isReadOnlyToolCall("bash", { command: "git -C repo show HEAD:a.go" }), true);
+	assert.equal(isReadOnlyToolCall("bash", { command: "grep -i foo a.go" }), true);
+	assert.equal(isReadOnlyToolCall("bash", { command: "rg -i foo pkg/ 2>/dev/null" }), true);
+	assert.equal(isReadOnlyToolCall("bash", { command: "git log -n 5 2>&1" }), true);
 
 	assert.equal(isReadOnlyToolCall("bash", { command: "sed -i '' 's/a/b/' a.go" }), false);
+	assert.equal(isReadOnlyToolCall("bash", { command: "sed -i.bak 's/a/b/' a.go" }), false);
 	assert.equal(isReadOnlyToolCall("bash", { command: "cat a.go > b.go" }), false);
+	assert.equal(isReadOnlyToolCall("bash", { command: "cat a.go && go test ./..." }), false);
+	assert.equal(isReadOnlyToolCall("bash", { command: "ls; npm install" }), false);
+	assert.equal(isReadOnlyToolCall("bash", { command: "git branch -D old" }), false);
 	assert.equal(isReadOnlyToolCall("bash", { command: "go test ./..." }), false);
 	assert.equal(isReadOnlyToolCall("edit", { input: "..." }), false);
 });
