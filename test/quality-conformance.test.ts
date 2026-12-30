@@ -746,3 +746,33 @@ test("quality-gate.ts forwards HEAD .omp-quality.json dupInterfaces=false to per
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("quality-gate.ts enforces HEAD ruffProfile=strict even if unstaged worktree downgrades to default", async () => {
+	const root = initRepo({
+		".omp-quality.json": JSON.stringify({ ruffProfile: "strict" }),
+		"pkg/a.py": "def pair(xs: list[int], ys: list[int]) -> list[tuple[int, int]]:\n    return list(zip(xs, ys, strict=True))\n",
+		"pkg/test_a.py": "from a import pair\ndef test_pair() -> None:\n    assert pair([1], [2]) == [(1, 2)]\n",
+	});
+	try {
+		// Unstaged worktree edit attempts to weaken ruffProfile to "default".
+		writeRepoFile(root, ".omp-quality.json", JSON.stringify({ ruffProfile: "default" }));
+		// Stage B905 violation (zip without strict=), which only fires under ruffProfile="strict".
+		stageRepoFile(
+			root,
+			"pkg/a.py",
+			"def pair(xs: list[int], ys: list[int]) -> list[tuple[int, int]]:\n    return list(zip(xs, ys))\n",
+		);
+		const { pi, handlers } = makePi({ astcheck: (args, cwd) => runCommand(cwd || root, "astcheck", args) });
+		qualityGate(pi as never);
+		const onToolCall = handlers.get("tool_call");
+		assert.ok(onToolCall, "tool_call handler registered");
+		const res = (await onToolCall(
+			{ toolName: "bash", input: { command: `git -C "${root}" commit -m "feat: update zip"` } },
+			{ cwd: root, hasUI: false },
+		)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(res?.block, true, `expected HEAD ruffProfile=strict to block B905, got=${JSON.stringify(res)}`);
+		assert.match(res?.reason ?? "", /B905/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

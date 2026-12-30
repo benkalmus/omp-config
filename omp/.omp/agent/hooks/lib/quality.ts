@@ -441,21 +441,26 @@ function shrunkCallerNames(changed: FunctionChange[]): Set<string> {
 	return names;
 }
 
-function isNewlyAddedLeaf(item: RuleFinding, addedFunctions: FunctionMetric[]): boolean {
+function matchesLeafSymbol(fn: FunctionMetric, symbol: string): boolean {
+	return fn.name === symbol || fn.name.endsWith(`.${symbol}`);
+}
+
+function isNewlyAddedLeaf(item: RuleFinding, funcs: QualityDelta["functions"]): boolean {
 	if (!item.symbol) return false;
-	const suffix = `.${item.symbol}`;
-	return addedFunctions.some(fn => fn.file === item.file && (fn.name === item.symbol || fn.name.endsWith(suffix)));
+	const sym = item.symbol;
+	if (!funcs.added.some(fn => fn.file === item.file && matchesLeafSymbol(fn, sym))) return false;
+	return !funcs.removed.some(fn => matchesLeafSymbol(fn, sym));
 }
 
 function isPromotedMicroSlice(
 	item: RuleFinding,
 	shrunkCallers: Set<string>,
-	addedFunctions: FunctionMetric[],
+	funcs: QualityDelta["functions"],
 ): boolean {
 	if (item.rule !== "single-caller-leaf") return false;
 	if (!item.symbol || PURE_PREDICATE_RE.test(item.symbol)) return false;
 	if (!item.caller || !shrunkCallers.has(item.caller)) return false;
-	return isNewlyAddedLeaf(item, addedFunctions);
+	return isNewlyAddedLeaf(item, funcs);
 }
 
 function collectRuleGateFindings(
@@ -471,7 +476,7 @@ function collectRuleGateFindings(
 		added.filter(
 			item =>
 				(item.severity !== "advisory" && item.severity !== "commit-hint") ||
-				isPromotedMicroSlice(item, shrunkCallers, diff.functions.added),
+				isPromotedMicroSlice(item, shrunkCallers, diff.functions),
 		),
 	);
 	if (redRules.length > 0) {

@@ -513,6 +513,32 @@ test("micro-slicing ratchet blocks new leaf under shrunk caller, allows resized 
 	});
 	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(baseTwoCallers, afterCallerDeleted)), []);
 
+	// (b3) Moving an existing helper from a.go to b.go while caller shrinks does NOT block.
+	const baseBeforeMove = report({
+		functions: [
+			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
+			fn({ file: "a.go", name: "movedHelper", line: 60, cyclomatic: 2, cognitive: 1 }),
+		],
+	});
+	const afterMove = report({
+		functions: [
+			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
+			fn({ file: "b.go", name: "movedHelper", line: 15, cyclomatic: 2, cognitive: 1 }),
+		],
+		ruleFindings: [
+			{
+				file: "b.go",
+				line: 15,
+				rule: "single-caller-leaf",
+				message: "movedHelper has 1 caller, 4 lines",
+				severity: "commit-hint",
+				symbol: "movedHelper",
+				caller: "handleReq",
+			},
+		],
+	});
+	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(baseBeforeMove, afterMove)), []);
+
 	// (c) New leaf under brand-new functions.added caller does NOT block.
 	const newCallerLeaf = report({
 		functions: [
