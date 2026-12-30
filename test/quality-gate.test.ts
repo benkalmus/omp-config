@@ -93,6 +93,8 @@ test("wires /gate command, advisory warnings, strict/refactor blocks, and mode o
 test("resolves repo root for git -C, leading cd, and subdirectory cwd", async () => {
 	assert.equal(resolveTargetDir("bash", { command: "git -C ../other commit -m 'x'" }, "/tmp/base/sub"), "/tmp/base/other");
 	assert.equal(resolveTargetDir("bash", { command: "cd worktree && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/worktree");
+	assert.equal(resolveTargetDir("bash", { command: "git commit -m 'x' && git -C /other push" }, "/tmp/base"), "/tmp/base");
+	assert.equal(resolveTargetDir("bash", { command: "git -C /a status && git -C /b commit -m 'x'" }, "/tmp/base"), "/b");
 	assert.deepEqual(extractScopedAddPaths("bash", { command: "git add pkg/a/foo.go && git commit -m 'x'" }), ["pkg/a/foo.go"]);
 	assert.equal(extractScopedAddPaths("bash", { command: "git add -A && git commit -m 'x'" }), null);
 	assert.equal(extractScopedAddPaths("bash", { command: "P=pkg/a && git add $P/foo.go && git commit -m 'x'" }), null);
