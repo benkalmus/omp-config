@@ -27,6 +27,7 @@ export function canonicalize(p: string): string {
 }
 
 export async function resolveGitRoot(pi: ExtensionAPI, dir: string): Promise<string | null> {
+	if (!dir || !existsSync(dir)) return null;
 	const res = await pi.exec("git", ["rev-parse", "--show-toplevel"], { cwd: dir }).catch(() => null);
 	if (!res || res.code !== 0 || !res.stdout.trim()) return null;
 	return res.stdout.trim();

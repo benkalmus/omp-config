@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import {
 	adapterForPath,
@@ -46,9 +47,13 @@ const ALLOW_SLICING_RE = /\bAllow-Slicing:\s*\S+/i;
 const ALLOW_THIN_PKG_RE = /\bAllow-Thin-Package:\s*\S+/i;
 const ALLOW_EXPORT_RE = /\bAllow-Export:\s*\S+/i;
 const COMMIT_FILE_FLAG_RE = /(?:^|\s)(?:-F|--file)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/;
-const LEADING_CD_RE = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*(?:&&|;|\n)/;
+const CD_CMD_RE = /(?:^|(?:&&|;|\n)\s*)cd\s+(?:-[LPe@]+\s+)*(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))(?=\s*(?:&&|;|\n))/g;
 const GIT_C_DIR_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*-C\\s+(?:"([^"]+)"|'([^']+)'|(\\S+))\\s+(?:${GIT_OPT}\\s+)*commit(?=\\s|$)`);
 const GIT_ADD_SEGMENT_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*add\\s+([^&|;\\n]+)`, "g");
+const SHELL_ASSIGN_RE = /(?:^|[;\n&|]\s*)(?:export\s+)?([A-Za-z_]\w*)=(?:"([^"$`]*)"|'([^']*)'|([^\s;|&$`]+))/g;
+const SHELL_VAR_RE = /\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g;
+const SHELL_PWD_RE = /\$\(\s*pwd\s*\)|`\s*pwd\s*`/g;
+const UNRESOLVED_SHELL_RE = /[$`]/;
 
 interface TouchedUnit {
 	adapter: LanguageAdapter;
@@ -77,26 +82,94 @@ export function usesStagedIndex(toolName: string, input: unknown): boolean {
 	return true;
 }
 
-function applyInputCwd(dir: string, input: object): string {
-	if ("cwd" in input && typeof input.cwd === "string" && input.cwd.trim()) {
-		return resolve(dir, input.cwd.trim());
-	}
-	return dir;
+interface TargetDirResolution {
+	rawTarget: string;
+	targetDir: string;
+	unresolved: boolean;
 }
 
-function applyMatch(dir: string, match: RegExpExecArray | null): string {
-	const target = match?.[1] ?? match?.[2] ?? match?.[3];
-	return target ? resolve(dir, target) : dir;
+function expandTilde(raw: string): string {
+	if (raw === "~") return homedir();
+	if (raw.startsWith("~/")) return join(homedir(), raw.slice(2));
+	return raw;
+}
+
+function expandShellPath(raw: string, currentDir: string, vars?: ReadonlyMap<string, string>): string {
+	const withPwd = raw.replace(SHELL_PWD_RE, currentDir);
+	const withVars = expandTilde(withPwd).replace(SHELL_VAR_RE, (full, braced?: string, bare?: string) => {
+		const key = braced ?? bare ?? "";
+		const val = vars?.get(key) ?? process.env[key];
+		return val !== undefined && val !== "" ? val : full;
+	});
+	return expandTilde(withVars);
+}
+
+function parseInlineShellVars(cmd: string, baseDir: string): Map<string, string> {
+	const vars = new Map<string, string>();
+	for (const m of cmd.matchAll(SHELL_ASSIGN_RE)) {
+		const rawVal = m[2] ?? m[3] ?? m[4];
+		if (rawVal !== undefined) {
+			vars.set(m[1], expandShellPath(rawVal, baseDir, vars));
+		}
+	}
+	return vars;
+}
+
+function stepPathTarget(
+	state: TargetDirResolution,
+	rawToken: string | undefined,
+	vars?: ReadonlyMap<string, string>,
+): TargetDirResolution {
+	if (!rawToken || state.unresolved) return state;
+	const expanded = expandShellPath(rawToken, state.targetDir, vars);
+	if (UNRESOLVED_SHELL_RE.test(expanded)) {
+		return { rawTarget: rawToken, targetDir: resolve(state.targetDir, expanded), unresolved: true };
+	}
+	return { rawTarget: rawToken, targetDir: resolve(state.targetDir, expanded), unresolved: false };
+}
+
+function stepCdTarget(
+	state: TargetDirResolution,
+	rawToken: string | undefined,
+	vars: ReadonlyMap<string, string>,
+): TargetDirResolution {
+	if (!rawToken || state.unresolved) return state;
+	if (rawToken === "-") {
+		return { rawTarget: rawToken, targetDir: state.targetDir, unresolved: true };
+	}
+	return stepPathTarget(state, rawToken, vars);
+}
+
+function resolveBashTarget(state: TargetDirResolution, cmd: string): TargetDirResolution {
+	const commitMatch = GIT_COMMIT_RE.exec(cmd);
+	const preCommit = commitMatch ? cmd.slice(0, commitMatch.index) : cmd;
+	const vars = parseInlineShellVars(preCommit, state.targetDir);
+	let cur = state;
+	for (const cdMatch of preCommit.matchAll(CD_CMD_RE)) {
+		cur = stepCdTarget(cur, cdMatch[1] ?? cdMatch[2] ?? cdMatch[3], vars);
+	}
+	const gitCMatch = GIT_C_DIR_RE.exec(cmd);
+	return stepPathTarget(cur, gitCMatch?.[1] ?? gitCMatch?.[2] ?? gitCMatch?.[3], vars);
+}
+
+function resolveTargetDetails(toolName: string, input: unknown, fallbackCwd: string): TargetDirResolution {
+	const baseExpanded = expandShellPath(fallbackCwd, fallbackCwd);
+	let state: TargetDirResolution = {
+		rawTarget: fallbackCwd,
+		targetDir: baseExpanded,
+		unresolved: !fallbackCwd || UNRESOLVED_SHELL_RE.test(baseExpanded),
+	};
+	if (!input || typeof input !== "object") return state;
+	if ("cwd" in input && typeof input.cwd === "string" && input.cwd.trim()) {
+		state = stepPathTarget(state, input.cwd.trim());
+	}
+	if (toolName !== "bash" || !("command" in input)) return state;
+	return resolveBashTarget(state, String(input.command ?? ""));
 }
 
 export function resolveTargetDir(toolName: string, input: unknown, fallbackCwd: string): string {
-	let dir = fallbackCwd;
-	if (!input || typeof input !== "object") return dir;
-	dir = applyInputCwd(dir, input);
-	if (toolName !== "bash" || !("command" in input)) return dir;
-	const cmd = String(input.command ?? "");
-	dir = applyMatch(dir, LEADING_CD_RE.exec(cmd));
-	return applyMatch(dir, GIT_C_DIR_RE.exec(cmd));
+	const resolved = resolveTargetDetails(toolName, input, fallbackCwd);
+	return resolved.targetDir;
 }
 
 function tokenizeArgs(raw: string): string[] {
@@ -546,8 +619,8 @@ async function checkThinNewPackagePause(
 	const newPkgs: string[] = [];
 	const byPkg = new Map(reports.map(r => [r.pkg, r.diff]));
 	for (const dir of groupGoProdDirs(files)) {
-		const headRes = await pi.exec("git", ["ls-tree", "--name-only", "HEAD", "--", dir], { cwd: repoRoot });
-		if (headRes.code === 0 && headRes.stdout.trim() !== "") continue;
+		const headRes = await execGitLines(pi, repoRoot, ["ls-tree", "--name-only", "HEAD", "--", dir]);
+		if (!headRes.error && headRes.lines.some(line => line.trim() !== "")) continue;
 		const diff = byPkg.get(dir);
 		if (!diff) continue;
 		const prodLines = diff.delta.production_lines;
@@ -582,8 +655,8 @@ async function hasExternalGoCaller(
 	stagedOnly: boolean,
 ): Promise<boolean> {
 	const grepArgs = ["grep", "-l", ...(stagedOnly ? [] : ["--untracked"]), "-F", qualified, "--", "*.go"];
-	const grepRes = await pi.exec("git", grepArgs, { cwd: repoRoot });
-	return grepRes.stdout.split("\n").map(s => s.trim()).some(s => s && dirname(s) !== pkgDir);
+	const grepRes = await execGitLines(pi, repoRoot, grepArgs);
+	return grepRes.lines.map(s => s.trim()).some(s => s && dirname(s) !== pkgDir);
 }
 
 async function checkOverExportedPause(
@@ -1048,6 +1121,17 @@ function formatGateBlock(mode: GateMode, ctx: { hasUI: boolean }, summary: strin
 	return `${GATE_TAG} Blocked git commit in "${mode}" mode:\n${summary}${hints}\n${tail}`;
 }
 
+function unresolvedCommitDirError(target: TargetDirResolution): string | null {
+	const hint = "use an existing literal path in git -C / cd or the tool cwd";
+	if (target.unresolved) {
+		return `cannot resolve commit directory "${target.rawTarget}"; ${hint}`;
+	}
+	if (!existsSync(target.targetDir)) {
+		return `cannot resolve commit directory "${target.rawTarget}" (missing directory "${target.targetDir}"); ${hint}`;
+	}
+	return null;
+}
+
 async function resolveCommitContext(
 	pi: ExtensionAPI,
 	toolName: string,
@@ -1059,17 +1143,21 @@ async function resolveCommitContext(
 	listed: { units: TouchedUnit[]; files: string[]; error?: string };
 	commitText: string;
 }> {
-	const targetDir = resolveTargetDir(toolName, input, cwd);
-	const repoRoot = await resolveRepoRoot(pi, targetDir);
 	const source = usesStagedIndex(toolName, input) ? "index" : "worktree";
-	const listed = await listTouchedUnits(pi, repoRoot, targetDir, source, extractScopedAddPaths(toolName, input));
-	const commitText = extractCommitText(input, targetDir);
+	const target = resolveTargetDetails(toolName, input, cwd);
+	const dirErr = unresolvedCommitDirError(target);
+	if (dirErr) {
+		return { repoRoot: ".", source, listed: { units: [], files: [], error: dirErr }, commitText: "" };
+	}
+	const root = await resolveGitRoot(pi, target.targetDir);
+	if (!root) {
+		const msg = `cannot resolve git repository for commit directory "${target.targetDir}"`;
+		return { repoRoot: ".", source, listed: { units: [], files: [], error: msg }, commitText: "" };
+	}
+	const repoRoot = canonicalize(root);
+	const listed = await listTouchedUnits(pi, repoRoot, target.targetDir, source, extractScopedAddPaths(toolName, input));
+	const commitText = extractCommitText(input, target.targetDir);
 	return { repoRoot, source, listed, commitText };
-}
-
-async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<string> {
-	const root = await resolveGitRoot(pi, targetDir);
-	return root ? canonicalize(root) : canonicalize(targetDir);
 }
 
 export default function qualityGate(pi: ExtensionAPI): void {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import qualityGate, {
@@ -106,6 +106,12 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 	assert.equal(resolveTargetDir("bash", { command: "git commit -m 'x' && git -C /other push" }, "/tmp/base"), "/tmp/base");
 	assert.equal(resolveTargetDir("bash", { command: "git -C /a status && git -C /b commit -m 'x'" }, "/tmp/base"), "/b");
 	assert.equal(resolveTargetDir("bash", { command: "git --no-pager -C /b commit -m 'x'" }, "/tmp/base"), "/b");
+	assert.equal(resolveTargetDir("bash", { command: "cd ~/repos/proj && git commit -m 'x'" }, "/tmp/base"), join(homedir(), "repos/proj"));
+	assert.equal(resolveTargetDir("bash", { command: "git -C ~/repos/proj commit -m 'x'" }, "/tmp/base"), join(homedir(), "repos/proj"));
+	assert.equal(resolveTargetDir("bash", { command: "cd -P sub && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/sub");
+	assert.equal(resolveTargetDir("bash", { command: "cd -- sub && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/sub");
+	assert.equal(resolveTargetDir("bash", { command: "WT=/tmp/wt1 && git -C \"$WT\" commit -m 'x'" }, "/tmp/base"), "/tmp/wt1");
+	assert.equal(resolveTargetDir("bash", { command: "cd \"$(pwd)/sub\" && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/sub");
 	assert.deepEqual(extractScopedAddPaths("bash", { command: "git add pkg/a/foo.go && git commit -m 'x'" }), ["pkg/a/foo.go"]);
 	assert.equal(extractScopedAddPaths("bash", { command: "git add -A && git commit -m 'x'" }), null);
 	assert.equal(extractScopedAddPaths("bash", { command: "P=pkg/a && git add $P/foo.go && git commit -m 'x'" }), null);
@@ -986,5 +992,63 @@ test("cross-package Go dup-code: blocks single-pkg dup under >16-subdir parent a
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 		rmSync(binDir, { recursive: true, force: true });
+	}
+});
+
+test("never spawns git in missing or unresolved commit directories and fails closed in strict mode", async () => {
+	const repo = initRepo({ "pkg/a/a.go": "package a\n" });
+	const missingDir = join(tmpdir(), `missing-gate-cwd-${Date.now()}`);
+	try {
+		stageRepoFile(repo, "pkg/a/a.go", "package a\n// bad\n");
+		const { pi, handlers, calls } = makePi({
+			astcheck(args) {
+				return baseOrCurrent(args, stagedBadReport("a.go"));
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const ui = { notify() {} };
+
+		// 1) Dynamic shell expression ($WT from mktemp) fails closed with zero git spawns.
+		calls.length = 0;
+		const dynBlock = (await toolCall(
+			{ toolName: "bash", input: { command: "WT=$(mktemp -d) && git -C \"$WT\" commit -m 'x'" } },
+			{ cwd: repo, hasUI: false, ui },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(dynBlock?.block, true);
+		assert.match(dynBlock?.reason ?? "", /cannot resolve commit directory "\$WT"/);
+		assert.equal(calls.filter(c => c.cmd === "git").length, 0);
+
+		// 2) cd - fails closed with zero git spawns instead of resolving <cwd>/-.
+		calls.length = 0;
+		const dashBlock = (await toolCall(
+			{ toolName: "bash", input: { command: "cd - && git commit -m 'x'" } },
+			{ cwd: repo, hasUI: false, ui },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(dashBlock?.block, true);
+		assert.match(dashBlock?.reason ?? "", /cannot resolve commit directory "-"/);
+		assert.equal(calls.filter(c => c.cmd === "git").length, 0);
+
+		// 3) Deleted/missing session cwd fails closed with zero git spawns (no posix_spawn 'git' ENOENT).
+		calls.length = 0;
+		const missingBlock = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'x'" } },
+			{ cwd: missingDir, hasUI: false, ui },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(missingBlock?.block, true);
+		assert.match(missingBlock?.reason ?? "", /missing directory/);
+		assert.doesNotMatch(missingBlock?.reason ?? "", /posix_spawn/);
+		assert.equal(calls.filter(c => c.cmd === "git").length, 0);
+
+		// 4) Inline literal variable assignment (WT=<repo>) resolves cleanly and gates the target repo.
+		calls.length = 0;
+		const resolvedVarBlock = (await toolCall(
+			{ toolName: "bash", input: { command: `WT="${repo}" && cd "$WT" && git commit -m 'x'` } },
+			{ cwd: missingDir, hasUI: false, ui },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(resolvedVarBlock?.block, true);
+		assert.match(resolvedVarBlock?.reason ?? "", /\+1 new suppression directive/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
 	}
 });
