@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import type { AnalyzerMetadata, QualityReport, ReferenceCorpus } from "./quality.ts";
+import type { AnalyzerMetadata, FunctionMetric, QualityReport, ReferenceCorpus } from "./quality.ts";
 import { goAdapter } from "./adapters/go.ts";
 import { pythonAdapter } from "./adapters/python.ts";
 import { tsAdapter } from "./adapters/ts.ts";
@@ -22,6 +22,14 @@ export interface SnapshotSettings {
 	linkDirs?: string[];
 }
 
+export type RawFuncMetric = Pick<FunctionMetric, "file" | "name" | "line"> &
+	Partial<Omit<FunctionMetric, "file" | "name" | "line">> & {
+		param_count?: number;
+		pass_through?: boolean;
+		max_depth?: number;
+		call_depth?: number;
+	};
+
 export interface LanguageAdapter {
 	id: string;
 	extensions: string[];
@@ -34,14 +42,17 @@ export interface LanguageAdapter {
 	analyze(pi: ExtensionAPI, req: AnalyzeRequest): Promise<QualityReport>;
 }
 
-const ADAPTERS: LanguageAdapter[] = [goAdapter, pythonAdapter, tsAdapter];
+let adaptersCache: LanguageAdapter[] | null = null;
 
 export function listAdapters(): LanguageAdapter[] {
-	return ADAPTERS;
+	if (!adaptersCache) {
+		adaptersCache = [goAdapter, pythonAdapter, tsAdapter];
+	}
+	return adaptersCache;
 }
 
 export function adapterForPath(path: string): LanguageAdapter | null {
-	for (const adapter of ADAPTERS) {
+	for (const adapter of listAdapters()) {
 		if (adapter.handlesFile(path)) return adapter;
 	}
 	return null;
@@ -50,3 +61,18 @@ export function adapterForPath(path: string): LanguageAdapter | null {
 export function isHandledPath(path: string): boolean {
 	return adapterForPath(path) !== null;
 }
+
+export function normalizePath(path: string): string {
+	return path.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+export function executableDetail(res: { code: number; stdout: string; stderr?: string }): string {
+	const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
+	return stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
+}
+
+export function adapterReferenceSpecs(adapter: LanguageAdapter, repoRoot: string, unitRel: string): (SnapshotSettings & { relDir: string })[] {
+	const fallback = { relDir: unitRel, ...adapter.snapshotSpec() };
+	return (adapter.referenceSpecs?.(repoRoot, unitRel) ?? [fallback]).map(spec => ({ ...spec }));
+}
+

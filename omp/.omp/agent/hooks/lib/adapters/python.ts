@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import type { AnalyzeRequest, LanguageAdapter, SnapshotSettings } from "../adapters.ts";
+import { executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type SnapshotSettings } from "../adapters.ts";
 import {
 	AnalysisError,
 	makeQualityReport,
@@ -10,7 +10,7 @@ import {
 	type QualitySummary,
 	type RuleFinding,
 } from "../quality.ts";
-import { loadReferenceConfig, referenceSpecsForUnit } from "../reference.ts";
+import { loadReferenceConfig, referenceSpecsForUnit, type QualityReferenceConfig } from "../reference.ts";
 import { canonicalize } from "../snapshot.ts";
 
 const PYTHON_IGNORE_SEGMENTS = [
@@ -55,10 +55,6 @@ interface RawPyrightReport {
 	generalDiagnostics?: RawPyrightDiagnostic[];
 }
 
-function normalizePath(path: string): string {
-	return path.replace(/\\/g, "/").replace(/^\.\//, "");
-}
-
 function listPythonFiles(unitDir: string, fileFilter?: string): string[] {
 	let entries;
 	try {
@@ -98,10 +94,6 @@ function emptyReport(): QualityReport {
 	});
 }
 
-function executableDetail(res: { code: number; stdout: string; stderr?: string }, tool: string): string {
-	const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
-	return stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
-}
 
 function parseRuffFindings(stdout: string, req: AnalyzeRequest, cwd: string): RuleFinding[] {
 	let parsed: unknown;
@@ -153,7 +145,7 @@ async function runRuff(
 		throw new AnalysisError("ruff", `missing executable; install ruff and ensure it is on PATH (omp-config docs mention python -m pip install ruff or your package manager). ${err instanceof Error ? err.message : String(err)}`, "ruff check");
 	}
 	if ((res.code !== 0 && res.code !== 1) || !res.stdout.trim()) {
-		throw new AnalysisError("ruff", executableDetail(res, "ruff"), `ruff check --select ${ruffRules.join(",")}`, res.code);
+		throw new AnalysisError("ruff", executableDetail(res), `ruff check --select ${ruffRules.join(",")}`, res.code);
 	}
 	return parseRuffFindings(res.stdout, req, cwd);
 }
@@ -222,13 +214,30 @@ async function runPyright(
 		throw new AnalysisError("pyright", `missing executable; install pyright and ensure it is on PATH (omp-config docs mention npm install -g pyright or your package manager). ${err instanceof Error ? err.message : String(err)}`, "pyright --outputjson");
 	}
 	if (res.code !== 0 && res.code !== 1) {
-		throw new AnalysisError("pyright", executableDetail(res, "pyright"), "pyright --outputjson", res.code);
+		throw new AnalysisError("pyright", executableDetail(res), "pyright --outputjson", res.code);
 	}
 	return parsePyrightFindings(res.stdout, req, cwd, config.pyrightProfile);
 }
 
-function pycheckArgs(referenceRoot: string, unit: string, fileFilter: string | undefined, config: { analysisTimeoutMs: number; corpus: string; roots: string[] }): string[] {
-	const args = ["-dir", referenceRoot, "-unit", unit, "-timeout-ms", String(config.analysisTimeoutMs)];
+function pycheckArgs(
+	referenceRoot: string,
+	unit: string,
+	fileFilter: string | undefined,
+	config: Pick<QualityReferenceConfig, "analysisTimeoutMs" | "corpus" | "roots" | "dupInterfaces" | "dupConfigs" | "dupInterfaceExcludeDirs">,
+): string[] {
+	const args = [
+		"-dir",
+		referenceRoot,
+		"-unit",
+		unit,
+		"-timeout-ms",
+		String(config.analysisTimeoutMs),
+		`--dup-interfaces=${config.dupInterfaces}`,
+		`--dup-configs=${config.dupConfigs}`,
+	];
+	if (config.dupInterfaceExcludeDirs.length > 0) {
+		args.push("--dup-iface-exclude", config.dupInterfaceExcludeDirs.join(","));
+	}
 	if (config.corpus === "repo" && config.roots.length > 0) {
 		for (const root of config.roots) args.push("-reference-roots", root);
 	}
@@ -264,7 +273,7 @@ async function runPycheck(
 ): Promise<QualityReport> {
 	const referenceRoot = req.referenceRoot ?? req.unitDir;
 	const unit = relative(referenceRoot, req.unitDir).replace(/\\/g, "/") || ".";
-	const config = loadReferenceConfig(req.cwd);
+	const config = req.referenceConfig ?? loadReferenceConfig(req.cwd);
 	const args = pycheckArgs(referenceRoot, unit, req.fileFilter, config);
 	let res;
 	try {
@@ -273,7 +282,7 @@ async function runPycheck(
 		throw new AnalysisError("pycheck", `missing executable; install or refresh pycheck with make install-tools in omp-config, or put $(go env GOPATH)/bin on PATH. ${err instanceof Error ? err.message : String(err)}`, "pycheck analyze");
 	}
 	if (res.code !== 0 || !res.stdout.trim()) {
-		throw new AnalysisError("pycheck", executableDetail(res, "pycheck"), "pycheck analyze", res.code);
+		throw new AnalysisError("pycheck", executableDetail(res), "pycheck analyze", res.code);
 	}
 	return parsePycheckReport(res.stdout);
 }

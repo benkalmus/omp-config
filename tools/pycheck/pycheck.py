@@ -13,7 +13,7 @@ import sys
 import tokenize
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 __version__ = "2.0.0"
 
@@ -668,8 +668,13 @@ class Corpus:
             return ("class", f"{module}:{name}")
         return None
 
-def build_report(root: Path, unit: str, reference_roots: list[str] | None, file_filter: str, corpus_files: list[Path] | None = None, timeout_ms: int = 0, started_at: float | None = None) -> dict[str, Any]:
-    corpus = Corpus(root, unit, reference_roots, corpus_files, timeout_ms, started_at)
+class _DupOpts(NamedTuple):
+    dup_interfaces: bool = True
+    dup_configs: bool = False
+    dup_iface_exclude: tuple[str, ...] = ()
+
+
+def build_report(corpus: Corpus, file_filter: str, dup_opts: _DupOpts = _DupOpts()) -> dict[str, Any]:
     corpus.load()
     if corpus.parse_errors:
         message = "; ".join(corpus.parse_errors)
@@ -706,7 +711,7 @@ def build_report(root: Path, unit: str, reference_roots: list[str] | None, file_
     if file_filter:
         single_use = [item for item in single_use if _single_use_in_selected(item, corpus, selected_set)]
 
-    rule_findings = _collect_design_rule_findings(corpus, selected_set)
+    rule_findings = _collect_design_rule_findings(corpus, selected_set, dup_opts)
     summary = _build_summary(production_lines, functions_out, single_use, spaced_subtests,
                              suppressions, test_skips, dead_private)
     return {
@@ -986,7 +991,7 @@ def _py_collect_type_lifetime(
     return findings
 
 
-def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
+def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_opts: _DupOpts = _DupOpts()) -> list[dict[str, object]]:
     selected_rels = {corpus.rel_to_unit(p) for p in selected_set}
     prod_trees: list[tuple[str, ast.AST]] = []
     all_trees: list[tuple[str, ast.AST]] = []
@@ -1006,6 +1011,7 @@ def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path]) -> li
         + _py_collect_single_caller_leaves(prod_trees, selected_rels)
         + _py_collect_single_use_globals(prod_trees, selected_rels)
         + _py_collect_large_string_literals(corpus, selected_set)
+        + _py_collect_dup_code(corpus, prod_trees, selected_rels, dup_opts)
     )
     findings.sort(key=lambda item: (str(item["file"]), int(str(item["line"])), str(item["rule"])))
     return findings
@@ -1203,6 +1209,228 @@ def _py_collect_large_string_literals(corpus: Corpus, selected_set: set[Path]) -
         limits = _PY_TEST_STR_LIMITS if is_test_file(path) else _PY_PROD_STR_LIMITS
         findings.extend(_py_scan_file_strings(corpus.rel_to_unit(path), tree, source, limits))
     return findings
+
+
+_PY_DUP_NOISE = {"len", "str", "int", "float", "bool", "list", "dict", "set", "tuple", "range", "isinstance", "print", "sorted", "enumerate", "zip", "min", "max", "sum", "any", "all", "walk", "iter_child_nodes", "get", "add", "append", "extend", "items", "keys", "values", "id"}
+_PY_META_FIELDS = {"name", "file", "line", "id"}
+_PY_DUP_SIGNALS = {
+    "iface": "error:C-iface",
+    "mock": "error:C-mock",
+    "enum": "error:C-enum",
+    "error": "error:C-error",
+    "struct": "error:C-struct",
+}
+
+
+def _py_dup_tokenize(fn: ast.AST) -> tuple[list[str], set[str]]:
+    toks: list[str] = []
+    callees: set[str] = set()
+    for n in ast.walk(fn):
+        if isinstance(n, ast.If):
+            toks.append("IF")
+        elif isinstance(n, (ast.For, ast.AsyncFor, ast.While)):
+            toks.append("LOOP")
+        elif isinstance(n, ast.Return):
+            toks.append("RET")
+        elif isinstance(n, ast.Call):
+            cname = _py_callee_name(n)
+            if cname and cname not in _PY_DUP_NOISE:
+                toks.append("CALL:" + cname)
+                callees.add(cname)
+    return toks, callees
+
+
+def _py_ngrams(toks: list[str], n: int) -> set[str]:
+    if len(toks) < n:
+        return {"|".join(toks)} if toks else set()
+    return {"|".join(toks[i : i + n]) for i in range(len(toks) - n + 1)}
+
+
+def _py_jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    return inter / (len(a) + len(b) - inter)
+
+
+def _py_overlap(a: set[str], b: set[str]) -> tuple[float, int]:
+    if not a or not b:
+        return 0.0, 0
+    inter = len(a & b)
+    return inter / min(len(a), len(b)), inter
+
+
+def _py_make_dup(file: str, line: int, sev_sig: str, sym_a: str, sym_b: str, msg: str) -> dict[str, object]:
+    sev, signal = sev_sig.split(":", 1)
+    pair = sorted([sym_a, sym_b])
+    return {
+        "file": file,
+        "line": line,
+        "rule": "dup-code",
+        "message": msg,
+        "source": f"pycheck:dup-code:{signal}",
+        "severity": sev,
+        "symbol": f"pair:{pair[0]}|{pair[1]}",
+        "value": 2 if sev == "error" else 1,
+    }
+
+
+class _PyDupFunc(NamedTuple):
+    file: str
+    line: int
+    name: str
+    grams: set[str]
+    callees: set[str]
+    exact_body: str
+
+
+def _py_is_docstring_stmt(stmt: ast.stmt) -> bool:
+    return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
+
+
+def _py_exact_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    stmts = node.body[1:] if node.body and _py_is_docstring_stmt(node.body[0]) else node.body
+    if not stmts:
+        return ""
+    unparsed = "\n".join(ast.unparse(s) for s in stmts)
+    norm = " ".join(unparsed.split())
+    if len(stmts) < 2 and len(norm.replace(" ", "")) < 40:
+        return ""
+    return norm
+
+
+def _py_index_dup_funcs(prod_trees: list[tuple[str, ast.AST]]) -> list[_PyDupFunc]:
+    profiles: list[_PyDupFunc] = []
+    for rel, tree in prod_trees:
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name.startswith("__"):
+                continue
+            toks, callees = _py_dup_tokenize(node)
+            exact = _py_exact_body(node)
+            if len(toks) >= 4 or exact:
+                grams = _py_ngrams(toks, 3) if len(toks) >= 4 else set()
+                profiles.append(_PyDupFunc(rel, node.lineno, node.name, grams, callees, exact))
+    return profiles
+
+
+def _py_eval_func_pair(a: _PyDupFunc, b: _PyDupFunc) -> dict[str, object] | None:
+    if a.exact_body and a.exact_body == b.exact_body:
+        return _py_make_dup(a.file, a.line, "error:A-exact", a.name, b.name, f"exact duplicate function body: {a.name} ({a.file}) and {b.name} ({b.file})")
+    if a.grams and b.grams and _py_jaccard(a.grams, b.grams) >= 0.45 and _py_overlap(a.callees, b.callees)[1] >= 1:
+        return _py_make_dup(a.file, a.line, "advisory:A-whole", a.name, b.name, f"duplicated function logic: {a.name} ({a.file}) and {b.name} ({b.file})")
+    return None
+
+
+def _py_dup_func_findings(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    profiles = _py_index_dup_funcs(prod_trees)
+    out: list[dict[str, object]] = []
+    for i, a in enumerate(profiles):
+        for b in profiles[i + 1 :]:
+            if a.file not in selected_rels and b.file not in selected_rels:
+                continue
+            if hit := _py_eval_func_pair(a, b):
+                out.append(hit)
+    return out
+
+
+def _py_is_mock_name(name: str) -> bool:
+    low = name.lower()
+    return "mock" in low or "fake" in low or "stub" in low
+
+
+def _py_classify_prod_class(node: ast.ClassDef, rel: str) -> str:
+    bases = {_py_base_name(b) for b in node.bases}
+    if "Protocol" in bases:
+        return "iface"
+    if bases & {"Enum", "StrEnum", "IntEnum"}:
+        return "enum"
+    if "Exception" in bases or node.name.endswith("Error"):
+        return "error"
+    if _py_is_mock_name(node.name) and ("testutils" in rel or "testhelpers" in rel):
+        return "mock"
+    return "config" if node.name.endswith(("Config", "Options", "Request", "Response")) else "struct"
+
+
+def _py_class_members(node: ast.ClassDef) -> tuple[set[str], set[str], set[str]]:
+    fields = {it.target.id for it in node.body if isinstance(it, ast.AnnAssign) and isinstance(it.target, ast.Name)}
+    methods = {it.name for it in node.body if isinstance(it, (ast.FunctionDef, ast.AsyncFunctionDef)) and not it.name.startswith("__")}
+    vals = {str(it.value.value).lower() for it in node.body if isinstance(it, ast.Assign) and isinstance(it.value, ast.Constant)}
+    return fields, methods, vals
+
+
+def _py_dup_class_kind(rel: str, kind: str, opts: _DupOpts) -> str:
+    if kind == "config":
+        return "struct" if opts.dup_configs else ""
+    if kind == "iface" and (not opts.dup_interfaces or any(rel.startswith(p) for p in opts.dup_iface_exclude)):
+        return ""
+    return kind
+
+
+def _py_eval_overlap_pair(
+    a: tuple[str, int, str, str, set[str], set[str], set[str]],
+    b: tuple[str, int, str, str, set[str], set[str], set[str]],
+    kind: str,
+) -> dict[str, object] | None:
+    set_a, set_b, noun = (a[6], b[6], "values") if kind == "enum" else (a[5], b[5], "methods")
+    ov, inter = _py_overlap(set_a, set_b)
+    if ov < 0.70 or inter < 2:
+        return None
+    msg = f"duplicated {kind}: {a[2]} ({a[0]}) and {b[2]} ({b[0]}) share {inter} {noun}"
+    return _py_make_dup(a[0], a[1], _PY_DUP_SIGNALS[kind], a[2], b[2], msg)
+
+
+def _py_eval_class_pair(
+    a: tuple[str, int, str, str, set[str], set[str], set[str]],
+    b: tuple[str, int, str, str, set[str], set[str], set[str]],
+    opts: _DupOpts = _DupOpts(),
+) -> dict[str, object] | None:
+    kind = _py_dup_class_kind(a[0], a[3], opts)
+    if not kind or kind != _py_dup_class_kind(b[0], b[3], opts):
+        return None
+    if kind in ("iface", "mock", "enum"):
+        return _py_eval_overlap_pair(a, b, kind)
+    non_meta = len((a[4] & b[4]) - _PY_META_FIELDS)
+    jf = _py_jaccard(a[4], b[4])
+    if non_meta < 2 or jf < 0.60:
+        return None
+    msg = f"duplicated {kind}: {a[2]} ({a[0]}) and {b[2]} ({b[0]}) share field jaccard={jf:.2f}"
+    return _py_make_dup(a[0], a[1], _PY_DUP_SIGNALS[kind], a[2], b[2], msg)
+
+
+def _py_file_dup_classes(rel: str, tree: ast.AST, test_file: bool) -> list[tuple[str, int, str, str, set[str], set[str], set[str]]]:
+    out: list[tuple[str, int, str, str, set[str], set[str], set[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        low = node.name.lower()
+        kind = "mock" if (test_file and any(k in low for k in ("mock", "fake", "stub"))) else ("" if test_file else _py_classify_prod_class(node, rel))
+        if kind:
+            fields, methods, vals = _py_class_members(node)
+            out.append((rel, node.lineno, node.name, kind, fields, methods, vals))
+    return out
+
+
+def _py_index_dup_classes(corpus: Corpus) -> list[tuple[str, int, str, str, set[str], set[str], set[str]]]:
+    classes: list[tuple[str, int, str, str, set[str], set[str], set[str]]] = []
+    for path in corpus.unit_files:
+        if tree := corpus.trees.get(path):
+            classes.extend(_py_file_dup_classes(corpus.rel_to_unit(path), tree, is_test_file(path)))
+    return classes
+
+
+def _py_dup_class_findings(corpus: Corpus, selected_rels: set[str], opts: _DupOpts = _DupOpts()) -> list[dict[str, object]]:
+    classes = _py_index_dup_classes(corpus)
+    out: list[dict[str, object]] = []
+    for i, a in enumerate(classes):
+        for b in classes[i + 1 :]:
+            if a[0] in selected_rels or b[0] in selected_rels:
+                if hit := _py_eval_class_pair(a, b, opts):
+                    out.append(hit)
+    return out
+
+
+def _py_collect_dup_code(corpus: Corpus, prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str], opts: _DupOpts = _DupOpts()) -> list[dict[str, object]]:
+    return _py_dup_func_findings(prod_trees, selected_rels) + _py_dup_class_findings(corpus, selected_rels, opts)
 
 
 def _select_unit_files(corpus: Corpus, file_filter: str) -> list[Path]:
@@ -1943,6 +2171,20 @@ def _collect_id_strings(ids_node: ast.expr | None, add: Any) -> None:
             add(element.lineno, element.value)
 
 
+def _parse_bool_flag(raw: str) -> bool:
+    norm = raw.strip().lower()
+    if norm == "true":
+        return True
+    if norm == "false":
+        return False
+    raise argparse.ArgumentTypeError(f"expected 'true' or 'false', got {raw!r}")
+
+
+def _parse_csv_prefixes(raw: str) -> tuple[str, ...]:
+    prefixes = [part.strip() for part in raw.split(",")]
+    return tuple(p for p in prefixes if p)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Report Python AST quality metrics as JSON.")
     parser.add_argument("--version", action="version", version=f"pycheck {__version__}")
@@ -1952,6 +2194,9 @@ def main() -> int:
     parser.add_argument("-timeout-ms", type=int, default=0, dest="timeout_ms")
     parser.add_argument("-reference-roots", dest="reference_roots", nargs="*", default=None)
     parser.add_argument("-shallow", action="store_true", help="accepted for adapter symmetry; shallow analysis is the default")
+    parser.add_argument("--dup-interfaces", type=_parse_bool_flag, default="true", dest="dup_interfaces")
+    parser.add_argument("--dup-configs", type=_parse_bool_flag, default="false", dest="dup_configs")
+    parser.add_argument("--dup-iface-exclude", type=_parse_csv_prefixes, default="", dest="dup_iface_exclude")
     args = parser.parse_args()
     if args.timeout_ms < 0:
         print("pycheck: timeout-ms must be zero or greater", file=sys.stderr)
@@ -1969,7 +2214,9 @@ def main() -> int:
         return 1
     try:
         corpus_files = iter_python_files(root, args.timeout_ms, started_at)
-        report = build_report(root, unit, args.reference_roots, args.file_filter or "", corpus_files, args.timeout_ms, started_at)
+        corpus = Corpus(root, unit, args.reference_roots, corpus_files, args.timeout_ms, started_at)
+        dup_opts = _DupOpts(args.dup_interfaces, args.dup_configs, args.dup_iface_exclude)
+        report = build_report(corpus, args.file_filter or "", dup_opts)
     except TimeoutError as err:
         print(f"pycheck: {err}", file=sys.stderr)
         return 1

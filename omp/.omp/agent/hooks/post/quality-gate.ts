@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import {
 	adapterForPath,
+	adapterReferenceSpecs,
 	isHandledPath,
 	listAdapters,
 	type LanguageAdapter,
@@ -12,11 +13,13 @@ import {
 	evaluateCombinedRefactorDelta,
 	evaluateGateDelta,
 	formatFindings,
+	makeQualityReport,
 	parseGateMode,
 	shouldBlock,
 	type GateFinding,
 	type GateMode,
 	type QualityDelta,
+	type RuleFinding,
 } from "../lib/quality.ts";
 import { defaultReferenceConfig, parseReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 import { diffTestCases, extractTestCases, formatTestCaseDiff, type TestCaseEntry } from "../lib/test-cases.ts";
@@ -155,10 +158,6 @@ export function extractScopedAddPaths(toolName: string, input: unknown): string[
 	return paths.length > 0 ? paths : null;
 }
 
-function adapterReferenceSpecs(adapter: LanguageAdapter, repoRoot: string, unitRel: string): UnitSnapshotSpec[] {
-	const fallback = { relDir: unitRel, ...adapter.snapshotSpec() };
-	return (adapter.referenceSpecs?.(repoRoot, unitRel) ?? [fallback]).map(spec => ({ ...spec }));
-}
 
 function collectTouchedUnits(files: string[]): TouchedUnit[] {
 	const units = new Map<string, TouchedUnit>();
@@ -738,11 +737,99 @@ async function analyzeCommit(
 			findings.push(...result.findings);
 			reports.push(...result.reports);
 		}
+		const crossDup = await collectCrossPackageGoDupFindings(pi, repoRoot, units, stagedOnly, referenceConfig);
+		findings.push(...crossDup);
 	} finally {
 		baseSnapshot.cleanup();
 		currentSnapshot.cleanup();
 	}
 	return { findings, reports };
+}
+
+function commonParentDir(dirs: string[]): string {
+	const split = dirs.map(d => (d === "." ? [] : d.split("/")));
+	const common: string[] = [];
+	const minLen = Math.min(...split.map(s => s.length));
+	for (let i = 0; i < minLen; i++) {
+		const seg = split[0][i];
+		if (split.every(s => s[i] === seg)) common.push(seg);
+		else break;
+	}
+	return common.length === 0 ? "." : common.join("/");
+}
+
+function crossPackageGoScanDir(units: TouchedUnit[]): string | null {
+	const goDirs = units.filter(u => u.adapter.id === "go").map(u => u.relDir);
+	if (goDirs.length === 0) return null;
+	if (goDirs.length === 1) {
+		const slash = goDirs[0].lastIndexOf("/");
+		return slash > 0 ? goDirs[0].slice(0, slash) : null;
+	}
+	return commonParentDir(goDirs);
+}
+
+interface CrossPkgDiffPayload {
+	before_rule_findings?: RuleFinding[];
+	after_rule_findings?: RuleFinding[];
+}
+
+async function runCrossPackageAstcheck(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	lca: string,
+	stagedOnly: boolean,
+	cfg: QualityReferenceConfig,
+): Promise<{ parsed?: CrossPkgDiffPayload; error?: string }> {
+	const args = ["-dir", lca, "-diff", "HEAD", `-dup-interfaces=${cfg.dupInterfaces}`, `-dup-configs=${cfg.dupConfigs}`];
+	if (stagedOnly) args.push("-staged");
+	if (cfg.dupInterfaceExcludeDirs.length > 0) args.push("-dup-iface-exclude", cfg.dupInterfaceExcludeDirs.join(","));
+	let res: { code: number; stdout: string; stderr?: string };
+	try {
+		res = await pi.exec("astcheck", args, { cwd: repoRoot, timeout: cfg.analysisTimeoutMs });
+	} catch (err) {
+		return { error: err instanceof Error ? err.message : String(err) };
+	}
+	if (res.code !== 0 || !res.stdout.trim()) {
+		const detail = (res.stderr || res.stdout || "empty output").trim();
+		return { error: `${detail}; exit=${res.code}` };
+	}
+	try {
+		return { parsed: JSON.parse(res.stdout) as CrossPkgDiffPayload };
+	} catch {
+		return { error: "returned invalid JSON" };
+	}
+}
+
+async function collectCrossPackageGoDupFindings(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	units: TouchedUnit[],
+	stagedOnly: boolean,
+	cfg: QualityReferenceConfig,
+): Promise<GateFinding[]> {
+	const lca = crossPackageGoScanDir(units);
+	if (!lca) return [];
+	const result = await runCrossPackageAstcheck(pi, repoRoot, lca, stagedOnly, cfg);
+	if (result.error || !result.parsed) {
+		return [{ pkg: lca, severity: "universal", message: `cross-package astcheck failed (${result.error ?? "no output"})` }];
+	}
+	const onlyDup = (items?: RuleFinding[]) => (items ?? []).filter(f => f.rule === "dup-code");
+	const makeEmpty = (ruleFindings: RuleFinding[]) => makeQualityReport({
+		productionLines: 0, functions: [], singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [], ruleFindings,
+	});
+	const added = diffReports(
+		makeEmpty(onlyDup(result.parsed.before_rule_findings)),
+		makeEmpty(onlyDup(result.parsed.after_rule_findings)),
+	).added_rule_findings;
+	const red = added.filter(f => f.severity !== "advisory" && f.severity !== "commit-hint");
+	if (red.length === 0) return [];
+	return [{
+		pkg: lca,
+		severity: "universal",
+		category: "rule",
+		message: `+${red.length} cross-package duplicate(s) under ${lca}`,
+		details: red.slice(0, 6).map(f => `${f.file}:${f.line} ${f.message}`),
+	}];
 }
 
 const MAX_ADVISORY_BLOCKS_PER_SESSION = 1;

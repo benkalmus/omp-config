@@ -14,6 +14,7 @@ interface Finding {
 	rule: string;
 	file: string;
 	line: number;
+	source?: string;
 	severity?: "error" | "advisory" | "commit-hint";
 	message: string;
 	symbol?: string;
@@ -406,4 +407,147 @@ test("large-string-literal symbol is edit-stable when inserting a short string a
 	assert.equal(tsBefore.ruleFindings[0]?.symbol, "render");
 	assert.ok((tsBefore.ruleFindings[0]?.value ?? 0) > 500);
 	assert.deepEqual(diffReports(wrap(tsBefore.ruleFindings), wrap(tsAfter.ruleFindings)).added_rule_findings, []);
+});
+
+test("dup-code ratchet: anchor deletion (3->2), file move, and cluster split never block; new pair or growth blocks", () => {
+	const wrap = (ruleFindings: Finding[]) => makeQualityReport({
+		productionLines: 50, functions: [], singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [], ruleFindings,
+	});
+	// 3->2 with anchor file deleted (a.go -> b.go) must not block.
+	const baseCluster = wrap([{ file: "a.go", line: 10, rule: "dup-code", message: "guard repeated 3x", severity: "advisory", symbol: "guard:.Config()==nil", value: 3 }]);
+	const shrunkMoved = wrap([{ file: "b.go", line: 22, rule: "dup-code", message: "guard repeated 2x", severity: "advisory", symbol: "guard:.Config()==nil", value: 2 }]);
+	assert.deepEqual(diffReports(baseCluster, shrunkMoved).added_rule_findings, []);
+
+	// Growing cluster 2->3 blocks/flags.
+	const grown = wrap([{ file: "b.go", line: 22, rule: "dup-code", message: "guard repeated 3x", severity: "advisory", symbol: "guard:.Config()==nil", value: 4 }]);
+	assert.equal(diffReports(baseCluster, grown).added_rule_findings.length, 1);
+
+	// File move of a pair (pkg1/a.go -> pkg2/a.go) must not block; new cross-pkg pair blocks.
+	const basePair = wrap([{ file: "pkg1/a.go", line: 5, rule: "dup-code", message: "dup", severity: "error", symbol: "pair:StoreA|StoreB", value: 2 }]);
+	const movedPair = wrap([{ file: "pkg2/a.go", line: 9, rule: "dup-code", message: "dup", severity: "error", symbol: "pair:StoreA|StoreB", value: 2 }]);
+	assert.deepEqual(diffReports(basePair, movedPair).added_rule_findings, []);
+	const addedPair = wrap([
+		{ file: "pkg2/a.go", line: 9, rule: "dup-code", message: "dup", severity: "error", symbol: "pair:StoreA|StoreB", value: 2 },
+		{ file: "pkg3/c.go", line: 1, rule: "dup-code", message: "dup", severity: "error", symbol: "pair:StoreA|StoreC", value: 2 },
+	]);
+	assert.deepEqual(diffReports(basePair, addedPair).added_rule_findings.map(f => f.symbol), ["pair:StoreA|StoreC"]);
+});
+
+test("pycheck & tscheck dup-code parity: functions, interfaces/Protocols, enums, custom errors, and mocks", () => {
+	const pyRep = runPycheck({
+		"a.py": [
+			"from typing import Protocol",
+			"from enum import Enum",
+			"class StoreA(Protocol):",
+			"    def get(self, k: str) -> str: ...",
+			"    def put(self, k: str) -> None: ...",
+			"class StoreB(Protocol):",
+			"    def get(self, k: str) -> str: ...",
+			"    def put(self, k: str) -> None: ...",
+			"class ModeA(Enum):",
+			"    FAST = 'fast'",
+			"    SAFE = 'safe'",
+			"class ModeB(Enum):",
+			"    FAST = 'fast'",
+			"    SAFE = 'safe'",
+			"class NotFoundError(Exception):",
+			"    code: int",
+			"    resource: str",
+			"class MissingError(Exception):",
+			"    code: int",
+			"    resource: str",
+		].join("\n"),
+		"test_a.py": [
+			"class MockStoreA:",
+			"    def get(self, k: str) -> str: return k",
+			"    def put(self, k: str) -> None: pass",
+			"class FakeStoreB:",
+			"    def get(self, k: str) -> str: return k",
+			"    def put(self, k: str) -> None: pass",
+		].join("\n"),
+	});
+	const pySigs = pyRep.ruleFindings.filter(f => f.rule === "dup-code").map(f => f.symbol).sort();
+	assert.deepEqual(pySigs, [
+		"pair:FakeStoreB|MockStoreA",
+		"pair:MissingError|NotFoundError",
+		"pair:ModeA|ModeB",
+		"pair:StoreA|StoreB",
+	]);
+
+	const tsRep = runTscheck({
+		"a.ts": [
+			"export interface StoreA { get(k: string): string; put(k: string): void; }",
+			"export interface StoreB { get(k: string): string; put(k: string): void; }",
+			"export enum ModeA { Fast = 'fast', Safe = 'safe' }",
+			"export enum ModeB { Fast = 'fast', Safe = 'safe' }",
+			"export class NotFoundError extends Error { code = 404; resource = ''; }",
+			"export class MissingError extends Error { code = 404; resource = ''; }",
+		].join("\n"),
+		"a.test.ts": [
+			"class MockStoreA { get(k: string) { return k; } put(k: string) {} }",
+			"class FakeStoreB { get(k: string) { return k; } put(k: string) {} }",
+		].join("\n"),
+	});
+	const tsSigs = tsRep.ruleFindings.filter(f => f.rule === "dup-code").map(f => f.symbol).sort();
+	assert.deepEqual(tsSigs, [
+		"pair:FakeStoreB|MockStoreA",
+		"pair:MissingError|NotFoundError",
+		"pair:ModeA|ModeB",
+		"pair:StoreA|StoreB",
+	]);
+});
+
+test("dup-code severity ratchet: advisory->error blocks and error->advisory passes", () => {
+	const wrap = (ruleFindings: Finding[]) => makeQualityReport({
+		productionLines: 50, functions: [], singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [], ruleFindings,
+	});
+	const advisoryPair = wrap([{ file: "a.go", line: 5, rule: "dup-code", message: "dup", severity: "advisory", symbol: "pair:Alpha|Beta", value: 1 }]);
+	const errorPair = wrap([{ file: "a.go", line: 5, rule: "dup-code", message: "dup", severity: "error", symbol: "pair:Alpha|Beta", value: 2 }]);
+
+	assert.equal(diffReports(advisoryPair, errorPair).added_rule_findings.length, 1);
+	assert.deepEqual(diffReports(errorPair, advisoryPair).added_rule_findings, []);
+});
+
+test("dup-code A-exact catches verbatim short helpers in Python and TS without flagging trivial getters", () => {
+	const pyRep = runPycheck({
+		"a.py": [
+			"def normalize_path(p: str) -> str:",
+			"    return p.strip().replace('\\\\', '/').rstrip('/')",
+			"def get_nil() -> None:",
+			"    return None",
+		].join("\n"),
+		"b.py": [
+			"def clean_path(p: str) -> str:",
+			"    # comment ignored by AST unparse",
+			"    return p.strip().replace('\\\\', '/').rstrip('/')",
+			"def other_nil() -> None:",
+			"    return None",
+		].join("\n"),
+	});
+	const pyExact = pyRep.ruleFindings.filter(f => f.rule === "dup-code");
+	assert.deepEqual(
+		pyExact.map(f => ({ source: f.source, severity: f.severity, symbol: f.symbol, value: f.value })),
+		[{ source: "pycheck:dup-code:A-exact", severity: "error", symbol: "pair:clean_path|normalize_path", value: 2 }],
+	);
+
+	const tsRep = runTscheck({
+		"a.ts": [
+			"export function normalizePath(p: string): string {",
+			"  return p.trim().replace(/\\\\/g, '/').replace(/\\/+$/, '');",
+			"}",
+			"export function getNull(): null { return null; }",
+		].join("\n"),
+		"b.ts": [
+			"export function cleanPath(p: string): string {",
+			"  // comment stripped by TS printer",
+			"  return p.trim().replace(/\\\\/g, '/').replace(/\\/+$/, '');",
+			"}",
+			"export function otherNull(): null { return null; }",
+		].join("\n"),
+	});
+	const tsExact = tsRep.ruleFindings.filter(f => f.rule === "dup-code");
+	assert.deepEqual(
+		tsExact.map(f => ({ source: f.source, severity: f.severity, symbol: f.symbol, value: f.value })),
+		[{ source: "tscheck:dup-code:A-exact", severity: "error", symbol: "pair:cleanPath|normalizePath", value: 2 }],
+	);
 });

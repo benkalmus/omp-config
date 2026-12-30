@@ -12,8 +12,10 @@ import qualityGate, {
 } from "../omp/.omp/agent/hooks/post/quality-gate.ts";
 import {
 	astReport,
+	gitRun,
 	initRepo,
 	makePi,
+	runCommand,
 	stageRepoFile,
 	writeRepoFile,
 } from "./quality-test-support.ts";
@@ -80,7 +82,7 @@ test("wires /gate command, advisory warnings, strict/refactor blocks, and mode o
 		assert.match(strictBlock?.reason ?? "", /\+1 new suppression directive/);
 		assert.ok(astDirs.some(dir => dir.includes("quality-rev-")));
 		assert.ok(astDirs.some(dir => dir.includes("quality-index-")));
-		assert.ok(calls.filter(c => c.cmd === "astcheck").every(c => !c.args.includes("-staged")));
+		assert.ok(calls.filter(c => c.cmd === "astcheck" && !c.args.includes("-diff")).every(c => !c.args.includes("-staged")));
 
 		await gateCmd("advisory", ctx);
 		const advBlock = await toolCall({ toolName: "bash", input: { command: "git commit -m 'x'" } }, ctx);
@@ -187,8 +189,10 @@ test("scopes chained git add, skips deleted packages, and blocks astcheck failur
 			ctx,
 		);
 		assert.equal(okRes, undefined);
-		assert.equal(scannedDirs.length, 2);
-		assert.ok(scannedDirs.every(dir => dir.endsWith("/pkg/a")));
+		const unitDirs = scannedDirs.filter(dir => dir.includes("quality-"));
+		assert.equal(unitDirs.length, 2);
+		assert.ok(unitDirs.every(dir => dir.endsWith("/pkg/a")));
+		assert.ok(scannedDirs.includes("pkg"));
 
 		scannedDirs.length = 0;
 		const delRes = await toolCall(
@@ -196,8 +200,8 @@ test("scopes chained git add, skips deleted packages, and blocks astcheck failur
 			ctx,
 		);
 		assert.equal(delRes, undefined);
-		const units = new Set(scannedDirs.map(dir => dir.split("/").slice(-2).join("/")));
-		assert.deepEqual([...units].sort(), ["pkg/a", "pkg/b"]);
+		const units = new Set(scannedDirs.map(dir => (dir.includes("/") ? dir.split("/").slice(-2).join("/") : dir)));
+		assert.deepEqual([...units].sort(), ["pkg", "pkg/a", "pkg/b"]);
 
 		failAstcheck = true;
 		scannedDirs.length = 0;
@@ -821,5 +825,89 @@ test("capped advisory budget: 1 advisory passes, >=2 advisories pauses once per 
 		assert.equal(second, undefined);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("cross-package Go dup-code with real astcheck binary: blocks new dup, allows pre-existing dup on unrelated edit, fails closed on error", async () => {
+	const binDir = mkdtempSync(join(tmpdir(), "astcheck-bin-"));
+	const binPath = join(binDir, "astcheck");
+	const buildRes = runCommand(process.cwd(), "go", ["-C", "tools/astcheck", "build", "-o", binPath, "."]);
+	assert.equal(buildRes.code, 0, `go build astcheck failed: ${buildRes.stderr || buildRes.stdout}`);
+
+	const pkgACode = [
+		"package a",
+		"",
+		"type Store interface {",
+		"\tGet(key string) (string, error)",
+		"\tPut(key, val string) error",
+		"\tDelete(key string) error",
+		"}",
+		"",
+		"func Ping() string { return \"pong\" }",
+		"",
+	].join("\n");
+	const pkgBBase = "package b\n\nfunc Hello() string { return \"hi\" }\n";
+	const pkgBTest = "package b\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) { _ = Hello() }\n";
+	const repo = initRepo({
+		"go.mod": "module example.com/crossdup\n\ngo 1.22\n",
+		"pkg/a/store.go": pkgACode,
+		"pkg/b/b.go": pkgBBase,
+		"pkg/b/b_test.go": pkgBTest,
+	});
+	try {
+		let failCrossPkg = false;
+		const { pi, handlers } = makePi({
+			astcheck: (args, cwd) => {
+				if (failCrossPkg && args.includes("-diff")) {
+					return { code: 1, stdout: "", stderr: "cross-pkg boom" };
+				}
+				return runCommand(cwd, binPath, args);
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// a) Editing ONLY pkg/b to add a duplicate interface from pkg/a blocks commit.
+		const pkgBDup = [
+			"package b",
+			"",
+			"type Repo interface {",
+			"\tGet(key string) (string, error)",
+			"\tPut(key, val string) error",
+			"\tDelete(key string) error",
+			"}",
+			"",
+			"func Hello() string { return \"hi\" }",
+			"",
+		].join("\n");
+		stageRepoFile(repo, "pkg/b/b.go", pkgBDup);
+		const dupBlocked = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'dup iface\n\nNo-Tests: interface only'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(dupBlocked?.block, true);
+		assert.match(dupBlocked?.reason ?? "", /cross-package duplicate\(s\) under pkg/);
+
+		// b) Commit that duplicate as pre-existing baseline, then make an unrelated edit in pkg/b -> passes.
+		gitRun(repo, ["commit", "-q", "-m", "baseline dup"]);
+		stageRepoFile(repo, "pkg/b/b.go", pkgBDup.replace(`"hi"`, `"hello"`));
+		const unrelatedPass = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'unrelated edit\n\nNo-Tests: string tweak'" } },
+			ctx,
+		);
+		assert.equal(unrelatedPass, undefined);
+
+		// c) Failing astcheck exit on the cross-package pass blocks commit (fails closed).
+		failCrossPkg = true;
+		const failClosed = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'unrelated edit\n\nNo-Tests: string tweak'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(failClosed?.block, true);
+		assert.match(failClosed?.reason ?? "", /cross-package astcheck failed \(cross-pkg boom; exit=1\)/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+		rmSync(binDir, { recursive: true, force: true });
 	}
 });

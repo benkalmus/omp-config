@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -60,6 +64,8 @@ type DiffReport struct {
 	AddedNolints        []DirectiveHit      `json:"added_nolints,omitempty"`
 	AddedTestSkips      []DirectiveHit      `json:"added_test_skips,omitempty"`
 	AddedDeadUnexported []DeadSymbol        `json:"added_dead_unexported,omitempty"`
+	BeforeRuleFindings  []RuleFinding       `json:"before_rule_findings,omitempty"`
+	AfterRuleFindings   []RuleFinding       `json:"after_rule_findings,omitempty"`
 }
 
 func analyzeDiff(root, baseRev, fileFilter, rootFunc string, shallow, staged bool) (DiffReport, error) {
@@ -118,17 +124,15 @@ func copyGitIndexFiles(repoTop, relDir, tmpDir string, shallow bool) error {
 	if err != nil {
 		return fmt.Errorf("git ls-files: %w", err)
 	}
+	var entries []gitBatchEntry
 	for _, line := range strings.Split(out, "\n") {
 		repoRel := strings.TrimSpace(line)
 		localRel, ok := indexLocalGoPath(repoRel, prefix, shallow)
-		if !ok {
-			continue
-		}
-		if err := writeGitFile(repoTop, ":"+repoRel, filepath.Join(tmpDir, filepath.FromSlash(localRel))); err != nil {
-			return err
+		if ok {
+			entries = append(entries, gitBatchEntry{spec: ":" + repoRel, dst: filepath.Join(tmpDir, filepath.FromSlash(localRel))})
 		}
 	}
-	return nil
+	return writeGitFilesBatch(repoTop, entries)
 }
 
 func indexLocalGoPath(repoRel, prefix string, shallow bool) (string, bool) {
@@ -213,12 +217,78 @@ func copyGitGoFiles(repoTop, relDir, baseRev, tmpDir string, shallow bool) error
 	if err != nil {
 		return fmt.Errorf("git ls-tree %s: %w", treeSpec, err)
 	}
+	var entries []gitBatchEntry
 	for _, line := range strings.Split(out, "\n") {
 		relPath := strings.TrimSpace(line)
-		if !isIncludedGoPath(relPath) {
-			continue
+		if isIncludedGoPath(relPath) {
+			entries = append(entries, gitBatchEntry{spec: blobPrefix + relPath, dst: filepath.Join(tmpDir, filepath.FromSlash(relPath))})
 		}
-		if err := writeGitFile(repoTop, blobPrefix+relPath, filepath.Join(tmpDir, filepath.FromSlash(relPath))); err != nil {
+	}
+	return writeGitFilesBatch(repoTop, entries)
+}
+
+type gitBatchEntry struct {
+	spec string
+	dst  string
+}
+
+func writeGitFilesBatch(repoTop string, entries []gitBatchEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	var stdinBuf bytes.Buffer
+	for _, e := range entries {
+		stdinBuf.WriteString(e.spec)
+		stdinBuf.WriteByte('\n')
+	}
+	cmd := exec.Command("git", "-C", repoTop, "cat-file", "--batch")
+	cmd.Stdin = &stdinBuf
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	readErr := drainGitBatch(bufio.NewReader(stdout), entries)
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return readErr
+	}
+	return waitErr
+}
+
+func readGitBatchBlob(r *bufio.Reader, spec string) ([]byte, error) {
+	header, err := r.ReadString('\n')
+	if err != nil {
+		return nil, fmt.Errorf("git cat-file --batch header %s: %w", spec, err)
+	}
+	fields := strings.Fields(header)
+	if len(fields) < 3 || fields[1] == "missing" {
+		return nil, fmt.Errorf("git cat-file --batch missing %s", spec)
+	}
+	size, err := strconv.Atoi(fields[2])
+	if err != nil {
+		return nil, err
+	}
+	data := make([]byte, size)
+	if _, err := io.ReadFull(r, data); err != nil {
+		return nil, err
+	}
+	_, err = r.ReadByte()
+	return data, err
+}
+
+func drainGitBatch(r *bufio.Reader, entries []gitBatchEntry) error {
+	for _, e := range entries {
+		data, err := readGitBatchBlob(r, e.spec)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(e.dst), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(e.dst, data, 0o644); err != nil {
 			return err
 		}
 	}
@@ -245,17 +315,6 @@ func isIncludedGoPath(relPath string) bool {
 	return true
 }
 
-func writeGitFile(repoTop, objectSpec, dstPath string) error {
-	cmd := exec.Command("git", "-C", repoTop, "show", objectSpec)
-	data, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("git show %s: %w", objectSpec, err)
-	}
-	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(dstPath, data, 0o644)
-}
 
 func gitStdout(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
@@ -338,6 +397,8 @@ func buildDiffReport(baseRev, root string, before, after Report) DiffReport {
 		AddedNolints:        diffDirectives(before.Nolints, after.Nolints),
 		AddedTestSkips:      diffDirectives(before.TestSkips, after.TestSkips),
 		AddedDeadUnexported: diffDeadSymbols(before.DeadUnexported, after.DeadUnexported),
+		BeforeRuleFindings:  before.RuleFindings,
+		AfterRuleFindings:   after.RuleFindings,
 	}
 }
 
