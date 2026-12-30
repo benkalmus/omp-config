@@ -624,11 +624,12 @@ func countCompositeLitOwners(pkg *packageData) map[string]map[string]bool {
 func buildCallerSets(pkg *packageData) map[string]map[string]bool {
 	callers := make(map[string]map[string]bool)
 	for _, item := range prodFuncDecls(pkg) {
-		fnName := item.fn.Name.Name
+		bareName := item.fn.Name.Name
+		callerName := funcDeclName(item.fn)
 		ast.Inspect(item.fn.Body, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
-				if callee := calleeName(call.Fun); callee != "" && callee != fnName {
-					addSetEntry(callers, callee, fnName)
+				if callee := calleeName(call.Fun); callee != "" && callee != bareName {
+					addSetEntry(callers, callee, callerName)
 				}
 			}
 			return true

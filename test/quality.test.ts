@@ -291,12 +291,13 @@ test("diffReports pairs same-named anonymous functions by exact metrics before p
 	assert.deepEqual(guardViolations(base, grown, false), ["hook.ts:20 hook.<anonymous> (cyc=14, cog=12)"]);
 });
 
-test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components and leaves errors unclustered", () => {
+test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components, preserves files, and separates structs from functions", () => {
 	const advAB: RuleFinding = {
 		file: "a.go",
 		line: 10,
 		rule: "dup-code",
-		message: "similar A and B",
+		message: "duplicated function logic: A (a.go) and B (b.go)",
+		source: "astcheck:dup-code:similar-function",
 		severity: "advisory",
 		symbol: "pair:A|B",
 		value: 1,
@@ -305,7 +306,8 @@ test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components and
 		file: "b.go",
 		line: 20,
 		rule: "dup-code",
-		message: "similar B and C",
+		message: "duplicated function logic: B (b.go) and C (c.go)",
+		source: "astcheck:dup-code:similar-function",
 		severity: "advisory",
 		symbol: "pair:B|C",
 		value: 1,
@@ -314,7 +316,8 @@ test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components and
 		file: "d.go",
 		line: 30,
 		rule: "dup-code",
-		message: "similar D and E",
+		message: "duplicated function logic: D (d.go) and E (e.go)",
+		source: "astcheck:dup-code:similar-function",
 		severity: "advisory",
 		symbol: "pair:D|E",
 		value: 1,
@@ -332,10 +335,61 @@ test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components and
 	const clustered = clusterAdvisoryDupFindings([advAB, advBC, advDE, nonPairAdv]);
 	assert.equal(clustered.length, 3);
 	assert.deepEqual(clustered[0], nonPairAdv);
-	assert.equal(clustered[1].message, "3 functions share duplicated pattern: A, B, C");
+	assert.equal(clustered[1].message, "3 functions share duplicated pattern: A (a.go), B (b.go), C (c.go)");
 	assert.equal(clustered[1].severity, "advisory");
 	assert.deepEqual(clustered[2], advDE);
 
+	// Same function name in different files must NOT merge into one cluster.
+	const sameNameA: RuleFinding = {
+		file: "alpha.go",
+		line: 12,
+		rule: "dup-code",
+		message: "duplicated function logic: Build (alpha.go) and X (alpha.go)",
+		source: "astcheck:dup-code:similar-function",
+		severity: "advisory",
+		symbol: "pair:Build|X",
+		value: 1,
+	};
+	const sameNameB: RuleFinding = {
+		file: "beta.go",
+		line: 22,
+		rule: "dup-code",
+		message: "duplicated function logic: Build (beta.go) and Y (beta.go)",
+		source: "astcheck:dup-code:similar-function",
+		severity: "advisory",
+		symbol: "pair:Build|Y",
+		value: 1,
+	};
+	const separated = clusterAdvisoryDupFindings([sameNameA, sameNameB]);
+	assert.deepEqual(separated, [sameNameA, sameNameB]);
+
+	// Struct signals cluster separately from function signals and use "structs" wording.
+	const structAB: RuleFinding = {
+		file: "a.go",
+		line: 50,
+		rule: "dup-code",
+		message: "similar structs A (a.go) and B (b.go)",
+		source: "astcheck:dup-code:similar-struct",
+		severity: "advisory",
+		symbol: "pair:A|B",
+		value: 1,
+	};
+	const structBC: RuleFinding = {
+		file: "b.go",
+		line: 60,
+		rule: "dup-code",
+		message: "duplicate structs B (b.go) and C (c.go)",
+		source: "astcheck:dup-code:duplicate-struct",
+		severity: "advisory",
+		symbol: "pair:B|C",
+		value: 1,
+	};
+	const mixed = clusterAdvisoryDupFindings([advAB, advBC, structAB, structBC]);
+	assert.equal(mixed.length, 2);
+	assert.equal(mixed[0].message, "3 functions share duplicated pattern: A (a.go), B (b.go), C (c.go)");
+	assert.equal(mixed[1].message, "3 structs share duplicated pattern: A (a.go), B (b.go), C (c.go)");
+
+	// Errors stay unclustered.
 	const errAB: RuleFinding = { ...advAB, severity: "error", value: 2 };
 	const errBC: RuleFinding = { ...advBC, severity: "error", value: 2 };
 	const errClustered = clusterAdvisoryDupFindings([errAB, errBC]);
@@ -344,13 +398,13 @@ test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components and
 	const base = report();
 	const afterAdv = report({ ruleFindings: [advAB, advBC] });
 	assert.deepEqual(guardAdvisories(base, afterAdv), [
-		"a.go:10 dup-code: 3 functions share duplicated pattern: A, B, C",
+		"a.go:10 dup-code: 3 functions share duplicated pattern: A (a.go), B (b.go), C (c.go)",
 	]);
 	const gateAdv = evaluateGateDelta("pkg/a", diffReports(base, afterAdv));
 	assert.equal(gateAdv.length, 1);
 	assert.equal(gateAdv[0].severity, "advisory");
 	assert.deepEqual(gateAdv[0].details, [
-		"a.go:10 dup-code: 3 functions share duplicated pattern: A, B, C",
+		"a.go:10 dup-code: 3 functions share duplicated pattern: A (a.go), B (b.go), C (c.go) [astcheck:dup-code:similar-function]",
 	]);
 
 	const afterErr = report({ ruleFindings: [errAB, errBC] });

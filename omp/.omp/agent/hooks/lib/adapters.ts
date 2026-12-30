@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { AnalyzerMetadata, FunctionMetric, QualityReport, ReferenceCorpus } from "./quality.ts";
+import type { QualityReferenceConfig } from "./reference.ts";
 import { goAdapter } from "./adapters/go.ts";
 import { pythonAdapter } from "./adapters/python.ts";
 import { tsAdapter } from "./adapters/ts.ts";
@@ -11,6 +12,7 @@ export interface AnalyzeRequest {
 	repoRoot?: string;
 	referenceRoot?: string;
 	referenceCorpus?: ReferenceCorpus;
+	referenceConfig?: QualityReferenceConfig;
 	analyzerMetadata?: AnalyzerMetadata;
 }
 
@@ -38,7 +40,7 @@ export interface LanguageAdapter {
 	collectUnits(touchedPaths: string[]): string[];
 	isTestFile(path: string): boolean;
 	snapshotSpec(): SnapshotSettings;
-	referenceSpecs?(repoRoot: string, unitRel: string): SnapshotSettings[];
+	referenceSpecs?(repoRoot: string, unitRel: string): Array<SnapshotSettings & { relDir: string }>;
 	analyze(pi: ExtensionAPI, req: AnalyzeRequest): Promise<QualityReport>;
 }
 

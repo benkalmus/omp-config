@@ -71,6 +71,7 @@ test("merges pycheck metrics with ruff and pyright findings", async () => {
 		suppressions: [],
 		testSkips: [],
 		deadPrivate: [],
+		ruleFindings: [],
 	});
 	const cwdLog: string[] = [];
 	const { pi } = makePi({
@@ -285,11 +286,12 @@ test("preserves ruff and pyright findings when unitDir goes through a symlink", 
 								dead_private_count: 0,
 							},
 							functions: [],
-							single_use: [],
-							spaced_subtests: [],
+							singleUse: [],
+							spacedSubtests: [],
 							suppressions: [],
-							test_skips: [],
-							dead_private: [],
+							testSkips: [],
+							deadPrivate: [],
+							ruleFindings: [],
 						}),
 						stderr: "",
 					};

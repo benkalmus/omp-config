@@ -17,9 +17,11 @@ import {
 	diffReports,
 	emptyQualityReport,
 	evaluateGateDelta,
+	guardAdvisories,
 	guardViolations,
 } from "../omp/.omp/agent/hooks/lib/quality.ts";
-import { makePi, runCommand } from "./quality-test-support.ts";
+import qualityGate from "../omp/.omp/agent/hooks/post/quality-gate.ts";
+import { initRepo, makePi, runCommand, stageRepoFile, writeRepoFile } from "./quality-test-support.ts";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = (...parts: string[]) => join(repoRoot, "test", "testdata", "quality", ...parts);
@@ -233,7 +235,7 @@ test("adapter.analyze() preserves every supported QualityReport field across Go,
 		assert.ok(report.suppressions.length > 0, `${tc.id}: suppressions`);
 		assert.ok(report.testSkips.length > 0, `${tc.id}: testSkips`);
 		assert.ok(report.deadPrivate.length > 0, `${tc.id}: deadPrivate`);
-		assert.ok(Array.isArray(report.ruleFindings), `${tc.id}: ruleFindings array`);
+		assert.ok(report.ruleFindings.length > 0, `${tc.id}: ruleFindings`);
 		if (tc.expectSpacedSubtests) {
 			assert.ok(report.spacedSubtests.length > 0, `${tc.id}: spacedSubtests`);
 		}
@@ -310,6 +312,402 @@ export function exported(v: string): string {
 			assert.match(gateText, /dup-code/, `${spec.id}: evaluateGateDelta missing dup-code`);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("adapter.analyze() -> diffReports -> evaluateGateDelta promotes micro-sliced leaves for plain and method callers", async () => {
+	const specs = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			file: "slice.go",
+			plainLeaf: "formatTagged",
+			plainCaller: "Process",
+			methodLeaf: "formatWorkerTag",
+			methodCaller: "Worker.Run",
+			before: `package slice
+type Worker struct{ Prefix string }
+func Process(v string) string {
+	if len(v) == 0 {
+		return "empty"
+	}
+	if v[0] == 'x' {
+		return "x:" + v
+	}
+	return "ok:" + v
+}
+func (w Worker) Run(v string) string {
+	if len(v) == 0 {
+		return w.Prefix + ":empty"
+	}
+	if v[0] == 'x' {
+		return w.Prefix + ":x:" + v
+	}
+	return w.Prefix + ":ok:" + v
+}
+`,
+			after: `package slice
+type Worker struct{ Prefix string }
+func formatTagged(v string) string {
+	if v[0] == 'x' {
+		return "x:" + v
+	}
+	return "ok:" + v
+}
+func Process(v string) string {
+	if len(v) == 0 {
+		return "empty"
+	}
+	return formatTagged(v)
+}
+func formatWorkerTag(prefix, v string) string {
+	if v[0] == 'x' {
+		return prefix + ":x:" + v
+	}
+	return prefix + ":ok:" + v
+}
+func (w Worker) Run(v string) string {
+	if len(v) == 0 {
+		return w.Prefix + ":empty"
+	}
+	return formatWorkerTag(w.Prefix, v)
+}
+`,
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			file: "slice_mod.py",
+			plainLeaf: "_format_tagged",
+			plainCaller: "process",
+			methodLeaf: "_format_worker_tag",
+			methodCaller: "Worker.run",
+			before: `class Worker:
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+
+    def run(self, v: str) -> str:
+        if not v:
+            return self.prefix + ":empty"
+        if v.startswith("x"):
+            return self.prefix + ":x:" + v
+        return self.prefix + ":ok:" + v
+
+def process(v: str) -> str:
+    if not v:
+        return "empty"
+    if v.startswith("x"):
+        return "x:" + v
+    return "ok:" + v
+`,
+			after: `def _format_tagged(v: str) -> str:
+    if v.startswith("x"):
+        return "x:" + v
+    return "ok:" + v
+
+def _format_worker_tag(prefix: str, v: str) -> str:
+    if v.startswith("x"):
+        return prefix + ":x:" + v
+    return prefix + ":ok:" + v
+
+class Worker:
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+
+    def run(self, v: str) -> str:
+        if not v:
+            return self.prefix + ":empty"
+        return _format_worker_tag(self.prefix, v)
+
+def process(v: str) -> str:
+    if not v:
+        return "empty"
+    return _format_tagged(v)
+`,
+		},
+		{
+			id: "typescript",
+			adapter: tsAdapter,
+			file: "slice.ts",
+			plainLeaf: "formatTagged",
+			plainCaller: "process",
+			methodLeaf: "formatWorkerTag",
+			methodCaller: "Worker.run",
+			before: `export class Worker {
+	prefix: string;
+	constructor(prefix: string) { this.prefix = prefix; }
+	run(v: string): string {
+		if (v.length === 0) {
+			return this.prefix + ":empty";
+		}
+		if (v.startsWith("x")) {
+			return this.prefix + ":x:" + v;
+		}
+		return this.prefix + ":ok:" + v;
+	}
+}
+export function process(v: string): string {
+	if (v.length === 0) {
+		return "empty";
+	}
+	if (v.startsWith("x")) {
+		return "x:" + v;
+	}
+	return "ok:" + v;
+}
+`,
+			after: `function formatTagged(v: string): string {
+	if (v.startsWith("x")) {
+		return "x:" + v;
+	}
+	return "ok:" + v;
+}
+function formatWorkerTag(prefix: string, v: string): string {
+	if (v.startsWith("x")) {
+		return prefix + ":x:" + v;
+	}
+	return prefix + ":ok:" + v;
+}
+export class Worker {
+	prefix: string;
+	constructor(prefix: string) { this.prefix = prefix; }
+	run(v: string): string {
+		if (v.length === 0) {
+			return this.prefix + ":empty";
+		}
+		return formatWorkerTag(this.prefix, v);
+	}
+}
+export function process(v: string): string {
+	if (v.length === 0) {
+		return "empty";
+	}
+	return formatTagged(v);
+}
+`,
+		},
+	];
+
+	for (const spec of specs) {
+		const dir = mkdtempSync(join(tmpdir(), `conformance-slice-${spec.id}-`));
+		try {
+			const filePath = join(dir, spec.file);
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			writeFileSync(filePath, spec.before, "utf8");
+			const beforeReport = await spec.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			writeFileSync(filePath, spec.after, "utf8");
+			const afterReport = await spec.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+
+			const diff = diffReports(beforeReport, afterReport);
+			const leaves = diff.added_rule_findings.filter(f => f.rule === "single-caller-leaf");
+			assert.ok(
+				leaves.some(f => f.symbol === spec.plainLeaf && f.caller === spec.plainCaller),
+				`${spec.id}: missing plain-caller leaf ${spec.plainLeaf} -> ${spec.plainCaller}`,
+			);
+			assert.ok(
+				leaves.some(f => f.symbol === spec.methodLeaf && f.caller === spec.methodCaller),
+				`${spec.id}: missing method-caller leaf ${spec.methodLeaf} -> ${spec.methodCaller}`,
+			);
+
+			const gate = evaluateGateDelta(spec.id, diff);
+			const ruleFinding = gate.find(g => g.severity === "universal" && g.category === "rule");
+			assert.ok(ruleFinding, `${spec.id}: expected universal rule gate finding for micro-slicing`);
+			const detailText = (ruleFinding.details ?? []).join("\n");
+			assert.match(detailText, new RegExp(spec.plainLeaf), `${spec.id}: gate missing plain-caller leaf`);
+			assert.match(detailText, new RegExp(spec.methodLeaf), `${spec.id}: gate missing method-caller leaf`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("adapter.analyze() routes advisory and commit-hint findings without leaking commit-hint into guardViolations", async () => {
+	const specs = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			file: "routing.go",
+			src: `package routing
+var onlyOnce = "banner"
+func formatNote(v string) string {
+	return onlyOnce + ":" + v
+}
+func Exported(v string) string {
+	return formatNote(v)
+}
+`,
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			file: "routing.py",
+			src: `_only_once = "banner"
+def _format_note(v: str) -> str:
+    return _only_once + ":" + v
+def exported(v: str) -> str:
+    return _format_note(v)
+`,
+		},
+		{
+			id: "typescript",
+			adapter: tsAdapter,
+			file: "routing.ts",
+			src: `let onlyOnce = "banner";
+function formatNote(v: string): string {
+	return onlyOnce + ":" + v;
+}
+export function exported(v: string): string {
+	return formatNote(v);
+}
+`,
+		},
+	];
+
+	for (const spec of specs) {
+		const dir = mkdtempSync(join(tmpdir(), `conformance-routing-${spec.id}-`));
+		try {
+			writeFileSync(join(dir, spec.file), spec.src, "utf8");
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			const report = await spec.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			const diff = diffReports(emptyQualityReport(), report);
+
+			const advisories = diff.added_rule_findings.filter(f => f.severity === "advisory");
+			assert.ok(advisories.length > 0, `${spec.id}: expected advisory rule finding`);
+
+			const commitHints = diff.added_rule_findings.filter(f => f.severity === "commit-hint");
+			assert.ok(commitHints.length > 0, `${spec.id}: expected commit-hint rule finding`);
+
+			const guardAdv = guardAdvisories(null, report);
+			assert.ok(guardAdv.length > 0, `${spec.id}: guardAdvisories missing advisory finding`);
+
+			const guardErr = guardViolations(null, report, false).join("\n");
+			for (const hint of commitHints) {
+				assert.doesNotMatch(guardErr, new RegExp(hint.rule), `${spec.id}: commit-hint ${hint.rule} leaked into guardViolations`);
+			}
+
+			const gate = evaluateGateDelta(spec.id, diff);
+			const gateAdv = gate.find(g => g.severity === "advisory" && g.category === "rule-advisory");
+			assert.ok(gateAdv, `${spec.id}: evaluateGateDelta missing rule-advisory`);
+			assert.equal(
+				gate.some(g => g.severity === "universal"),
+				false,
+				`${spec.id}: commit-hint/advisory should not produce universal gate blockers`,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("adapter.analyze() covers all 6 design rules across Go, Python, and TypeScript at their exact destinations", async () => {
+	const canonicalRules = [
+		"mode-param",
+		"dup-code",
+		"type-lifetime",
+		"large-string-literal",
+		"redundant-receiver-param",
+		"eager-error-arg",
+	] as const;
+	const longLines = Array.from({ length: 13 }, (_, i) => `line-${i}-${"x".repeat(45)}`).join("\n");
+	type RuleRow = {
+		lang: "go" | "python" | "typescript";
+		rule: (typeof canonicalRules)[number];
+		expectedSeverity: "error" | "commit-hint";
+		file: string;
+		src: string;
+	};
+	const rows: RuleRow[] = [
+		// Go
+		{ lang: "go", rule: "mode-param", expectedSeverity: "error", file: "a.go", src: `package p\nfunc h(x string, m bool) string { if m { return "a"+x }; return x }\nfunc E(x string) string { return h(x, true) + h(x, false) }\n` },
+		{ lang: "go", rule: "dup-code", expectedSeverity: "error", file: "a.go", src: `package p\nfunc A(v string) string { s := "k:" + v; return s + "!" }\nfunc B(v string) string { s := "k:" + v; return s + "!" }\n` },
+		{ lang: "go", rule: "type-lifetime", expectedSeverity: "error", file: "a.go", src: `package p\ntype wide struct { f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11 int }\nfunc Use(w wide) int { return w.f1 }\n` },
+		{ lang: "go", rule: "large-string-literal", expectedSeverity: "error", file: "a.go", src: `package p\nfunc Big() string { return \`${longLines}\` }\n` },
+		{ lang: "go", rule: "redundant-receiver-param", expectedSeverity: "error", file: "a.go", src: `package p\ntype Cfg struct { V int }\ntype Svc struct { cfg *Cfg }\nfunc (s *Svc) run(cfg *Cfg) int { return cfg.V + s.cfg.V }\nfunc Call(s *Svc, c *Cfg) int { return s.run(c) }\n` },
+		{ lang: "go", rule: "eager-error-arg", expectedSeverity: "commit-hint", file: "a.go", src: `package p\nimport ("errors"; "fmt")\nfunc need(err error, msg string) error { if err != nil { return errors.New(msg) }; return nil }\nfunc E(xs []error) error { for i, e := range xs { if err := need(e, fmt.Sprintf("bad %d", i)); err != nil { return err } }; return nil }\n` },
+		// Python
+		{ lang: "python", rule: "mode-param", expectedSeverity: "error", file: "a.py", src: `def _h(x: str, m: bool) -> str:\n    if m:\n        return "a" + x\n    return x\ndef e(x: str) -> str:\n    return _h(x, True) + _h(x, False)\n` },
+		{ lang: "python", rule: "dup-code", expectedSeverity: "error", file: "a.py", src: `def a(v: str) -> str:\n    s = "k:" + v\n    return s + "!"\ndef b(v: str) -> str:\n    s = "k:" + v\n    return s + "!"\n` },
+		{ lang: "python", rule: "type-lifetime", expectedSeverity: "error", file: "a.py", src: `class _Wide:\n    f1: int; f2: int; f3: int; f4: int; f5: int; f6: int\n    f7: int; f8: int; f9: int; f10: int; f11: int\ndef use(w: _Wide) -> int:\n    return w.f1\n` },
+		{ lang: "python", rule: "large-string-literal", expectedSeverity: "error", file: "a.py", src: `def big() -> str:\n    return """${longLines}"""\n` },
+		{ lang: "python", rule: "redundant-receiver-param", expectedSeverity: "error", file: "a.py", src: `class Cfg:\n    v: int\nclass Svc:\n    cfg: Cfg\n    def _run(self, cfg: Cfg) -> int:\n        return cfg.v + self.cfg.v\n` },
+		{ lang: "python", rule: "eager-error-arg", expectedSeverity: "commit-hint", file: "a.py", src: `def _need(val: object | None, err: Exception) -> Exception | None:\n    if val is not None:\n        return None\n    return err\ndef e(xs: list[object | None]) -> None:\n    for i, v in enumerate(xs):\n        _need(v, ValueError(f"bad {i}"))\n` },
+		// TypeScript
+		{ lang: "typescript", rule: "mode-param", expectedSeverity: "error", file: "a.ts", src: `function h(x: string, m: boolean): string { if (m) return "a"+x; return x; }\nexport function e(x: string): string { return h(x, true) + h(x, false); }\n` },
+		{ lang: "typescript", rule: "dup-code", expectedSeverity: "error", file: "a.ts", src: `export function a(v: string): string { const s = "k:" + v; return s + "!"; }\nexport function b(v: string): string { const s = "k:" + v; return s + "!"; }\n` },
+		{ lang: "typescript", rule: "type-lifetime", expectedSeverity: "error", file: "a.ts", src: `interface Wide { f1: number; f2: number; f3: number; f4: number; f5: number; f6: number; f7: number; f8: number; f9: number; f10: number; f11: number; }\nexport function use(w: Wide): number { return w.f1; }\n` },
+		{ lang: "typescript", rule: "large-string-literal", expectedSeverity: "error", file: "a.ts", src: `export function big(): string { return \`${longLines}\`; }\n` },
+		{ lang: "typescript", rule: "redundant-receiver-param", expectedSeverity: "error", file: "a.ts", src: `export interface Cfg { v: number }\nexport class Svc { cfg!: Cfg; private run(cfg: Cfg): number { return cfg.v + this.cfg.v; } }\n` },
+		{ lang: "typescript", rule: "eager-error-arg", expectedSeverity: "commit-hint", file: "a.ts", src: `function need(val: unknown, err: Error) { if (val !== null) return null; return err; }\nexport function e(xs: unknown[]) { for (let i = 0; i < xs.length; i++) need(xs[i], new Error(\`bad \${i}\`)); }\n` },
+	];
+
+	for (const lang of ["go", "python", "typescript"] as const) {
+		for (const rule of canonicalRules) {
+			assert.ok(rows.some(r => r.lang === lang && r.rule === rule), `missing matrix row for ${lang}:${rule}`);
+		}
+	}
+
+	const adapters = { go: goAdapter, python: pythonAdapter, typescript: tsAdapter };
+	for (const row of rows) {
+		const dir = mkdtempSync(join(tmpdir(), `matrix-${row.lang}-${row.rule}-`));
+		try {
+			writeFileSync(join(dir, row.file), row.src, "utf8");
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			const report = await adapters[row.lang].analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			const hit = report.ruleFindings.find(f => f.rule === row.rule && f.severity === row.expectedSeverity);
+			assert.ok(hit, `${row.lang}:${row.rule} expected severity=${row.expectedSeverity}, got=${JSON.stringify(report.ruleFindings)}`);
+
+			const diff = diffReports(emptyQualityReport(), report);
+			if (row.expectedSeverity === "error") {
+				assert.match(guardViolations(null, report, false).join("\n"), new RegExp(row.rule), `${row.lang}:${row.rule} missing in guardViolations`);
+				const gateText = evaluateGateDelta(row.lang, diff).flatMap(g => [g.message, ...(g.details ?? [])]).join("\n");
+				assert.match(gateText, new RegExp(row.rule), `${row.lang}:${row.rule} missing in evaluateGateDelta`);
+			} else {
+				assert.ok(diff.added_rule_findings.some(f => f.rule === row.rule && f.severity === "commit-hint"), `${row.lang}:${row.rule} missing in commit-hint output`);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("quality-gate.ts real commit-hook blocks staged dup-code error in Go, Python, and TypeScript", async () => {
+	const cases = [
+		{
+			id: "go",
+			baseFiles: { "go.mod": "module example.com/e2e\n\ngo 1.22\n", "pkg/a.go": "package pkg\nfunc Base() int { return 1 }\n", "pkg/a_test.go": "package pkg\nimport \"testing\"\nfunc TestBase(t *testing.T) {}\n" },
+			stagedFile: "pkg/a.go",
+			stagedSrc: "package pkg\nfunc Base() int { return 1 }\nfunc CopyA(v string) string { s := \"k:\" + v; return s + \"!\" }\nfunc CopyB(v string) string { s := \"k:\" + v; return s + \"!\" }\n",
+		},
+		{
+			id: "python",
+			baseFiles: { "pkg/a.py": "def base() -> int:\n    return 1\n", "pkg/test_a.py": "def test_base() -> None:\n    assert True\n" },
+			stagedFile: "pkg/a.py",
+			stagedSrc: "def base() -> int:\n    return 1\ndef copy_a(v: str) -> str:\n    s = 'k:' + v\n    return s + '!'\ndef copy_b(v: str) -> str:\n    s = 'k:' + v\n    return s + '!'\n",
+		},
+		{
+			id: "typescript",
+			baseFiles: { "pkg/a.ts": "export function base(): number { return 1; }\n", "pkg/a.test.ts": "export const ok = true;\n" },
+			stagedFile: "pkg/a.ts",
+			stagedSrc: "export function base(): number { return 1; }\nexport function copyA(v: string): string { const s = 'k:' + v; return s + '!'; }\nexport function copyB(v: string): string { const s = 'k:' + v; return s + '!'; }\n",
+		},
+	];
+	for (const tc of cases) {
+		const root = initRepo(tc.baseFiles);
+		try {
+			stageRepoFile(root, tc.stagedFile, tc.stagedSrc);
+			const { pi, handlers } = makePi({ astcheck: (args, cwd) => runCommand(cwd || root, "astcheck", args) });
+			qualityGate(pi as never);
+			const onToolCall = handlers.get("tool_call");
+			assert.ok(onToolCall, `${tc.id}: tool_call handler registered`);
+			const res = (await onToolCall(
+				{ toolName: "bash", input: { command: `git -C "${root}" commit -m "feat: add dup"` } },
+				{ cwd: root, hasUI: false },
+			)) as { block?: boolean; reason?: string } | undefined;
+			assert.equal(res?.block, true, `${tc.id}: expected quality-gate to block commit, got=${JSON.stringify(res)}`);
+			assert.match(res?.reason ?? "", /dup-code/, `${tc.id}: expected dup-code in block reason`);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
 		}
 	}
 });
