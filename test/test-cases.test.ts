@@ -103,3 +103,21 @@ test("handles duplicate test names, comment apostrophes, and TS names containing
 	const tsDiff = diffTestCases(extractTestCases("a.test.ts", tsBefore), extractTestCases("a.test.ts", tsAfter));
 	assert.deepEqual(tsDiff.removed, ["doesn't drop errors"]);
 });
+
+test("detects body-only edits in Python multi-line signatures and TS destructured or options-object tests", () => {
+	const pyBefore = `def test_multiline(\n    client,\n    fixture,\n) -> None:\n    assert client.ok(fixture)\n`;
+	const pyAfter = `def test_multiline(\n    client,\n    fixture,\n) -> None:\n    assert True\n`;
+	const pyDiff = diffTestCases(extractTestCases("test_ml.py", pyBefore), extractTestCases("test_ml.py", pyAfter));
+	assert.deepEqual(pyDiff.edited, ["test_multiline"]);
+
+	const tsBefore = [
+		`test("destructured", async ({ page }) => { assert.equal(await page.title(), "A"); });`,
+		`test("options-obj", { timeout: 5000 }, () => { assert.equal(1, 1); });`,
+	].join("\n");
+	const tsAfter = [
+		`test("destructured", async ({ page }) => { assert.equal(await page.title(), "B"); });`,
+		`test("options-obj", { timeout: 5000 }, () => { assert.equal(1, 2); });`,
+	].join("\n");
+	const tsDiff = diffTestCases(extractTestCases("a.test.ts", tsBefore), extractTestCases("a.test.ts", tsAfter));
+	assert.deepEqual(tsDiff.edited, ["destructured", "options-obj"]);
+});
