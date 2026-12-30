@@ -267,6 +267,26 @@ test("3-zone contract: advisory never blocks in refactor mode and improving lega
 	});
 	assert.deepEqual(diffReports(multiBefore, multiAfter).added_rule_findings, []);
 
+	// Adding a larger literal under the same owner must flag only the new 1000c literal, not untouched 900c/700c.
+	const multiAdded = makeQualityReport({
+		productionLines: 60,
+		functions: [],
+		singleUse: [],
+		spacedSubtests: [],
+		suppressions: [],
+		testSkips: [],
+		deadPrivate: [],
+		ruleFindings: [
+			{ file: "a.go", line: 10, rule: "large-string-literal", message: "700c", severity: "error", symbol: "Run", value: 700 },
+			{ file: "a.go", line: 30, rule: "large-string-literal", message: "900c", severity: "error", symbol: "Run", value: 900 },
+			{ file: "a.go", line: 50, rule: "large-string-literal", message: "1000c", severity: "error", symbol: "Run", value: 1000 },
+		],
+	});
+	assert.deepEqual(
+		diffReports(multiBefore, multiAdded).added_rule_findings.map(f => f.value),
+		[1000],
+	);
+
 	// commit-hint rules stay silent at edit time (both guardViolations and guardAdvisories).
 	const hintOnly = makeQualityReport({
 		productionLines: 50,
