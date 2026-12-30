@@ -14,8 +14,10 @@ interface Finding {
 	rule: string;
 	file: string;
 	line: number;
-	severity?: string;
+	severity?: "error" | "advisory" | "commit-hint";
 	message: string;
+	symbol?: string;
+	value?: number;
 }
 
 function runPycheck(files: Record<string, string>) {
@@ -237,6 +239,34 @@ test("3-zone contract: advisory never blocks in refactor mode and improving lega
 	assert.deepEqual(diffReports(strBefore, strShiftedOrShrunk).added_rule_findings, []);
 	assert.equal(diffReports(strBefore, strGrown).added_rule_findings.length, 1);
 
+	// Multi-literal under same owner: deleting smaller [700, 900] -> [900] must not read as growth.
+	const multiBefore = makeQualityReport({
+		productionLines: 50,
+		functions: [],
+		singleUse: [],
+		spacedSubtests: [],
+		suppressions: [],
+		testSkips: [],
+		deadPrivate: [],
+		ruleFindings: [
+			{ file: "a.go", line: 10, rule: "large-string-literal", message: "700c", severity: "error", symbol: "Run", value: 700 },
+			{ file: "a.go", line: 30, rule: "large-string-literal", message: "900c", severity: "error", symbol: "Run", value: 900 },
+		],
+	});
+	const multiAfter = makeQualityReport({
+		productionLines: 40,
+		functions: [],
+		singleUse: [],
+		spacedSubtests: [],
+		suppressions: [],
+		testSkips: [],
+		deadPrivate: [],
+		ruleFindings: [
+			{ file: "a.go", line: 10, rule: "large-string-literal", message: "900c", severity: "error", symbol: "Run", value: 900 },
+		],
+	});
+	assert.deepEqual(diffReports(multiBefore, multiAfter).added_rule_findings, []);
+
 	// commit-hint rules stay silent at edit time (both guardViolations and guardAdvisories).
 	const hintOnly = makeQualityReport({
 		productionLines: 50,
@@ -327,4 +357,33 @@ test("tscheck parity: large-string-literal (+25% test limits, generated exempt),
 		"mod.ts:single-caller-leaf:commit-hint",
 		"mod.ts:single-use-global:advisory",
 	]);
+});
+
+test("large-string-literal symbol is edit-stable when inserting a short string ahead of a legacy oversized literal", () => {
+	const pyRow = `${"x".repeat(55)}\n`;
+	const pyBig = pyRow.repeat(11) + "end";
+	const pyBefore = runPycheck({
+		"mod.py": `def render() -> str:\n    return """${pyBig}"""\n`,
+	});
+	const pyAfter = runPycheck({
+		"mod.py": `def render() -> str:\n    tag = "new-short"\n    return tag + """${pyBig}"""\n`,
+	});
+	assert.equal(pyBefore.ruleFindings[0]?.symbol, "render");
+	assert.equal(pyBefore.ruleFindings[0]?.value, pyBig.length);
+	const wrap = (ruleFindings: Finding[]) => makeQualityReport({
+		productionLines: 20, functions: [], singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [], ruleFindings,
+	});
+	assert.deepEqual(diffReports(wrap(pyBefore.ruleFindings), wrap(pyAfter.ruleFindings)).added_rule_findings, []);
+
+	const tsRow = `${"x".repeat(55)}\\n`;
+	const tsBig = tsRow.repeat(11) + "end";
+	const tsBefore = runTscheck({
+		"mod.ts": `export function render(): string {\n  return "${tsBig}";\n}\n`,
+	});
+	const tsAfter = runTscheck({
+		"mod.ts": `export function render(): string {\n  const tag = "new-short";\n  return tag + "${tsBig}";\n}\n`,
+	});
+	assert.equal(tsBefore.ruleFindings[0]?.symbol, "render");
+	assert.ok((tsBefore.ruleFindings[0]?.value ?? 0) > 500);
+	assert.deepEqual(diffReports(wrap(tsBefore.ruleFindings), wrap(tsAfter.ruleFindings)).added_rule_findings, []);
 });

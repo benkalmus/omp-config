@@ -555,8 +555,10 @@ function diffRuleFindings(before: RuleFinding[], after: RuleFinding[]): RuleFind
 		list.push(item.value ?? 0);
 		baseValues.set(key, list);
 	}
+	for (const list of baseValues.values()) list.sort((a, b) => b - a);
+	const orderedAfter = [...after].sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
 	const added: RuleFinding[] = [];
-	for (const item of after) {
+	for (const item of orderedAfter) {
 		const key = ruleFindingKey(item);
 		const list = baseValues.get(key);
 		if (list && list.length > 0) {
