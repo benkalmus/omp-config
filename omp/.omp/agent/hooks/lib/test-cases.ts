@@ -42,6 +42,10 @@ function sliceBalancedBlock(src: string, openIdx: number, openCh: string, closeC
 			if (ch === quote) quote = null;
 			continue;
 		}
+		if (ch === "\\") {
+			i += 1;
+			continue;
+		}
 		const commentEnd = skipComment(src, i);
 		if (commentEnd >= 0) {
 			i = commentEnd;
@@ -95,13 +99,11 @@ function extractPythonIndentBlock(lines: string[], startLine: number): string {
 	const baseIndent = header.length - header.trimStart().length;
 	const out = [header];
 	let parenDepth = parenDelta(header);
-	let inSignature = parenDepth > 0 || !header.trimEnd().endsWith(":");
 	for (let i = startLine + 1; i < lines.length; i += 1) {
 		const line = lines[i];
-		if (inSignature) {
+		if (parenDepth > 0) {
 			out.push(line);
 			parenDepth += parenDelta(line);
-			if (parenDepth <= 0 && line.trimEnd().endsWith(":")) inSignature = false;
 			continue;
 		}
 		if (line.trim() === "") {
