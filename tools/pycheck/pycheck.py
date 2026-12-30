@@ -726,6 +726,14 @@ _PY_PRIVATE_AMBER_FIELDS = 9
 _PY_PRIVATE_RED_FIELDS = 10
 _PY_PUBLIC_AMBER_FIELDS = 13
 _PY_PUBLIC_RED_FIELDS = 15
+_PY_PROD_STR_RED_LINES = 10
+_PY_PROD_STR_RED_CHARS = 500
+_PY_PROD_STR_AMBER_LINES = 9
+_PY_PROD_STR_AMBER_CHARS = 400
+_PY_TEST_STR_RED_LINES = 12
+_PY_TEST_STR_RED_CHARS = 625
+_PY_TEST_STR_AMBER_LINES = 10
+_PY_TEST_STR_AMBER_CHARS = 500
 
 
 def _py_is_private_name(name: str) -> bool:
@@ -876,21 +884,52 @@ def _py_eager_ctor_in_call(call: ast.Call) -> str | None:
     return None
 
 
-def _py_collect_eager_error_args(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
-    local_private = {
-        node.name
+def _py_walk_eager_calls(
+    node: ast.AST,
+    rel: str,
+    loop_depth: int,
+    local_private: set[str],
+    happy_callees: set[str],
+    out: list[dict[str, object]],
+) -> None:
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+        for child in ast.iter_child_nodes(node):
+            _py_walk_eager_calls(child, rel, loop_depth + 1, local_private, happy_callees, out)
+        return
+    if isinstance(node, ast.Return) and isinstance(node.value, ast.Call) and _py_callee_name(node.value) not in happy_callees:
+        return
+    cname = _py_callee_name(node) if isinstance(node, ast.Call) else ""
+    ctor = _py_eager_ctor_in_call(node) if isinstance(node, ast.Call) and cname in local_private and (loop_depth > 0 or cname in happy_callees) else None
+    if ctor is not None and isinstance(node, ast.Call):
+        out.append({"file": rel, "line": node.lineno, "rule": "eager-error-arg", "message": f"call to {cname} eagerly constructs {ctor}(...) on happy path; pass structured context and build errors lazily", "source": "pycheck:eager-error-arg", "severity": "commit-hint"})
+    for child in ast.iter_child_nodes(node):
+        _py_walk_eager_calls(child, rel, loop_depth, local_private, happy_callees, out)
+
+
+def _py_index_eager_callees(prod_trees: list[tuple[str, ast.AST]]) -> tuple[set[str], set[str]]:
+    fns = [
+        node
         for _, tree in prod_trees
         for node in ast.walk(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _py_is_private_name(node.name)
-    }
+    ]
+    local_private = {fn.name for fn in fns}
+    happy_callees: set[str] = set()
+    for fn in fns:
+        if not fn.body or not isinstance(fn.body[0], ast.If) or not fn.body[0].body:
+            continue
+        first = fn.body[0].body[0]
+        if isinstance(first, ast.Return) and getattr(first.value, "value", first.value) is None:
+            happy_callees.add(fn.name)
+    return local_private, happy_callees
+
+
+def _py_collect_eager_error_args(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    local_private, happy_callees = _py_index_eager_callees(prod_trees)
     findings: list[dict[str, object]] = []
     for rel, tree in prod_trees:
-        if rel not in selected_rels:
-            continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and (cname := _py_callee_name(node)) in local_private:
-                if ctor := _py_eager_ctor_in_call(node):
-                    findings.append({"file": rel, "line": node.lineno, "rule": "eager-error-arg", "message": f"call to {cname} eagerly constructs {ctor}(...) as an argument; pass structured context and build errors lazily", "source": "pycheck:eager-error-arg", "severity": "commit-hint"})
+        if rel in selected_rels:
+            _py_walk_eager_calls(tree, rel, 0, local_private, happy_callees, findings)
     return findings
 
 
@@ -963,8 +1002,174 @@ def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path]) -> li
         _py_collect_mode_params(prod_trees, selected_rels)
         + _py_collect_eager_error_args(prod_trees, selected_rels)
         + _py_collect_type_lifetime(prod_trees, all_trees, selected_rels)
+        + _py_collect_redundant_receiver_params(prod_trees, selected_rels)
+        + _py_collect_single_caller_leaves(prod_trees, selected_rels)
+        + _py_collect_single_use_globals(prod_trees, selected_rels)
+        + _py_collect_large_string_literals(corpus, selected_set)
     )
     findings.sort(key=lambda item: (str(item["file"]), int(str(item["line"])), str(item["rule"])))
+    return findings
+
+
+def _py_assigned_self_attrs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    assigned: set[str] = set()
+    for sub in ast.walk(fn):
+        if isinstance(sub, ast.Assign):
+            for tgt in sub.targets:
+                if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == "self":
+                    assigned.add(tgt.attr)
+    return assigned
+
+
+def _py_eval_class_redundant_params(rel: str, cls: ast.ClassDef) -> list[dict[str, object]]:
+    fields = {
+        item.target.id: ast.unparse(item.annotation)
+        for item in cls.body
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+    }
+    if not fields:
+        return []
+    out: list[dict[str, object]] = []
+    for item in cls.body:
+        if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _py_is_private_name(item.name):
+            continue
+        assigned = _py_assigned_self_attrs(item)
+        for arg in list(item.args.args) + list(item.args.kwonlyargs):
+            if arg.arg not in ("self", "cls") and arg.arg not in assigned and arg.annotation is not None and fields.get(arg.arg) == ast.unparse(arg.annotation):
+                out.append({"file": rel, "line": item.lineno, "rule": "redundant-receiver-param", "message": f"method {cls.name}.{item.name} takes param {arg.arg!r} already stored on self", "source": "pycheck:redundant-receiver-param", "severity": "error", "symbol": f"{cls.name}.{item.name}:{arg.arg}"})
+    return out
+
+
+def _py_collect_redundant_receiver_params(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    findings: list[dict[str, object]] = []
+    for rel, tree in prod_trees:
+        if rel not in selected_rels:
+            continue
+        for cls in ast.walk(tree):
+            if isinstance(cls, ast.ClassDef):
+                findings.extend(_py_eval_class_redundant_params(rel, cls))
+    return findings
+
+
+def _py_record_fn_callees(fn: ast.FunctionDef | ast.AsyncFunctionDef, callers: dict[str, set[str]]) -> None:
+    for sub in ast.walk(fn):
+        if isinstance(sub, ast.Call) and (cname := _py_callee_name(sub)) and cname != fn.name:
+            callers.setdefault(cname, set()).add(fn.name)
+
+
+def _py_func_caller_sets(prod_trees: list[tuple[str, ast.AST]]) -> dict[str, set[str]]:
+    callers: dict[str, set[str]] = {}
+    for _, tree in prod_trees:
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _py_record_fn_callees(fn, callers)
+    return callers
+
+
+def _py_eval_leaf_fn(rel: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, callers: dict[str, set[str]]) -> dict[str, object] | None:
+    if not _py_is_private_name(fn.name) or len(callers.get(fn.name, ())) != 1:
+        return None
+    lines = (fn.end_lineno or fn.lineno) - fn.lineno + 1
+    branches = sum(1 for sub in ast.walk(fn) if isinstance(sub, (ast.If, ast.For, ast.AsyncFor, ast.While)))
+    if lines > 6 or branches > 1:
+        return None
+    return {"file": rel, "line": fn.lineno, "rule": "single-caller-leaf", "message": f"private {fn.name} has 1 caller, {lines} lines, <= 1 branch; consider inlining instead of micro-slicing", "source": "pycheck:single-caller-leaf", "severity": "commit-hint"}
+
+
+def _py_collect_single_caller_leaves(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    callers = _py_func_caller_sets(prod_trees)
+    findings: list[dict[str, object]] = []
+    for rel, tree in prod_trees:
+        if rel not in selected_rels:
+            continue
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if hit := _py_eval_leaf_fn(rel, fn, callers):
+                    findings.append(hit)
+    return findings
+
+
+def _py_func_ident_sets(prod_trees: list[tuple[str, ast.AST]]) -> dict[str, set[str]]:
+    refs: dict[str, set[str]] = {}
+    for _, tree in prod_trees:
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for sub in ast.walk(fn):
+                if isinstance(sub, ast.Name):
+                    refs.setdefault(sub.id, set()).add(fn.name)
+    return refs
+
+
+def _py_single_use_global_in_stmt(rel: str, stmt: ast.stmt, func_refs: dict[str, set[str]]) -> dict[str, object] | None:
+    if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+        return None
+    name = stmt.targets[0].id
+    if not _py_is_private_name(name) or name.isupper() or not isinstance(stmt.value, ast.Constant):
+        return None
+    if len(func_refs.get(name, ())) != 1:
+        return None
+    return {"file": rel, "line": stmt.lineno, "rule": "single-use-global", "message": f"private module var {name} is used in only 1 function; scope it locally", "source": "pycheck:single-use-global", "severity": "advisory"}
+
+
+def _py_collect_single_use_globals(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    func_refs = _py_func_ident_sets(prod_trees)
+    findings: list[dict[str, object]] = []
+    for rel, tree in prod_trees:
+        if rel not in selected_rels or not isinstance(tree, ast.Module):
+            continue
+        for stmt in tree.body:
+            if hit := _py_single_use_global_in_stmt(rel, stmt, func_refs):
+                findings.append(hit)
+    return findings
+
+
+def _py_docstring_ids(tree: ast.AST) -> set[int]:
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                ids.add(id(first.value))
+    return ids
+
+
+_PY_PROD_STR_LIMITS = (_PY_PROD_STR_RED_LINES, _PY_PROD_STR_RED_CHARS, _PY_PROD_STR_AMBER_LINES, _PY_PROD_STR_AMBER_CHARS)
+_PY_TEST_STR_LIMITS = (_PY_TEST_STR_RED_LINES, _PY_TEST_STR_RED_CHARS, _PY_TEST_STR_AMBER_LINES, _PY_TEST_STR_AMBER_CHARS)
+
+
+def _py_eval_str_size(rel: str, line: int, text: str, limits: tuple[int, int, int, int]) -> dict[str, object] | None:
+    lines = text.count("\n") + 1
+    chars = len(text)
+    red_l, red_c, amb_l, amb_c = limits
+    if lines > red_l and chars > red_c:
+        return {"file": rel, "line": line, "rule": "large-string-literal", "message": f"string literal is {lines} lines / {chars} chars (max {red_l} lines / {red_c} chars); extract to a fixture file with the proper extension", "source": "pycheck:large-string-literal", "severity": "error"}
+    if lines >= amb_l and chars >= amb_c:
+        return {"file": rel, "line": line, "rule": "large-string-literal", "message": f"string literal is {lines} lines / {chars} chars (approaching limit {red_l} lines / {red_c} chars); consider extracting to a fixture file", "source": "pycheck:large-string-literal", "severity": "advisory"}
+    return None
+
+
+def _py_scan_file_strings(rel: str, tree: ast.AST, limits: tuple[int, int, int, int]) -> list[dict[str, object]]:
+    doc_ids = _py_docstring_ids(tree)
+    out: list[dict[str, object]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
+            if hit := _py_eval_str_size(rel, node.lineno, node.value, limits):
+                out.append(hit)
+    return out
+
+
+def _py_collect_large_string_literals(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
+    findings: list[dict[str, object]] = []
+    for path in corpus.unit_files:
+        tree = corpus.trees.get(path) if path in selected_set else None
+        if tree is None:
+            continue
+        head = corpus.sources.get(path, "")[:200]
+        if "Code generated" in head and "DO NOT EDIT" in head:
+            continue
+        limits = _PY_TEST_STR_LIMITS if is_test_file(path) else _PY_PROD_STR_LIMITS
+        findings.extend(_py_scan_file_strings(corpus.rel_to_unit(path), tree, limits))
     return findings
 
 

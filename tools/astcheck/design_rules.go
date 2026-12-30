@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -18,6 +19,14 @@ const (
 	publicIfaceMaxMethods    = 7
 	singleCallerLeafMaxLines = 6
 	singleCallerLeafMaxCyc   = 2
+	prodStrRedLines          = 10
+	prodStrRedChars          = 500
+	prodStrAmberLines        = 9
+	prodStrAmberChars        = 400
+	testStrRedLines          = 12
+	testStrRedChars          = 625
+	testStrAmberLines        = 10
+	testStrAmberChars        = 500
 )
 
 type RuleFinding struct {
@@ -73,6 +82,7 @@ func collectDesignRuleFindings(fset *token.FileSet, pkg *packageData, singleUse 
 	findings = append(findings, findRedundantReceiverParamFindings(fset, pkg)...)
 	findings = append(findings, findSingleCallerLeafFindings(fset, pkg)...)
 	findings = append(findings, findSingleUseGlobalFindings(fset, pkg)...)
+	findings = append(findings, findLargeStringLiteralFindings(fset, pkg)...)
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].File != findings[j].File {
 			return findings[i].File < findings[j].File
@@ -1065,4 +1075,86 @@ func isCheapLiteralGlobal(vs *ast.ValueSpec, idx int) bool {
 		return v.Name == "true" || v.Name == "false"
 	}
 	return false
+}
+
+// --- Rule 7: large-string-literal (3-zone, +25% test limits) ---
+
+func findLargeStringLiteralFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
+	var findings []RuleFinding
+	for _, pf := range pkg.prodFiles {
+		findings = append(findings, scanGoStringLiterals(fset, pf, false)...)
+	}
+	for _, pf := range pkg.testFiles {
+		findings = append(findings, scanGoStringLiterals(fset, pf, true)...)
+	}
+	return findings
+}
+
+func isGeneratedGoFile(file *ast.File) bool {
+	for _, cg := range file.Comments {
+		for _, c := range cg.List {
+			if strings.Contains(c.Text, "Code generated") && strings.Contains(c.Text, "DO NOT EDIT") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func unquoteGoString(raw string) string {
+	if s, err := strconv.Unquote(raw); err == nil {
+		return s
+	}
+	return raw
+}
+
+func evalStringLiteralSize(rel string, line int, content string, isTest bool) (RuleFinding, bool) {
+	lines := strings.Count(content, "\n") + 1
+	chars := len(content)
+	redLines, redChars := prodStrRedLines, prodStrRedChars
+	amberLines, amberChars := prodStrAmberLines, prodStrAmberChars
+	if isTest {
+		redLines, redChars = testStrRedLines, testStrRedChars
+		amberLines, amberChars = testStrAmberLines, testStrAmberChars
+	}
+	if lines > redLines && chars > redChars {
+		return RuleFinding{
+			File:     rel,
+			Line:     line,
+			Rule:     "large-string-literal",
+			Message:  fmt.Sprintf("string literal is %d lines / %d chars (max %d lines / %d chars); extract to a fixture file with the proper extension (e.g. testdata/<name>.<ext> or //go:embed)", lines, chars, redLines, redChars),
+			Source:   "astcheck:large-string-literal",
+			Severity: "error",
+		}, true
+	}
+	if lines >= amberLines && chars >= amberChars {
+		return RuleFinding{
+			File:     rel,
+			Line:     line,
+			Rule:     "large-string-literal",
+			Message:  fmt.Sprintf("string literal is %d lines / %d chars (approaching limit %d lines / %d chars); consider extracting to a fixture file", lines, chars, redLines, redChars),
+			Source:   "astcheck:large-string-literal",
+			Severity: "advisory",
+		}, true
+	}
+	return RuleFinding{}, false
+}
+
+func scanGoStringLiterals(fset *token.FileSet, pf parsedFile, isTest bool) []RuleFinding {
+	if isGeneratedGoFile(pf.file) {
+		return nil
+	}
+	var out []RuleFinding
+	ast.Inspect(pf.file, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return true
+		}
+		line := fset.Position(lit.Pos()).Line
+		if f, hit := evalStringLiteralSize(pf.rel, line, unquoteGoString(lit.Value), isTest); hit {
+			out = append(out, f)
+		}
+		return true
+	})
+	return out
 }
