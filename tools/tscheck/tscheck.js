@@ -1560,7 +1560,7 @@ function buildReport(options) {
   checkAnalysisTimeout(options.timeoutMs || 0);
   const singleUse = collectSingleUse(modules, productionModules).map((hit) => ({ ...hit, file: stripUnit(hit.file) }));
 
-  const ruleFindings = collectDesignRuleFindings(modules, productionModules, stripUnit);
+  const ruleFindings = collectDesignRuleFindings(modules, productionModules, reportedModules, stripUnit);
   const summary = buildSummary(functions, singleUse, productionLines, suppressions, testSkips, deadPrivate, modules);
   return {
     summary,
@@ -1582,6 +1582,14 @@ const TS_PRIVATE_AMBER_PROPS = 9;
 const TS_PRIVATE_RED_PROPS = 10;
 const TS_PUBLIC_AMBER_PROPS = 13;
 const TS_PUBLIC_RED_PROPS = 15;
+const TS_PROD_STR_RED_LINES = 10;
+const TS_PROD_STR_RED_CHARS = 500;
+const TS_PROD_STR_AMBER_LINES = 9;
+const TS_PROD_STR_AMBER_CHARS = 400;
+const TS_TEST_STR_RED_LINES = 12;
+const TS_TEST_STR_RED_CHARS = 625;
+const TS_TEST_STR_AMBER_LINES = 10;
+const TS_TEST_STR_AMBER_CHARS = 500;
 
 function tsHasExportModifier(node) {
   return Boolean(node.modifiers && node.modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
@@ -1696,9 +1704,9 @@ function evalTsModeTarget(cname, info, lits, localBool) {
     if (!info.bvars.has(p.name)) continue;
     const key = `${cname}:${p.idx}`;
     if ((lits.get(key)?.size ?? 0) >= 2) {
-      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on ${p.kind} param "${p.name}" called with split literals; split into focused helpers`, source: "tscheck:mode-param" });
+      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on ${p.kind} param "${p.name}" called with split literals; split into focused helpers`, source: "tscheck:mode-param", severity: "error" });
     } else if (p.kind === "boolean" && localBool.has(key)) {
-      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on boolean mode param "${p.name}" (caller-computed or literal); split into two focused helpers`, source: "tscheck:mode-param" });
+      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on boolean mode param "${p.name}" (caller-computed or literal); split into two focused helpers`, source: "tscheck:mode-param", severity: "error" });
     }
   }
   return out;
@@ -1715,11 +1723,36 @@ function collectTsModeParamFindings(prodMods, reportedSet, stripUnit) {
   return findings;
 }
 
+function tsHasHappyPathGuard(body) {
+  if (!body || !body.statements || body.statements.length === 0) return false;
+  const first = body.statements[0];
+  if (!ts.isIfStatement(first)) return false;
+  const stmt = ts.isBlock(first.thenStatement) ? first.thenStatement.statements[0] : first.thenStatement;
+  return Boolean(stmt && ts.isReturnStatement(stmt) && (!stmt.expression || stmt.expression.kind === ts.SyntaxKind.NullKeyword || stmt.expression.kind === ts.SyntaxKind.UndefinedKeyword));
+}
+
+function tsEagerCtorInCall(call) {
+  for (const arg of call.arguments) {
+    if (ts.isNewExpression(arg) && ts.isIdentifier(arg.expression) && TS_EAGER_ERR_CTORS.has(arg.expression.text)) {
+      return arg.expression.text;
+    }
+  }
+  return "";
+}
+
+function isTsLoopNode(n) {
+  return ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isWhileStatement(n);
+}
+
 function collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit) {
   const localPrivate = new Set();
+  const happyCallees = new Set();
   for (const mod of prodMods) {
     const walk = (n) => {
-      if (ts.isFunctionDeclaration(n) && n.name && !tsHasExportModifier(n)) localPrivate.add(n.name.text);
+      if (ts.isFunctionDeclaration(n) && n.name && !tsHasExportModifier(n)) {
+        localPrivate.add(n.name.text);
+        if (tsHasHappyPathGuard(n.body)) happyCallees.add(n.name.text);
+      }
       ts.forEachChild(n, walk);
     };
     walk(mod.sourceFile);
@@ -1729,28 +1762,22 @@ function collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit) {
     const file = stripUnit(mod.relFile);
     if (!reportedSet.has(file)) continue;
     const sf = mod.sourceFile;
-    const walk = (n) => {
+    const walk = (n, loopDepth) => {
+      if (isTsLoopNode(n)) {
+        ts.forEachChild(n, (c) => walk(c, loopDepth + 1));
+        return;
+      }
+      if (ts.isReturnStatement(n) && n.expression && ts.isCallExpression(n.expression) && !happyCallees.has(tsCalleeName(n.expression.expression))) return;
       if (ts.isCallExpression(n)) {
         const cname = tsCalleeName(n.expression);
-        if (localPrivate.has(cname)) {
-          for (const arg of n.arguments) {
-            if (ts.isNewExpression(arg) && ts.isIdentifier(arg.expression) && TS_EAGER_ERR_CTORS.has(arg.expression.text)) {
-              findings.push({
-                file,
-                line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
-                rule: "eager-error-arg",
-                message: `call to ${cname} eagerly constructs new ${arg.expression.text}(...) as an argument; pass structured context and build errors lazily`,
-                source: "tscheck:eager-error-arg",
-                severity: "commit-hint",
-              });
-              break;
-            }
-          }
+        const ctor = localPrivate.has(cname) && (loopDepth > 0 || happyCallees.has(cname)) ? tsEagerCtorInCall(n) : "";
+        if (ctor) {
+          findings.push({ file, line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, rule: "eager-error-arg", message: `call to ${cname} eagerly constructs new ${ctor}(...) on happy path; pass structured context and build errors lazily`, source: "tscheck:eager-error-arg", severity: "commit-hint" });
         }
       }
-      ts.forEachChild(n, walk);
+      ts.forEachChild(n, (c) => walk(c, loopDepth));
     };
-    walk(sf);
+    walk(sf, 0);
   }
   return findings;
 }
@@ -1826,13 +1853,194 @@ function collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit
   return findings;
 }
 
-function collectDesignRuleFindings(modules, productionModules, stripUnit) {
+function collectTsAssignedThisProps(body) {
+  const assigned = new Set();
+  const walk = (c) => {
+    if (ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(c.left) && c.left.expression.kind === ts.SyntaxKind.ThisKeyword) {
+      assigned.add(c.left.name.text);
+    }
+    ts.forEachChild(c, walk);
+  };
+  walk(body);
+  return assigned;
+}
+
+function evalTsMethodRedundantParams(clsName, m, fields, sf, file) {
+  const assigned = collectTsAssignedThisProps(m.body);
+  const line = sf.getLineAndCharacterOfPosition(m.getStart(sf)).line + 1;
+  const out = [];
+  for (const p of m.parameters) {
+    if (ts.isIdentifier(p.name) && p.type && !assigned.has(p.name.text) && fields.get(p.name.text) === p.type.getText(sf)) {
+      out.push({ file, line, rule: "redundant-receiver-param", message: `method ${clsName}.${m.name.text} takes param "${p.name.text}" already stored on this`, source: "tscheck:redundant-receiver-param", severity: "error", symbol: `${clsName}.${m.name.text}:${p.name.text}` });
+    }
+  }
+  return out;
+}
+
+function evalTsClassRedundantParams(cls, sf, file) {
+  const fields = new Map();
+  for (const m of cls.members) {
+    if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.type) fields.set(m.name.text, m.type.getText(sf));
+  }
+  if (fields.size === 0) return [];
+  const out = [];
+  for (const m of cls.members) {
+    const isPriv = m.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.PrivateKeyword);
+    if (ts.isMethodDeclaration(m) && isPriv && ts.isIdentifier(m.name) && m.body) {
+      out.push(...evalTsMethodRedundantParams(cls.name.text, m, fields, sf, file));
+    }
+  }
+  return out;
+}
+
+function collectTsRedundantReceiverParams(prodMods, reportedSet, stripUnit) {
+  const findings = [];
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    if (!reportedSet.has(file)) continue;
+    const sf = mod.sourceFile;
+    const walk = (n) => {
+      if (ts.isClassDeclaration(n) && n.name) findings.push(...evalTsClassRedundantParams(n, sf, file));
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return findings;
+}
+
+function collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit) {
+  const callers = new Map();
+  for (const mod of prodMods) {
+    const visit = (n, owner) => {
+      const nextOwner = ts.isFunctionDeclaration(n) && n.name ? n.name.text : owner;
+      if (ts.isCallExpression(n)) {
+        const cname = tsCalleeName(n.expression);
+        if (cname && cname !== nextOwner) {
+          if (!callers.has(cname)) callers.set(cname, new Set());
+          callers.get(cname).add(nextOwner);
+        }
+      }
+      ts.forEachChild(n, (c) => visit(c, nextOwner));
+    };
+    visit(mod.sourceFile, "");
+  }
+  const findings = [];
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    if (!reportedSet.has(file)) continue;
+    const sf = mod.sourceFile;
+    const walk = (n) => {
+      if (ts.isFunctionDeclaration(n) && n.name && n.body && !tsHasExportModifier(n) && (callers.get(n.name.text)?.size ?? 0) === 1) {
+        const sLine = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+        const eLine = sf.getLineAndCharacterOfPosition(n.getEnd()).line + 1;
+        let branches = 0;
+        const countB = (c) => {
+          if (ts.isIfStatement(c) || ts.isForStatement(c) || ts.isForOfStatement(c) || ts.isWhileStatement(c)) branches++;
+          ts.forEachChild(c, countB);
+        };
+        countB(n.body);
+        if (eLine - sLine + 1 <= 6 && branches <= 1) {
+          findings.push({ file, line: sLine, rule: "single-caller-leaf", message: `unexported ${n.name.text} has 1 caller, ${eLine - sLine + 1} lines, <= 1 branch; consider inlining instead of micro-slicing`, source: "tscheck:single-caller-leaf", severity: "commit-hint" });
+        }
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return findings;
+}
+
+function collectTsFuncIdentRefs(prodMods) {
+  const funcRefs = new Map();
+  for (const mod of prodMods) {
+    const visit = (n, owner) => {
+      const nextOwner = ts.isFunctionDeclaration(n) && n.name ? n.name.text : owner;
+      if (nextOwner && ts.isIdentifier(n)) {
+        if (!funcRefs.has(n.text)) funcRefs.set(n.text, new Set());
+        funcRefs.get(n.text).add(nextOwner);
+      }
+      ts.forEachChild(n, (c) => visit(c, nextOwner));
+    };
+    visit(mod.sourceFile, "");
+  }
+  return funcRefs;
+}
+
+function collectTsFileSingleUseGlobals(sf, file, funcRefs) {
+  const out = [];
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt) || tsHasExportModifier(stmt) || !(stmt.declarationList.flags & ts.NodeFlags.Let)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && decl.initializer && tsLiteralKey(decl.initializer) !== null && (funcRefs.get(decl.name.text)?.size ?? 0) === 1) {
+        out.push({ file, line: sf.getLineAndCharacterOfPosition(decl.getStart(sf)).line + 1, rule: "single-use-global", message: `module-level let ${decl.name.text} is used in only 1 function; scope it locally`, source: "tscheck:single-use-global", severity: "advisory" });
+      }
+    }
+  }
+  return out;
+}
+
+function collectTsSingleUseGlobals(prodMods, reportedSet, stripUnit) {
+  const funcRefs = collectTsFuncIdentRefs(prodMods);
+  const findings = [];
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    if (reportedSet.has(file)) findings.push(...collectTsFileSingleUseGlobals(mod.sourceFile, file, funcRefs));
+  }
+  return findings;
+}
+
+function evalTsStringSize(file, line, text, isTest) {
+  const lines = text.split("\n").length;
+  const chars = text.length;
+  const redL = isTest ? TS_TEST_STR_RED_LINES : TS_PROD_STR_RED_LINES;
+  const redC = isTest ? TS_TEST_STR_RED_CHARS : TS_PROD_STR_RED_CHARS;
+  const ambL = isTest ? TS_TEST_STR_AMBER_LINES : TS_PROD_STR_AMBER_LINES;
+  const ambC = isTest ? TS_TEST_STR_AMBER_CHARS : TS_PROD_STR_AMBER_CHARS;
+  if (lines > redL && chars > redC) {
+    return { file, line, rule: "large-string-literal", message: `string literal is ${lines} lines / ${chars} chars (max ${redL} lines / ${redC} chars); extract to a fixture file with the proper extension`, source: "tscheck:large-string-literal", severity: "error" };
+  }
+  if (lines >= ambL && chars >= ambC) {
+    return { file, line, rule: "large-string-literal", message: `string literal is ${lines} lines / ${chars} chars (approaching limit ${redL} lines / ${redC} chars); consider extracting to a fixture file`, source: "tscheck:large-string-literal", severity: "advisory" };
+  }
+  return null;
+}
+
+function collectTsLargeStringLiterals(modules, reportedMods, stripUnit) {
+  const reportedAll = new Set(reportedMods.map((m) => stripUnit(m.relFile)));
+  const findings = [];
+  for (const mod of modules) {
+    const file = stripUnit(mod.relFile);
+    if (!reportedAll.has(file)) continue;
+    const sf = mod.sourceFile;
+    if (/Code generated[\s\S]*DO NOT EDIT/.test(sf.text.slice(0, 200))) continue;
+    const isTest = isTestFile(mod.relFile);
+    const walk = (n) => {
+      if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
+        const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, n.text, isTest);
+        if (hit) findings.push(hit);
+      } else if (ts.isTemplateExpression(n)) {
+        const raw = n.getText(sf).slice(1, -1);
+        const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, raw, isTest);
+        if (hit) findings.push(hit);
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return findings;
+}
+
+function collectDesignRuleFindings(modules, productionModules, reportedModules, stripUnit) {
   const reportedSet = new Set(productionModules.map((m) => stripUnit(m.relFile)));
   const prodMods = modules.filter((m) => !isTestFile(m.relFile));
   const findings = [
     ...collectTsModeParamFindings(prodMods, reportedSet, stripUnit),
     ...collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit),
     ...collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit),
+    ...collectTsRedundantReceiverParams(prodMods, reportedSet, stripUnit),
+    ...collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit),
+    ...collectTsSingleUseGlobals(prodMods, reportedSet, stripUnit),
+    ...collectTsLargeStringLiterals(modules, reportedModules, stripUnit),
   ];
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
   return findings;
