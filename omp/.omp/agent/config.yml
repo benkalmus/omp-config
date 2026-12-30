@@ -133,6 +133,7 @@ memory:
 hindsight:
   apiUrl: http://localhost:8888
   retainMode: last-turn
+  recallMaxTokens: 2048
 power:
   sleepPrevention: off
 modelPresets:
