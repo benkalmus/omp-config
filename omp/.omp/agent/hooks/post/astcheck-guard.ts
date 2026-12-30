@@ -106,6 +106,38 @@ async function analyzeHeadBase(
 	}
 }
 
+async function computeHeadBaseline(
+	pi: ExtensionAPI,
+	adapter: LanguageAdapter,
+	repoRoot: string,
+	repoRel: string,
+	pkgDir: string,
+	targetBase: string,
+): Promise<BaselineResult> {
+	const tracked = await headTracks(pi, repoRoot, repoRel);
+	if (tracked.error) {
+		return { base: null, error: tracked.error };
+	}
+	if (!tracked.found) {
+		return { base: null };
+	}
+
+	const unitRel = repoRel.includes("/") ? repoRel.slice(0, repoRel.lastIndexOf("/")) : ".";
+	const referenceConfig = loadReferenceConfig(repoRoot);
+	const fullCorpus = referenceConfig.corpus !== "unit";
+	let snapshot: { root: string; cleanup: () => void };
+	try {
+		snapshot = await snapshotUnits(pi, repoRoot, { kind: "rev", rev: "HEAD" }, snapshotSpecsFor(adapter, repoRoot, unitRel));
+	} catch (err) {
+		return { base: null, error: errorMessage(err) };
+	}
+	try {
+		return await analyzeHeadBase(pi, adapter, snapshot.root, unitRel, targetBase, pkgDir, fullCorpus, repoRoot, referenceConfig.corpus);
+	} finally {
+		snapshot.cleanup();
+	}
+}
+
 async function loadHeadBaseline(
 	pi: ExtensionAPI,
 	adapter: LanguageAdapter,
@@ -119,32 +151,9 @@ async function loadHeadBaseline(
 	if (cacheKey && headFileCache.has(cacheKey)) {
 		return headFileCache.get(cacheKey)!;
 	}
-	const tracked = await headTracks(pi, repoRoot, repoRel);
-	if (tracked.error) {
-		return { base: null, error: tracked.error };
-	}
-	if (!tracked.found) {
-		const res: BaselineResult = { base: null };
-		if (cacheKey) headFileCache.set(cacheKey, res);
-		return res;
-	}
-
-	const unitRel = repoRel.includes("/") ? repoRel.slice(0, repoRel.lastIndexOf("/")) : ".";
-	const referenceConfig = loadReferenceConfig(repoRoot);
-	const fullCorpus = referenceConfig.corpus !== "unit";
-	let snapshot: { root: string; cleanup: () => void };
-	try {
-		snapshot = await snapshotUnits(pi, repoRoot, { kind: "rev", rev: "HEAD" }, snapshotSpecsFor(adapter, repoRoot, unitRel));
-	} catch (err) {
-		return { base: null, error: errorMessage(err) };
-	}
-	try {
-		const res = await analyzeHeadBase(pi, adapter, snapshot.root, unitRel, targetBase, pkgDir, fullCorpus, repoRoot, referenceConfig.corpus);
-		if (cacheKey && !res.error) headFileCache.set(cacheKey, res);
-		return res;
-	} finally {
-		snapshot.cleanup();
-	}
+	const res = await computeHeadBaseline(pi, adapter, repoRoot, repoRel, pkgDir, targetBase);
+	if (cacheKey && !res.error) headFileCache.set(cacheKey, res);
+	return res;
 }
 
 function adapterReferenceSpecs(adapter: LanguageAdapter, repoRoot: string, unitRel: string): UnitSnapshotSpec[] {
