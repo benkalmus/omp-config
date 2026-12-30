@@ -398,6 +398,14 @@ test("pauses once on removed or edited test cases (including deleted test files)
 		assert.equal(first?.block, true);
 		assert.match(first?.reason ?? "", /Test-case change check \(one-shot confirmation\): removed \(1\): TestDrop; edited \(1\): TestKeep/);
 
+		// A further edit to the same test changes the signature and pauses again.
+		stageRepoFile(repo, "pkg/a/a_test.go", `package a\nimport "testing"\nfunc TestKeep(t *testing.T) { _ = 2 }\n`);
+		const secondEdit = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(secondEdit?.block, true);
+
 		// Identical retry passes through (no deadlock).
 		const retry = await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },

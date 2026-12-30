@@ -310,7 +310,7 @@ async function collectCommitTestCaseDiff(
 	const diff = diffTestCases(beforeAll, afterAll);
 	const summary = formatTestCaseDiff(diff);
 	if (!summary) return null;
-	return { summary, signature: `${diff.removed.join(",")}|${diff.edited.join(",")}` };
+	return { summary, signature: diff.signature };
 }
 
 async function checkTestCasePause(

@@ -8,6 +8,7 @@ export interface TestCaseEntry {
 export interface TestCaseDiff {
 	removed: string[];
 	edited: string[];
+	signature: string;
 }
 
 function hashBody(text: string): string {
@@ -28,7 +29,7 @@ function skipComment(src: string, i: number): number {
 	return -1;
 }
 
-function sliceBraceBlock(src: string, openIdx: number): string {
+function sliceBalancedBlock(src: string, openIdx: number, openCh: string, closeCh: string): string {
 	let depth = 0;
 	let quote: string | null = null;
 	for (let i = openIdx; i < src.length; i += 1) {
@@ -50,8 +51,8 @@ function sliceBraceBlock(src: string, openIdx: number): string {
 			quote = ch;
 			continue;
 		}
-		if (ch === "{") depth += 1;
-		else if (ch === "}") {
+		if (ch === openCh) depth += 1;
+		else if (ch === closeCh) {
 			depth -= 1;
 			if (depth === 0) return src.slice(openIdx, i + 1);
 		}
@@ -67,31 +68,47 @@ function extractGoTestCases(src: string): TestCaseEntry[] {
 
 	for (const m of src.matchAll(/^func\s+(Test\w+)\s*\([^)]*\)\s*\{/gm)) {
 		const openIdx = (m.index ?? 0) + m[0].length - 1;
-		add(m[1], sliceBraceBlock(src, openIdx));
+		add(m[1], sliceBalancedBlock(src, openIdx, "{", "}"));
 	}
 	for (const m of src.matchAll(/\bt\.Run\(\s*["`]([^"`]+)["`]\s*,/g)) {
 		const braceIdx = src.indexOf("{", (m.index ?? 0) + m[0].length);
-		add(m[1], braceIdx >= 0 ? sliceBraceBlock(src, braceIdx) : m[0]);
+		add(m[1], braceIdx >= 0 ? sliceBalancedBlock(src, braceIdx, "{", "}") : m[0]);
 	}
 	// Table-driven test struct rows with `name: "..."` (Go's standard table style).
 	for (const m of src.matchAll(/\{\s*\n?\s*name\s*:\s*["`]([^"`]+)["`]/g)) {
-		add(m[1], sliceBraceBlock(src, m.index ?? 0));
+		add(m[1], sliceBalancedBlock(src, m.index ?? 0, "{", "}"));
 	}
 	return entries;
+}
+
+function parenDelta(line: string): number {
+	let delta = 0;
+	for (const ch of line) {
+		if (ch === "(") delta += 1;
+		else if (ch === ")") delta -= 1;
+	}
+	return delta;
 }
 
 function extractPythonIndentBlock(lines: string[], startLine: number): string {
 	const header = lines[startLine] ?? "";
 	const baseIndent = header.length - header.trimStart().length;
 	const out = [header];
+	let parenDepth = parenDelta(header);
+	let inSignature = parenDepth > 0 || !header.trimEnd().endsWith(":");
 	for (let i = startLine + 1; i < lines.length; i += 1) {
 		const line = lines[i];
+		if (inSignature) {
+			out.push(line);
+			parenDepth += parenDelta(line);
+			if (parenDepth <= 0 && line.trimEnd().endsWith(":")) inSignature = false;
+			continue;
+		}
 		if (line.trim() === "") {
 			out.push(line);
 			continue;
 		}
-		const indent = line.length - line.trimStart().length;
-		if (indent <= baseIndent) break;
+		if (line.length - line.trimStart().length <= baseIndent) break;
 		out.push(line);
 	}
 	return out.join("\n");
@@ -120,10 +137,10 @@ function extractTsTestCases(src: string): TestCaseEntry[] {
 	for (const m of src.matchAll(/\b(?:test|it)\s*\(\s*(["'`])((?:\\.|(?!\1).)+)\1\s*,/g)) {
 		const name = m[2];
 		if (!name) continue;
-		const braceIdx = src.indexOf("{", (m.index ?? 0) + m[0].length);
+		const openParen = src.indexOf("(", m.index ?? 0);
 		entries.push({
 			name,
-			bodyHash: hashBody(braceIdx >= 0 ? sliceBraceBlock(src, braceIdx) : m[0]),
+			bodyHash: hashBody(openParen >= 0 ? sliceBalancedBlock(src, openParen, "(", ")") : m[0]),
 		});
 	}
 	return entries;
@@ -151,21 +168,27 @@ export function diffTestCases(before: TestCaseEntry[], after: TestCaseEntry[]): 
 	const afterByName = groupHashes(after);
 	const removed: string[] = [];
 	const edited: string[] = [];
+	const sigParts: string[] = [];
 	for (const [name, bHashes] of beforeByName) {
 		const aPool = [...(afterByName.get(name) ?? [])];
-		let unmatchedBefore = 0;
+		const unmatchedBefore: string[] = [];
 		for (const h of bHashes) {
 			const idx = aPool.indexOf(h);
 			if (idx >= 0) aPool.splice(idx, 1);
-			else unmatchedBefore += 1;
+			else unmatchedBefore.push(h);
 		}
-		if (unmatchedBefore === 0) continue;
-		const editedCount = Math.min(unmatchedBefore, aPool.length);
-		const removedCount = unmatchedBefore - editedCount;
+		if (unmatchedBefore.length === 0) continue;
+		const editedCount = Math.min(unmatchedBefore.length, aPool.length);
+		const removedCount = unmatchedBefore.length - editedCount;
 		if (removedCount > 0) removed.push(name);
 		if (editedCount > 0) edited.push(name);
+		sigParts.push(`${name}:${unmatchedBefore.sort().join("+")}->${aPool.sort().join("+")}`);
 	}
-	return { removed: removed.sort(), edited: edited.sort() };
+	return {
+		removed: removed.sort(),
+		edited: edited.sort(),
+		signature: sigParts.sort().join("|"),
+	};
 }
 
 export function formatTestCaseDiff(diff: TestCaseDiff): string | null {
