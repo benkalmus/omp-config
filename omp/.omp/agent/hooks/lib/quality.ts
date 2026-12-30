@@ -561,9 +561,9 @@ function diffRuleFindings(before: RuleFinding[], after: RuleFinding[]): RuleFind
 	for (const item of orderedAfter) {
 		const key = ruleFindingKey(item);
 		const list = baseValues.get(key);
-		if (list && list.length > 0) {
-			const prevVal = list.shift()!;
-			if (item.value === undefined || item.value <= prevVal) continue;
+		if (list?.length && (item.value ?? 0) <= list[0]) {
+			list.shift();
+			continue;
 		}
 		added.push(item);
 	}
