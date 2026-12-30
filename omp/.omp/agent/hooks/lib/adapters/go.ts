@@ -37,6 +37,7 @@ interface RawSymbol {
 interface RawReport {
 	production_lines?: number;
 	functions?: RawFuncMetric[];
+	test_functions?: RawSymbol[];
 	single_use_structs?: RawSingleUse[];
 	spaced_subtests?: RawSpacedSubtest[];
 	nolints?: DirectiveItem[];
@@ -86,6 +87,8 @@ const goAdapter: LanguageAdapter = {
 		if (req.referenceConfig) {
 			args.push(`-dup-interfaces=${req.referenceConfig.dupInterfaces}`);
 			args.push(`-dup-configs=${req.referenceConfig.dupConfigs}`);
+			args.push(`-min-file-cog=${req.referenceConfig.minNewFileCognitive}`);
+			args.push(`-split-file-cog=${req.referenceConfig.splitFileCognitive}`);
 			if (req.referenceConfig.dupInterfaceExcludeDirs.length > 0) {
 				args.push("-dup-iface-exclude", req.referenceConfig.dupInterfaceExcludeDirs.join(","));
 			}
@@ -154,6 +157,11 @@ function mapReport(parsed: RawReport): QualityReport {
 		text: `t.${hit.text}()`,
 		source: "astcheck:test-skip",
 	}));
+	const testFunctions: SymbolItem[] = (parsed.test_functions ?? []).map(sym => ({
+		file: sym.file,
+		line: sym.line,
+		name: sym.name,
+	}));
 	const deadPrivate: SymbolItem[] = (parsed.dead_unexported ?? []).map(sym => ({
 		file: sym.file,
 		line: sym.line,
@@ -182,6 +190,7 @@ function mapReport(parsed: RawReport): QualityReport {
 				diagnosticProfile: "astcheck",
 			},
 			functions,
+			testFunctions,
 			singleUse,
 			spacedSubtests,
 			suppressions,

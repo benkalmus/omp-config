@@ -1,0 +1,663 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+const (
+	defaultMinFileCog   = 12
+	defaultSplitFileCog = 60
+	splitFileMaxLines   = 450
+	layerTestMaxCog     = 10
+	matrixMinTokens     = 5
+	matrixMinJaccard    = 0.60
+)
+
+type fileBudgetInfo struct {
+	cog         int
+	funcCount   int
+	lines       int
+	privateOnly bool
+}
+
+type testFuncInfo struct {
+	name      string
+	file      string
+	line      int
+	callees   []int
+	calleeSet map[int]bool
+	isMatrix  bool
+	tokens    []string
+	ngrams    map[string]bool
+}
+
+type pkgRuleGraph struct {
+	fset        *token.FileSet
+	pkg         *packageData
+	idx         packageIndex
+	adjacency   [][]int
+	prodCallers [][]int
+	prodPkgName string
+	opts        dupOptions
+}
+
+type testFileEnv struct {
+	imports     map[string]bool
+	prodAliases map[string]bool
+	dotImported bool
+	blackBox    bool
+}
+
+func collectFileAndTestRuleFindings(fset *token.FileSet, pkg *packageData, opts dupOptions) []RuleFinding {
+	if opts.minFileCog <= 0 {
+		opts.minFileCog = defaultMinFileCog
+	}
+	if opts.splitFileCog <= 0 {
+		opts.splitFileCog = defaultSplitFileCog
+	}
+	g := newPkgRuleGraph(fset, pkg, opts)
+	tests := g.indexTestFuncs()
+	var findings []RuleFinding
+	findings = append(findings, g.findFileBudgetFindings()...)
+	findings = append(findings, g.findRedundantLayerTests(tests)...)
+	findings = append(findings, g.findDuplicateTestMatrices(tests)...)
+	sort.Slice(findings, func(i, j int) bool {
+		if findings[i].File != findings[j].File {
+			return findings[i].File < findings[j].File
+		}
+		if findings[i].Line != findings[j].Line {
+			return findings[i].Line < findings[j].Line
+		}
+		if findings[i].Rule != findings[j].Rule {
+			return findings[i].Rule < findings[j].Rule
+		}
+		return findings[i].Symbol < findings[j].Symbol
+	})
+	return findings
+}
+
+func newPkgRuleGraph(fset *token.FileSet, pkg *packageData, opts dupOptions) *pkgRuleGraph {
+	idx := indexPackageFuncs(pkg.funcs)
+	adj := make([][]int, len(pkg.funcs))
+	callers := make([][]int, len(pkg.funcs))
+	for i, info := range pkg.funcs {
+		targets := resolveCalls(info.calls, idx)
+		adj[i] = targets
+		for _, target := range targets {
+			if target == i {
+				continue
+			}
+			callers[target] = appendUnique(callers[target], i)
+		}
+	}
+	prodPkgName := ""
+	for _, pf := range pkg.prodFiles {
+		if pf.file != nil && pf.file.Name != nil {
+			prodPkgName = pf.file.Name.Name
+			break
+		}
+	}
+	return &pkgRuleGraph{
+		fset:        fset,
+		pkg:         pkg,
+		idx:         idx,
+		adjacency:   adj,
+		prodCallers: callers,
+		prodPkgName: prodPkgName,
+		opts:        opts,
+	}
+}
+
+// --- Part 2: Multi-sided file budget ---
+
+func isPrivateOnlyGoFile(file *ast.File) bool {
+	if file == nil || ast.IsGenerated(file) {
+		return false
+	}
+	for _, decl := range file.Decls {
+		if !isPrivateOnlyDecl(decl) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPrivateOnlyDecl(decl ast.Decl) bool {
+	switch d := decl.(type) {
+	case *ast.FuncDecl:
+		return !ast.IsExported(d.Name.Name)
+	case *ast.GenDecl:
+		if d.Tok == token.TYPE {
+			return false
+		}
+		if d.Tok == token.VAR || d.Tok == token.CONST {
+			return !genDeclHasExportedValue(d)
+		}
+	}
+	return true
+}
+
+func genDeclHasExportedValue(gd *ast.GenDecl) bool {
+	for _, spec := range gd.Specs {
+		vs, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for _, nm := range vs.Names {
+			if ast.IsExported(nm.Name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (g *pkgRuleGraph) buildFileStats() map[string]fileBudgetInfo {
+	stats := make(map[string]fileBudgetInfo, len(g.pkg.prodFiles))
+	for _, pf := range g.pkg.prodFiles {
+		stats[pf.rel] = fileBudgetInfo{
+			lines:       pf.lines,
+			privateOnly: isPrivateOnlyGoFile(pf.file),
+		}
+	}
+	for _, info := range g.pkg.funcs {
+		st := stats[info.metric.File]
+		st.cog += info.metric.Cognitive
+		st.funcCount++
+		stats[info.metric.File] = st
+	}
+	return stats
+}
+
+func (g *pkgRuleGraph) collectExternalCallerFiles() map[string][]string {
+	callerSets := make(map[string]map[string]bool)
+	for callerIdx, targets := range g.adjacency {
+		callerFile := g.pkg.funcs[callerIdx].metric.File
+		for _, targetIdx := range targets {
+			targetFile := g.pkg.funcs[targetIdx].metric.File
+			if targetFile != callerFile {
+				addSetEntry(callerSets, targetFile, callerFile)
+			}
+		}
+	}
+	g.recordExternalIdentRefCallers(callerSets)
+	out := make(map[string][]string, len(callerSets))
+	for file, set := range callerSets {
+		list := make([]string, 0, len(set))
+		for cf := range set {
+			list = append(list, cf)
+		}
+		sort.Strings(list)
+		out[file] = list
+	}
+	return out
+}
+
+func (g *pkgRuleGraph) recordExternalIdentRefCallers(callerSets map[string]map[string]bool) {
+	topFuncFile := make(map[string]string, len(g.pkg.funcs))
+	for _, info := range g.pkg.funcs {
+		if !info.method {
+			topFuncFile[info.bareName] = info.metric.File
+		}
+	}
+	for _, pf := range g.pkg.prodFiles {
+		refs := make(map[string]bool)
+		recordIdentRefs(pf.file, "", refs)
+		for name := range refs {
+			if targetFile, ok := topFuncFile[name]; ok && targetFile != pf.rel {
+				addSetEntry(callerSets, targetFile, pf.rel)
+			}
+		}
+	}
+}
+
+func (g *pkgRuleGraph) findFileBudgetFindings() []RuleFinding {
+	stats := g.buildFileStats()
+	extCallers := g.collectExternalCallerFiles()
+	files := make([]string, 0, len(g.pkg.prodFiles))
+	for _, pf := range g.pkg.prodFiles {
+		files = append(files, pf.rel)
+	}
+	sort.Strings(files)
+
+	var out []RuleFinding
+	for _, rel := range files {
+		info := stats[rel]
+		callers := extCallers[rel]
+		if !info.privateOnly || info.funcCount == 0 || len(callers) == 0 {
+			continue
+		}
+		if info.cog < g.opts.minFileCog {
+			out = append(out, RuleFinding{
+				File:     rel,
+				Line:     1,
+				Rule:     "fragment-file",
+				Source:   "astcheck:fragment-file",
+				Severity: "error",
+				Symbol:   rel,
+				Value:    1,
+				Message: fmt.Sprintf(
+					"private-only file %s has total_cognitive=%d (min %d) and 0 types/exports; inline into caller file(s) %s",
+					rel, info.cog, g.opts.minFileCog, strings.Join(callers, ", "),
+				),
+			})
+			continue
+		}
+		calm := g.filterCalmCallers(callers, stats)
+		if len(calm) > 0 {
+			calmList := strings.Join(calm, ", ")
+			out = append(out, RuleFinding{
+				File:     rel,
+				Line:     1,
+				Rule:     "premature-file-split",
+				Source:   "astcheck:premature-file-split",
+				Severity: "error",
+				Symbol:   rel,
+				Value:    1,
+				Message: fmt.Sprintf(
+					"private-only file %s split prematurely while caller file(s) %s are below split budget (cognitive < %d, lines < %d); keep helpers in %s",
+					rel, calmList, g.opts.splitFileCog, splitFileMaxLines, calmList,
+				),
+			})
+		}
+	}
+	return out
+}
+
+func (g *pkgRuleGraph) filterCalmCallers(callers []string, stats map[string]fileBudgetInfo) []string {
+	var calm []string
+	for _, c := range callers {
+		st, ok := stats[c]
+		if ok && st.cog < g.opts.splitFileCog && st.lines < splitFileMaxLines {
+			calm = append(calm, c)
+		}
+	}
+	return calm
+}
+
+// --- Part 3: Redundant test blockers ---
+
+func (e *testFileEnv) recordImport(imp *ast.ImportSpec, prodPkgName string) {
+	path, err := strconv.Unquote(imp.Path.Value)
+	if err != nil {
+		return
+	}
+	base := importBase(path)
+	alias := base
+	if imp.Name != nil {
+		alias = imp.Name.Name
+	}
+	if alias == "_" {
+		return
+	}
+	if alias == "." && base == prodPkgName {
+		e.dotImported = true
+		return
+	}
+	if base == prodPkgName || alias == prodPkgName {
+		e.prodAliases[alias] = true
+	}
+}
+
+func (g *pkgRuleGraph) buildTestFileEnv(file *ast.File) testFileEnv {
+	env := testFileEnv{
+		imports:     importAliases(file),
+		prodAliases: make(map[string]bool),
+		blackBox:    g.prodPkgName != "" && file.Name != nil && file.Name.Name == g.prodPkgName+"_test",
+	}
+	if !env.blackBox {
+		return env
+	}
+	for _, imp := range file.Imports {
+		env.recordImport(imp, g.prodPkgName)
+	}
+	return env
+}
+
+func (e testFileEnv) resolveCall(call *ast.CallExpr, g *pkgRuleGraph) (int, bool) {
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		if e.blackBox && !e.dotImported {
+			return 0, false
+		}
+		target, ok := g.idx.topLevel[fun.Name]
+		if !ok || (e.blackBox && !g.pkg.funcs[target].metric.Exported) {
+			return 0, false
+		}
+		return target, true
+	case *ast.SelectorExpr:
+		return e.resolveSelectorCall(fun, g)
+	}
+	return 0, false
+}
+
+func (e testFileEnv) resolveSelectorCall(sel *ast.SelectorExpr, g *pkgRuleGraph) (int, bool) {
+	if id, ok := sel.X.(*ast.Ident); ok {
+		if e.blackBox && e.prodAliases[id.Name] {
+			target, found := g.idx.topLevel[sel.Sel.Name]
+			if found && g.pkg.funcs[target].metric.Exported {
+				return target, true
+			}
+			return 0, false
+		}
+		if e.imports[id.Name] {
+			return 0, false
+		}
+	}
+	target, ok := g.idx.resolve(callRef{kind: callMethod, name: sel.Sel.Name})
+	if !ok || (e.blackBox && !g.pkg.funcs[target].metric.Exported) {
+		return 0, false
+	}
+	return target, true
+}
+
+func isTestFuncDecl(decl ast.Decl) (*ast.FuncDecl, bool) {
+	fd, ok := decl.(*ast.FuncDecl)
+	if !ok || fd.Recv != nil || fd.Body == nil {
+		return nil, false
+	}
+	if !strings.HasPrefix(fd.Name.Name, "Test") || fd.Name.Name == "TestMain" {
+		return nil, false
+	}
+	return fd, true
+}
+
+func collectPackageTestFunctions(fset *token.FileSet, pkg *packageData) []DeadSymbol {
+	var out []DeadSymbol
+	for _, pf := range pkg.testFiles {
+		if pf.file == nil || ast.IsGenerated(pf.file) {
+			continue
+		}
+		for _, decl := range pf.file.Decls {
+			fd, ok := isTestFuncDecl(decl)
+			if !ok {
+				continue
+			}
+			out = append(out, DeadSymbol{
+				File: pf.rel,
+				Line: fset.Position(fd.Pos()).Line,
+				Name: fd.Name.Name,
+			})
+		}
+	}
+	return out
+}
+
+func (g *pkgRuleGraph) indexTestFile(pf parsedFile) []testFuncInfo {
+	if pf.file == nil || ast.IsGenerated(pf.file) {
+		return nil
+	}
+	env := g.buildTestFileEnv(pf.file)
+	var out []testFuncInfo
+	for _, decl := range pf.file.Decls {
+		fd, ok := isTestFuncDecl(decl)
+		if !ok {
+			continue
+		}
+		out = append(out, g.inspectTestFunc(pf.rel, fd, env))
+	}
+	return out
+}
+
+func (g *pkgRuleGraph) indexTestFuncs() []testFuncInfo {
+	var tests []testFuncInfo
+	for _, pf := range g.pkg.testFiles {
+		tests = append(tests, g.indexTestFile(pf)...)
+	}
+	sort.Slice(tests, func(i, j int) bool {
+		if tests[i].file != tests[j].file {
+			return tests[i].file < tests[j].file
+		}
+		if tests[i].line != tests[j].line {
+			return tests[i].line < tests[j].line
+		}
+		return tests[i].name < tests[j].name
+	})
+	return tests
+}
+
+func (tf *testFuncInfo) recordNode(n ast.Node, g *pkgRuleGraph, env testFileEnv) bool {
+	if tk := dupStmtToken(n); tk != "" {
+		tf.tokens = append(tf.tokens, tk)
+		if tk == "LOOP" {
+			tf.isMatrix = true
+		}
+		return true
+	}
+	switch x := n.(type) {
+	case *ast.BinaryExpr:
+		if tag := dupBinTag(x); tag != "" {
+			tf.tokens = append(tf.tokens, tag)
+		}
+	case *ast.CallExpr:
+		tf.recordCall(x, g, env)
+	}
+	return true
+}
+
+func (tf *testFuncInfo) recordCall(call *ast.CallExpr, g *pkgRuleGraph, env testFileEnv) {
+	if isRunSelector(call.Fun) {
+		tf.isMatrix = true
+	}
+	if target, ok := env.resolveCall(call, g); ok {
+		if !tf.calleeSet[target] {
+			tf.calleeSet[target] = true
+			tf.callees = append(tf.callees, target)
+		}
+		tf.tokens = append(tf.tokens, "CALL:PROD")
+		return
+	}
+	if c := dupExprCallee(call.Fun); c != "" && !dupStdlibNoise[c] {
+		tf.tokens = append(tf.tokens, "CALL:"+dupShortSel(c))
+	}
+}
+
+func findPrimaryTestLoop(body *ast.BlockStmt) ast.Node {
+	for _, stmt := range body.List {
+		switch stmt.(type) {
+		case *ast.RangeStmt, *ast.ForStmt:
+			return stmt
+		}
+	}
+	return body
+}
+
+func (g *pkgRuleGraph) inspectTestFunc(rel string, fd *ast.FuncDecl, env testFileEnv) testFuncInfo {
+	tf := testFuncInfo{
+		name:      fd.Name.Name,
+		file:      rel,
+		line:      g.fset.Position(fd.Pos()).Line,
+		calleeSet: make(map[int]bool),
+	}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if target, found := env.resolveCall(call, g); found && !tf.calleeSet[target] {
+				tf.calleeSet[target] = true
+				tf.callees = append(tf.callees, target)
+			}
+		}
+		return true
+	})
+	ast.Inspect(findPrimaryTestLoop(fd.Body), func(n ast.Node) bool {
+		return tf.recordNode(n, g, env)
+	})
+	tf.ngrams = dupNgrams(tf.tokens, 3)
+	return tf
+}
+
+func isRunSelector(expr ast.Expr) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "Run"
+}
+
+func (g *pkgRuleGraph) singleCallerAncestors(start int) []int {
+	visited := map[int]bool{start: true}
+	var ancestors []int
+	curr := g.prodCallers[start][0]
+	for !visited[curr] {
+		visited[curr] = true
+		ancestors = append(ancestors, curr)
+		if g.pkg.funcs[curr].metric.Exported || len(g.prodCallers[curr]) != 1 {
+			break
+		}
+		curr = g.prodCallers[curr][0]
+	}
+	return ancestors
+}
+
+func (g *pkgRuleGraph) findRedundantLayerTests(tests []testFuncInfo) []RuleFinding {
+	testsByCallee := make(map[int][]int)
+	for ti, tf := range tests {
+		for _, callee := range tf.callees {
+			testsByCallee[callee] = append(testsByCallee[callee], ti)
+		}
+	}
+	seen := make(map[string]bool)
+	var out []RuleFinding
+	for gi, info := range g.pkg.funcs {
+		if info.metric.Exported || info.metric.Cognitive > layerTestMaxCog || len(g.prodCallers[gi]) != 1 {
+			continue
+		}
+		directTests := testsByCallee[gi]
+		if len(directTests) == 0 {
+			continue
+		}
+		for _, ai := range g.singleCallerAncestors(gi) {
+			out = append(out, g.collectLayerTestPairs(gi, ai, directTests, testsByCallee[ai], tests, seen)...)
+		}
+	}
+	return out
+}
+
+func (g *pkgRuleGraph) collectLayerTestPairs(
+	gi, ai int,
+	directTests, ancTests []int,
+	tests []testFuncInfo,
+	seen map[string]bool,
+) []RuleFinding {
+	if len(ancTests) == 0 {
+		return nil
+	}
+	gMetric := g.pkg.funcs[gi].metric
+	aMetric := g.pkg.funcs[ai].metric
+	var out []RuleFinding
+	for _, t1Idx := range directTests {
+		for _, t2Idx := range ancTests {
+			if t1Idx == t2Idx {
+				continue
+			}
+			t1 := tests[t1Idx]
+			t2 := tests[t2Idx]
+			sym := fmt.Sprintf("layer-test:%s:%s|%s:%s", t1.file, t1.name, t2.file, t2.name)
+			if seen[sym] {
+				continue
+			}
+			seen[sym] = true
+			out = append(out, RuleFinding{
+				File:     t1.file,
+				Line:     t1.line,
+				Rule:     "redundant-layer-test",
+				Source:   "astcheck:redundant-layer-test",
+				Severity: "error",
+				Symbol:   sym,
+				Value:    2,
+				Message: fmt.Sprintf(
+					"test %s (%s) directly tests single-caller private helper %s (cognitive=%d) already exercised via %s in %s (%s); test at the owning boundary",
+					t1.name, t1.file, gMetric.Name, gMetric.Cognitive, aMetric.Name, t2.name, t2.file,
+				),
+			})
+		}
+	}
+	return out
+}
+
+func (g *pkgRuleGraph) reaches(src, dst int) bool {
+	if src == dst {
+		return false
+	}
+	visited := map[int]bool{src: true}
+	queue := []int{src}
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		for _, next := range g.adjacency[curr] {
+			if next == dst {
+				return true
+			}
+			if !visited[next] {
+				visited[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return false
+}
+
+func (g *pkgRuleGraph) findReachableCalleePair(calleesA, calleesB []int) (string, string, bool) {
+	for _, f := range calleesA {
+		for _, target := range calleesB {
+			if f == target {
+				continue
+			}
+			if g.reaches(f, target) {
+				return g.pkg.funcs[f].metric.Name, g.pkg.funcs[target].metric.Name, true
+			}
+			if g.reaches(target, f) {
+				return g.pkg.funcs[target].metric.Name, g.pkg.funcs[f].metric.Name, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func (g *pkgRuleGraph) evalMatrixPair(t1, t2 testFuncInfo) (RuleFinding, bool) {
+	ov, inter := dupOverlap(t1.ngrams, t2.ngrams)
+	if dupJaccard(t1.ngrams, t2.ngrams) < matrixMinJaccard && !(ov >= 0.65 && inter >= 4) {
+		return RuleFinding{}, false
+	}
+	callerName, calleeName, ok := g.findReachableCalleePair(t1.callees, t2.callees)
+	if !ok {
+		return RuleFinding{}, false
+	}
+	a := t1.file + ":" + t1.name
+	b := t2.file + ":" + t2.name
+	if a > b {
+		a, b = b, a
+	}
+	return RuleFinding{
+		File:     t1.file,
+		Line:     t1.line,
+		Rule:     "duplicate-test-matrix",
+		Source:   "astcheck:duplicate-test-matrix",
+		Severity: "error",
+		Symbol:   "test-matrix:" + a + "|" + b,
+		Value:    2,
+		Message: fmt.Sprintf(
+			"duplicate test matrix: %s (%s) and %s (%s) replay the same table/assertion skeleton across caller->callee %s -> %s",
+			t1.name, t1.file, t2.name, t2.file, callerName, calleeName,
+		),
+	}, true
+}
+
+func (g *pkgRuleGraph) findDuplicateTestMatrices(tests []testFuncInfo) []RuleFinding {
+	var matrices []testFuncInfo
+	for _, tf := range tests {
+		if tf.isMatrix && len(tf.tokens) >= matrixMinTokens {
+			matrices = append(matrices, tf)
+		}
+	}
+	var out []RuleFinding
+	for i := range matrices {
+		for j := i + 1; j < len(matrices); j++ {
+			if f, ok := g.evalMatrixPair(matrices[i], matrices[j]); ok {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}

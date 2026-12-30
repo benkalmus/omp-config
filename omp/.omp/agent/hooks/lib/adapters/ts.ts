@@ -140,6 +140,8 @@ const tsAdapter: LanguageAdapter = {
 		args.push("-timeout-ms", String(config.analysisTimeoutMs));
 		args.push(`-dup-interfaces=${config.dupInterfaces}`);
 		args.push(`-dup-configs=${config.dupConfigs}`);
+		args.push(`-min-file-cog=${config.minNewFileCognitive}`);
+		args.push(`-split-file-cog=${config.splitFileCognitive}`);
 		if (config.dupInterfaceExcludeDirs.length > 0) {
 			args.push("-dup-iface-exclude", config.dupInterfaceExcludeDirs.join(","));
 		}
@@ -528,6 +530,11 @@ function mapReport(raw: Record<string, unknown>): QualityReport {
 		text: hit.text,
 		source: hit.source ?? "tscheck:test-skip",
 	}));
+	const testFunctions = (Array.isArray(raw.testFunctions) ? (raw.testFunctions as RawSymbol[]) : []).map(hit => ({
+		file: hit.file,
+		line: hit.line,
+		name: hit.name,
+	}));
 	const deadPrivate = rawList<RawSymbol>(raw, "dead_private", "deadPrivate").map(hit => ({
 		file: hit.file,
 		line: hit.line,
@@ -537,6 +544,7 @@ function mapReport(raw: Record<string, unknown>): QualityReport {
 	return makeQualityReport({
 		productionLines: firstNum(raw.production_lines as number | undefined, raw.productionLines as number | undefined),
 		functions,
+		testFunctions,
 		singleUse,
 		spacedSubtests,
 		suppressions,

@@ -756,3 +756,161 @@ test("parseReferenceConfig parses valid advisoryMinScore and advisoryMaxItems an
 	assert.throws(() => parseReferenceConfig({ advisoryMaxItems: 101 }), /advisoryMaxItems/);
 	assert.throws(() => parseReferenceConfig({ advisoryMaxItems: "5" }), /advisoryMaxItems/);
 });
+
+test("parseReferenceConfig parses file cognitive budget defaults, bounds, and file-complexity-growth category", () => {
+	const defaults = parseReferenceConfig({});
+	assert.equal(defaults.minNewFileCognitive, 12);
+	assert.equal(defaults.splitFileCognitive, 60);
+	assert.equal(defaults.maxFileCognitive, 120);
+
+	const custom = parseReferenceConfig({
+		minNewFileCognitive: 0,
+		splitFileCognitive: 2000,
+		maxFileCognitive: 5000,
+		blockingCategories: ["file-complexity-growth"],
+	});
+	assert.equal(custom.minNewFileCognitive, 0);
+	assert.equal(custom.splitFileCognitive, 2000);
+	assert.equal(custom.maxFileCognitive, 5000);
+	assert.deepEqual(custom.blockingCategories, ["file-complexity-growth"]);
+
+	assert.throws(() => parseReferenceConfig({ minNewFileCognitive: -1 }), /minNewFileCognitive/);
+	assert.throws(() => parseReferenceConfig({ minNewFileCognitive: 501 }), /minNewFileCognitive/);
+	assert.throws(() => parseReferenceConfig({ splitFileCognitive: -1 }), /splitFileCognitive/);
+	assert.throws(() => parseReferenceConfig({ splitFileCognitive: 2001 }), /splitFileCognitive/);
+	assert.throws(() => parseReferenceConfig({ maxFileCognitive: 9 }), /maxFileCognitive/);
+	assert.throws(() => parseReferenceConfig({ maxFileCognitive: 5001 }), /maxFileCognitive/);
+});
+
+test("scoreRuleFinding returns expected scores for file budget and redundant test rules", () => {
+	assert.equal(scoreRuleFinding({ file: "a.go", line: 1, rule: "fragment-file", message: "frag", severity: "error" }), 90);
+	assert.equal(scoreRuleFinding({ file: "a_test.go", line: 1, rule: "redundant-layer-test", message: "layer", severity: "error" }), 88);
+	assert.equal(scoreRuleFinding({ file: "a_test.go", line: 1, rule: "duplicate-test-matrix", message: "matrix", severity: "error" }), 88);
+	assert.equal(scoreRuleFinding({ file: "a.go", line: 1, rule: "premature-file-split", message: "split", severity: "error" }), 85);
+	assert.equal(scoreRuleFinding({ file: "a.go", line: 1, rule: "file-complexity-growth", message: "growth", severity: "advisory" }), 76);
+});
+
+test("evaluateGateDelta emits file-complexity-growth advisory only when existing file crosses ceiling by >= 15", () => {
+	const makeFuncs = (file: string, count: number, cog: number): FunctionMetric[] =>
+		Array.from({ length: count }, (_, i) => fn({ file, name: `f${i}`, line: (i + 1) * 5, cyclomatic: 3, cognitive: cog }));
+
+	// Existing file crosses 120 with +15 growth (110 -> 125) -> fires.
+	const base = report({ functions: makeFuncs("big.go", 11, 10) });
+	const grown = report({
+		functions: [...makeFuncs("big.go", 11, 10), fn({ file: "big.go", name: "extra1", line: 100, cyclomatic: 4, cognitive: 8 }), fn({ file: "big.go", name: "extra2", line: 120, cyclomatic: 4, cognitive: 7 })],
+	});
+	const diff = diffReports(base, grown);
+	assert.deepEqual(diff.file_cognitive_growth, [{ file: "big.go", before: 110, after: 125 }]);
+	const findings = evaluateGateDelta("pkg/a", diff);
+	assert.equal(findings.length, 1);
+	assert.equal(findings[0].severity, "advisory");
+	assert.equal(findings[0].category, "file-complexity-growth");
+	assert.deepEqual(findings[0].details, [
+		"big.go:1 [76%] file-complexity-growth: file big.go grew by +15 cognitive complexity (110 -> 125, ceiling 120); extract a cohesive type or subsystem (>= 12 cognitive)",
+	]);
+
+	// Custom maxFileCognitive suppresses finding when ceiling is higher.
+	assert.deepEqual(evaluateGateDelta("pkg/a", diff, { maxFileCognitive: 130 }), []);
+
+	// Growth < +15 (110 -> 124) stays silent.
+	const smallGrowth = report({
+		functions: [...makeFuncs("big.go", 11, 10), fn({ file: "big.go", name: "extra1", line: 100, cyclomatic: 4, cognitive: 7 }), fn({ file: "big.go", name: "extra2", line: 120, cyclomatic: 4, cognitive: 7 })],
+	});
+	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, smallGrowth)), []);
+
+	// Brand-new cohesive file (0 -> 140) stays silent.
+	const brandNew = report({ functions: makeFuncs("fresh.go", 14, 10) });
+	const newDiff = diffReports(report(), brandNew);
+	assert.deepEqual(newDiff.file_cognitive_growth, []);
+	assert.deepEqual(evaluateGateDelta("pkg/a", newDiff), []);
+});
+
+test("filterNewlyIntroducedRules suppresses fragment-file when simplifying an existing private-only file", () => {
+	const before = report({
+		functions: [fn({ file: "frag.go", name: "helper", line: 5, cyclomatic: 5, cognitive: 13 })],
+	});
+	const after = report({
+		functions: [fn({ file: "frag.go", name: "helper", line: 5, cyclomatic: 4, cognitive: 11 })],
+		ruleFindings: [
+			{
+				file: "frag.go",
+				line: 1,
+				rule: "fragment-file",
+				severity: "error",
+				symbol: "frag.go",
+				message: "private-only file frag.go has cognitive complexity 11 (< 12)",
+			},
+		],
+	});
+
+	assert.deepEqual(guardViolations(before, after, false), []);
+	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(before, after)), []);
+});
+
+test("filterNewlyIntroducedRules suppresses redundant-layer-test when one test existed in baseline and fires when both are new", () => {
+	const layerFinding: RuleFinding = {
+		file: "a_test.go",
+		line: 20,
+		rule: "redundant-layer-test",
+		severity: "error",
+		symbol: "layer-test:a_test.go:TestOldHelper|a_test.go:TestExported",
+		message: "TestOldHelper tests private helper already exercised by TestExported",
+	};
+
+	const beforeWithExisting = report({
+		testFunctions: [{ file: "a_test.go", line: 10, name: "TestOldHelper" }],
+	});
+	const after = report({
+		testFunctions: [
+			{ file: "a_test.go", line: 10, name: "TestOldHelper" },
+			{ file: "a_test.go", line: 20, name: "TestExported" },
+		],
+		ruleFindings: [layerFinding],
+	});
+
+	assert.deepEqual(guardViolations(beforeWithExisting, after, true), []);
+	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(beforeWithExisting, after)), []);
+
+	const beforeWithOther = report({
+		testFunctions: [{ file: "a_test.go", line: 1, name: "TestUnrelated" }],
+	});
+	assert.equal(guardViolations(beforeWithOther, after, true).length, 1);
+	const gateFindings = evaluateGateDelta("pkg/a", diffReports(beforeWithOther, after));
+	assert.equal(gateFindings.length, 1);
+	assert.equal(gateFindings[0].category, "rule");
+});
+
+test("file-complexity-growth emits its own GateFinding even when advisoryMaxItems caps rule-advisory", () => {
+	const makeFuncs = (file: string, count: number, cog: number): FunctionMetric[] =>
+		Array.from({ length: count }, (_, i) => fn({ file, name: `f${i}`, line: (i + 1) * 5, cyclomatic: 3, cognitive: cog }));
+
+	const base = report({ functions: makeFuncs("big.go", 11, 10) });
+	const grown = report({
+		functions: [
+			...makeFuncs("big.go", 11, 10),
+			fn({ file: "big.go", name: "extra1", line: 100, cyclomatic: 4, cognitive: 8 }),
+			fn({ file: "big.go", name: "extra2", line: 120, cyclomatic: 4, cognitive: 7 }),
+		],
+		ruleFindings: [
+			{
+				file: "big.go",
+				line: 100,
+				rule: "dup-code",
+				severity: "advisory",
+				source: "astcheck:dup-code:similar-body",
+				message: "similar body (jaccard=0.78)",
+			},
+		],
+	});
+
+	const findings = evaluateGateDelta("pkg/a", diffReports(base, grown), { advisoryMaxItems: 1 });
+	assert.equal(findings.length, 2);
+	assert.equal(findings[0].category, "rule-advisory");
+	assert.equal(findings[0].severity, "advisory");
+	assert.equal(findings[1].category, "file-complexity-growth");
+	assert.equal(findings[1].severity, "advisory");
+	assert.equal(findings[1].message, "+1 file complexity growth advisory(s)");
+	assert.deepEqual(findings[1].details, [
+		"big.go:1 [76%] file-complexity-growth: file big.go grew by +15 cognitive complexity (110 -> 125, ceiling 120); extract a cohesive type or subsystem (>= 12 cognitive)",
+	]);
+});

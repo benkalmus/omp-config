@@ -670,6 +670,18 @@ class _DupOpts(NamedTuple):
     dup_interfaces: bool = True
     dup_configs: bool = False
     dup_iface_exclude: tuple[str, ...] = ()
+    min_file_cog: int = 12
+    split_file_cog: int = 60
+
+
+def _collect_test_functions(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for info in corpus.functions:
+        if info.path not in selected_set or not info.rel_unit:
+            continue
+        if is_test_file(info.path) and info.bare.startswith("test_"):
+            out.append({"file": info.rel_unit, "line": info.node.lineno, "name": info.qualified})
+    return out
 
 
 def build_report(corpus: Corpus, file_filter: str, dup_opts: _DupOpts = _DupOpts()) -> dict[str, Any]:
@@ -711,6 +723,7 @@ def build_report(corpus: Corpus, file_filter: str, dup_opts: _DupOpts = _DupOpts
 
     rule_findings = _collect_design_rule_findings(corpus, selected_set, dup_opts)
     summary = _build_summary(production_lines, outputs, single_use)
+    test_functions = _collect_test_functions(corpus, selected_set)
     return {
         "summary": summary,
         "functions": functions_out,
@@ -719,6 +732,7 @@ def build_report(corpus: Corpus, file_filter: str, dup_opts: _DupOpts = _DupOpts
         "suppressions": suppressions,
         "testSkips": test_skips,
         "deadPrivate": dead_private,
+        "testFunctions": test_functions,
         "ruleFindings": rule_findings,
     }
 
@@ -1024,6 +1038,8 @@ def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_o
         + _py_collect_single_use_globals(prod_trees, selected_rels)
         + _py_collect_large_string_literals(corpus, selected_set)
         + _py_collect_dup_code(corpus, prod_trees, selected_rels, dup_opts)
+        + _py_collect_file_budget(corpus, selected_rels, dup_opts)
+        + _py_collect_redundant_tests(corpus, selected_rels)
     )
     findings.sort(key=lambda item: (str(item["file"]), int(str(item["line"])), str(item["rule"])))
     return findings
@@ -1236,21 +1252,29 @@ _PY_DUP_SIGNALS = {
 }
 
 
+def _py_control_token(node: ast.AST) -> str:
+    if isinstance(node, ast.If):
+        return "IF"
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+        return "LOOP"
+    if isinstance(node, ast.Return):
+        return "RET"
+    return ""
+
+
 def _py_dup_tokenize(fn: ast.AST) -> tuple[list[str], set[str]]:
     toks: list[str] = []
     callees: set[str] = set()
+    fn_name = fn.name if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""
     for n in ast.walk(fn):
-        if isinstance(n, ast.If):
-            toks.append("IF")
-        elif isinstance(n, (ast.For, ast.AsyncFor, ast.While)):
-            toks.append("LOOP")
-        elif isinstance(n, ast.Return):
-            toks.append("RET")
+        if tok := _py_control_token(n):
+            toks.append(tok)
         elif isinstance(n, ast.Call):
             cname = _py_callee_name(n)
             if cname and cname not in _PY_DUP_NOISE:
                 toks.append("CALL:" + cname)
-                callees.add(cname)
+                if cname != fn_name:
+                    callees.add(cname)
     return toks, callees
 
 
@@ -1296,6 +1320,7 @@ class _PyDupFunc(NamedTuple):
     grams: set[str]
     callees: set[str]
     exact_body: str
+    thin_wrapper: bool = False
 
 
 def _py_is_docstring_stmt(stmt: ast.stmt) -> bool:
@@ -1313,26 +1338,39 @@ def _py_exact_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     return norm
 
 
+def _py_build_dup_func(rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> _PyDupFunc | None:
+    toks, callees = _py_dup_tokenize(node)
+    exact = _py_exact_body(node)
+    grams = _py_ngrams(toks, 3) if len(toks) >= 4 else set()
+    if not grams and not exact:
+        return None
+    stmts = node.body[1:] if node.body and _py_is_docstring_stmt(node.body[0]) else node.body
+    thin = len(stmts) <= 6 and cyclomatic_of(node) <= 3
+    return _PyDupFunc(rel, node.lineno, node.name, grams, callees, exact, thin)
+
+
 def _py_index_dup_funcs(prod_trees: list[tuple[str, ast.AST]]) -> list[_PyDupFunc]:
     profiles: list[_PyDupFunc] = []
     for rel, tree in prod_trees:
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name.startswith("__"):
                 continue
-            toks, callees = _py_dup_tokenize(node)
-            exact = _py_exact_body(node)
-            grams = _py_ngrams(toks, 3) if len(toks) >= 4 else set()
-            if grams or exact:
-                profiles.append(_PyDupFunc(rel, node.lineno, node.name, grams, callees, exact))
+            if profile := _py_build_dup_func(rel, node):
+                profiles.append(profile)
     return profiles
 
 
 def _py_eval_func_pair(a: _PyDupFunc, b: _PyDupFunc) -> dict[str, object] | None:
     if a.exact_body and a.exact_body == b.exact_body:
         return _py_make_dup(a.file, a.line, "error:exact-body", a.name, b.name, f"exact duplicate function body: {a.name} ({a.file}) and {b.name} ({b.file})")
-    if a.grams and b.grams and _py_jaccard(a.grams, b.grams) >= 0.45 and _py_overlap(a.callees, b.callees)[1] >= 1:
-        return _py_make_dup(a.file, a.line, "advisory:similar-function", a.name, b.name, f"duplicated function logic: {a.name} ({a.file}) and {b.name} ({b.file})")
-    return None
+    if not (a.grams and b.grams):
+        return None
+    _, shared_callees = _py_overlap(a.callees, b.callees)
+    if shared_callees < 1 or _py_jaccard(a.grams, b.grams) < 0.45:
+        return None
+    if a.thin_wrapper and b.thin_wrapper:
+        return None
+    return _py_make_dup(a.file, a.line, "advisory:similar-function", a.name, b.name, f"duplicated function logic: {a.name} ({a.file}) and {b.name} ({b.file})")
 
 
 def _py_dup_func_findings(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
@@ -1445,6 +1483,394 @@ def _py_dup_class_findings(corpus: Corpus, selected_rels: set[str], opts: _DupOp
 
 def _py_collect_dup_code(corpus: Corpus, prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str], opts: _DupOpts = _DupOpts()) -> list[dict[str, object]]:
     return _py_dup_func_findings(prod_trees, selected_rels) + _py_dup_class_findings(corpus, selected_rels, opts)
+
+
+def _py_import_node_matches(node: ast.stmt, stem: str, module: str) -> bool:
+    suffix = "." + stem
+    if isinstance(node, ast.Import):
+        return any(a.name == module or a.name.endswith(suffix) for a in node.names)
+    if not isinstance(node, ast.ImportFrom):
+        return False
+    mod = node.module or ""
+    if mod in (stem, module) or mod.endswith(suffix):
+        return True
+    return any(a.name == stem for a in node.names)
+
+
+def _py_all_top_funcs_private(tree: ast.Module) -> bool:
+    found = False
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found = True
+            if not node.name.startswith("_"):
+                return False
+    return found
+
+
+def _py_is_private_only_file(corpus: Corpus, path: Path) -> bool:
+    if path.name == "__init__.py" or corpus.all_markers.get(path) is not None:
+        return False
+    tree = corpus.trees[path]
+    if any(isinstance(n, ast.ClassDef) for n in tree.body):
+        return False
+    if path.name.startswith("_") or _py_all_top_funcs_private(tree):
+        return True
+    init_tree = corpus.trees.get(path.parent / "__init__.py")
+    if init_tree is None:
+        return False
+    mod = corpus.modules[path]
+    return not any(_py_import_node_matches(node, path.stem, mod) for node in init_tree.body)
+
+
+def _py_record_ref_caller(
+    corpus: Corpus, src_path: Path, resolved: tuple[str, str] | None, ext_callers: dict[Path, set[Path]]
+) -> None:
+    if resolved is None or resolved[0] != "symbol":
+        return
+    mod, _, sym = resolved[1].partition(":")
+    tidx = corpus.top_level.get((mod, sym))
+    if tidx is None:
+        return
+    target_path = corpus.functions[tidx].path
+    if target_path != src_path and not is_test_file(target_path):
+        ext_callers.setdefault(target_path, set()).add(src_path)
+
+
+def _py_scan_file_ref_callers(
+    corpus: Corpus, path: Path, tree: ast.Module, ext_callers: dict[Path, set[Path]]
+) -> None:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            _py_record_ref_caller(corpus, path, corpus.resolve_name(path, node.id), ext_callers)
+        elif isinstance(node, ast.Attribute):
+            dotted = dotted_name(node)
+            if dotted:
+                _py_record_ref_caller(corpus, path, _resolve_call(corpus, path, dotted, None), ext_callers)
+
+
+def _py_external_prod_callers(corpus: Corpus) -> dict[Path, set[Path]]:
+    ext_callers: dict[Path, set[Path]] = {}
+    for info in corpus.functions:
+        if is_test_file(info.path):
+            continue
+        for tidx in info.resolved:
+            target_path = corpus.functions[tidx].path
+            if target_path != info.path and not is_test_file(target_path):
+                ext_callers.setdefault(target_path, set()).add(info.path)
+    for path, tree in corpus.trees.items():
+        if not is_test_file(path):
+            _py_scan_file_ref_callers(corpus, path, tree, ext_callers)
+    return ext_callers
+
+
+def _py_file_cog_and_counts(corpus: Corpus) -> tuple[dict[Path, int], dict[Path, int]]:
+    file_cog: dict[Path, int] = {}
+    file_func_count: dict[Path, int] = {}
+    for info in corpus.functions:
+        if is_test_file(info.path):
+            continue
+        file_cog[info.path] = file_cog.get(info.path, 0) + cognitive_of(info.node)
+        file_func_count[info.path] = file_func_count.get(info.path, 0) + 1
+    return file_cog, file_func_count
+
+
+def _py_caller_label(corpus: Corpus, path: Path) -> str:
+    return corpus.rel_to_unit(path) if corpus._in_unit(path) else path.name
+
+
+def _py_eval_file_budget(
+    corpus: Corpus, path: Path, callers: set[Path], file_cog: dict[Path, int], opts: _DupOpts
+) -> dict[str, object] | None:
+    rel = corpus.rel_to_unit(path)
+    cog = file_cog.get(path, 0)
+    if cog < opts.min_file_cog:
+        caller_rels = sorted(_py_caller_label(corpus, c) for c in callers)
+        return {
+            "file": rel,
+            "line": 1,
+            "rule": "fragment-file",
+            "message": f"private-only file {rel} has total_cognitive={cog} (min {opts.min_file_cog}) and 0 types/exports; inline into caller file(s) {', '.join(caller_rels)}",
+            "source": "pycheck:fragment-file",
+            "severity": "error",
+            "symbol": rel,
+            "value": 1,
+        }
+    calm_rels = sorted(
+        _py_caller_label(corpus, c)
+        for c in callers
+        if file_cog.get(c, 0) < opts.split_file_cog and line_count(corpus.sources.get(c, "")) < 450
+    )
+    if calm_rels:
+        joined = ", ".join(calm_rels)
+        return {
+            "file": rel,
+            "line": 1,
+            "rule": "premature-file-split",
+            "message": f"private-only file {rel} split prematurely while caller file(s) {joined} are below split budget (cognitive < {opts.split_file_cog}, lines < 450); keep helpers in {joined}",
+            "source": "pycheck:premature-file-split",
+            "severity": "error",
+            "symbol": rel,
+            "value": 1,
+        }
+    return None
+
+
+def _py_collect_file_budget(corpus: Corpus, selected_rels: set[str], opts: _DupOpts) -> list[dict[str, object]]:
+    ext_callers = _py_external_prod_callers(corpus)
+    file_cog, file_func_count = _py_file_cog_and_counts(corpus)
+    findings: list[dict[str, object]] = []
+    for path in corpus.unit_files:
+        if is_test_file(path) or path not in corpus.trees or corpus.rel_to_unit(path) not in selected_rels:
+            continue
+        callers = ext_callers.get(path)
+        if not callers or file_func_count.get(path, 0) < 1 or not _py_is_private_only_file(corpus, path):
+            continue
+        if hit := _py_eval_file_budget(corpus, path, callers, file_cog, opts):
+            findings.append(hit)
+    return findings
+
+
+def _py_record_test_callees(
+    corpus: Corpus, info: FunctionInfo, direct_tests: dict[int, list[FunctionInfo]]
+) -> None:
+    if not info.rel_unit or not info.bare.startswith("test_"):
+        return
+    for tidx in info.resolved:
+        if not is_test_file(corpus.functions[tidx].path):
+            direct_tests.setdefault(tidx, []).append(info)
+
+
+def _py_build_prod_graph(
+    corpus: Corpus,
+) -> tuple[dict[int, set[int]], dict[int, list[int]], dict[int, list[FunctionInfo]]]:
+    prod_callees: dict[int, set[int]] = {}
+    prod_callers: dict[int, list[int]] = {}
+    direct_tests: dict[int, list[FunctionInfo]] = {}
+    for info in corpus.functions:
+        if is_test_file(info.path):
+            _py_record_test_callees(corpus, info, direct_tests)
+            continue
+        for tidx in info.resolved:
+            if tidx != info.index and not is_test_file(corpus.functions[tidx].path):
+                prod_callees.setdefault(info.index, set()).add(tidx)
+                prod_callers.setdefault(tidx, []).append(info.index)
+    return prod_callees, prod_callers, direct_tests
+
+
+def _py_single_caller_ancestors(corpus: Corpus, start_idx: int, prod_callers: dict[int, list[int]]) -> list[int]:
+    ancestors: list[int] = []
+    seen = {start_idx}
+    curr = start_idx
+    while len(prod_callers.get(curr, ())) == 1:
+        parent = prod_callers[curr][0]
+        if parent in seen:
+            break
+        seen.add(parent)
+        ancestors.append(parent)
+        if not is_private(corpus.functions[parent].bare):
+            break
+        curr = parent
+    return ancestors
+
+
+def _py_match_anc_tests(
+    g: FunctionInfo,
+    anc: FunctionInfo,
+    direct_list: list[FunctionInfo],
+    anc_list: list[FunctionInfo],
+    selected_rels: set[str],
+    seen_syms: set[str],
+) -> list[dict[str, object]]:
+    g_cog = cognitive_of(g.node)
+    out: list[dict[str, object]] = []
+    for t1 in direct_list:
+        for t2 in anc_list:
+            if t2.index == t1.index or (t1.rel_unit not in selected_rels and t2.rel_unit not in selected_rels):
+                continue
+            sym = f"layer-test:{t1.rel_unit}:{t1.qualified}|{t2.rel_unit}:{t2.qualified}"
+            if sym in seen_syms:
+                continue
+            seen_syms.add(sym)
+            out.append(
+                {
+                    "file": t1.rel_unit,
+                    "line": t1.node.lineno,
+                    "rule": "redundant-layer-test",
+                    "message": f"test {t1.qualified} ({t1.rel_unit}) directly tests single-caller private helper {g.qualified} (cognitive={g_cog}) already exercised via {anc.qualified} in {t2.qualified} ({t2.rel_unit}); test at the owning boundary",
+                    "source": "pycheck:redundant-layer-test",
+                    "severity": "error",
+                    "symbol": sym,
+                    "value": 2,
+                }
+            )
+    return out
+
+
+def _py_layer_test_hits_for_helper(
+    corpus: Corpus,
+    g: FunctionInfo,
+    ancestors: list[int],
+    direct_tests: dict[int, list[FunctionInfo]],
+    selected_rels: set[str],
+    seen_syms: set[str],
+) -> list[dict[str, object]]:
+    g_tests = direct_tests.get(g.index, [])
+    out: list[dict[str, object]] = []
+    for aidx in ancestors:
+        anc_list = direct_tests.get(aidx, [])
+        if not anc_list:
+            continue
+        out.extend(_py_match_anc_tests(g, corpus.functions[aidx], g_tests, anc_list, selected_rels, seen_syms))
+    return out
+
+
+def _py_collect_layer_tests(
+    corpus: Corpus,
+    prod_callers: dict[int, list[int]],
+    direct_tests: dict[int, list[FunctionInfo]],
+    selected_rels: set[str],
+) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    seen_syms: set[str] = set()
+    for g in corpus.functions:
+        if is_test_file(g.path) or not g.rel_unit or not is_private(g.bare):
+            continue
+        if len(prod_callers.get(g.index, ())) != 1 or not direct_tests.get(g.index):
+            continue
+        if cognitive_of(g.node) > 10:
+            continue
+        ancestors = _py_single_caller_ancestors(corpus, g.index, prod_callers)
+        out.extend(_py_layer_test_hits_for_helper(corpus, g, ancestors, direct_tests, selected_rels, seen_syms))
+    return out
+
+
+def _py_is_matrix_test(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if any("parametrize" in name for name in decorator_names(node)):
+        return True
+    for child in ast.walk(node):
+        if isinstance(child, (ast.For, ast.AsyncFor)):
+            return True
+        if isinstance(child, ast.Call) and _py_callee_name(child) == "subTest":
+            return True
+    return False
+
+
+def _py_matrix_node_token(node: ast.AST, prod_names: set[str]) -> str:
+    if tok := _py_control_token(node):
+        return tok
+    if isinstance(node, ast.Compare):
+        return "CMP"
+    if isinstance(node, ast.Assert):
+        return "ASSERT"
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return "WITH"
+    if isinstance(node, ast.Call):
+        cname = _py_callee_name(node)
+        if cname and cname not in _PY_DUP_NOISE:
+            return "CALL:PROD" if cname in prod_names else "CALL:" + cname
+    return ""
+
+
+def _py_test_matrix_tokens(fn: ast.FunctionDef | ast.AsyncFunctionDef, prod_names: set[str]) -> list[str]:
+    return [tok for n in ast.walk(fn) if (tok := _py_matrix_node_token(n, prod_names))]
+
+
+def _py_reaches(start: int, target: int, prod_callees: dict[int, set[int]]) -> bool:
+    stack = list(prod_callees.get(start, ()))
+    seen = {start}
+    while stack:
+        curr = stack.pop()
+        if curr == target:
+            return True
+        if curr in seen:
+            continue
+        seen.add(curr)
+        stack.extend(prod_callees.get(curr, ()))
+    return False
+
+
+def _py_find_reachable_pair(
+    callees_a: list[int], callees_b: list[int], prod_callees: dict[int, set[int]]
+) -> tuple[int, int] | None:
+    for f in callees_a:
+        for g in callees_b:
+            if f == g:
+                continue
+            if _py_reaches(f, g, prod_callees):
+                return (f, g)
+            if _py_reaches(g, f, prod_callees):
+                return (g, f)
+    return None
+
+
+class _PyMatrixTest(NamedTuple):
+    info: FunctionInfo
+    grams: set[str]
+    prod_callees: list[int]
+
+
+def _py_eval_matrix_pair(
+    corpus: Corpus, a: _PyMatrixTest, b: _PyMatrixTest, prod_callees: dict[int, set[int]]
+) -> dict[str, object] | None:
+    ov, inter = _py_overlap(a.grams, b.grams)
+    if _py_jaccard(a.grams, b.grams) < 0.60 and not (ov >= 0.65 and inter >= 4):
+        return None
+    edge = _py_find_reachable_pair(a.prod_callees, b.prod_callees, prod_callees)
+    if edge is None:
+        return None
+    caller_fn = corpus.functions[edge[0]]
+    callee_fn = corpus.functions[edge[1]]
+    pair = sorted([f"{a.info.rel_unit}:{a.info.qualified}", f"{b.info.rel_unit}:{b.info.qualified}"])
+    return {
+        "file": a.info.rel_unit,
+        "line": a.info.node.lineno,
+        "rule": "duplicate-test-matrix",
+        "message": f"duplicate test matrix: {a.info.qualified} ({a.info.rel_unit}) and {b.info.qualified} ({b.info.rel_unit}) replay the same table/assertion skeleton across caller->callee {caller_fn.qualified} -> {callee_fn.qualified}",
+        "source": "pycheck:duplicate-test-matrix",
+        "severity": "error",
+        "symbol": f"test-matrix:{pair[0]}|{pair[1]}",
+        "value": 2,
+    }
+
+
+def _py_build_matrix_test(corpus: Corpus, info: FunctionInfo, prod_names: set[str]) -> _PyMatrixTest | None:
+    if not is_test_file(info.path) or not info.rel_unit or not info.bare.startswith("test_"):
+        return None
+    pcallees = [t for t in info.resolved if not is_test_file(corpus.functions[t].path)]
+    if not pcallees or not _py_is_matrix_test(info.node):
+        return None
+    toks = _py_test_matrix_tokens(info.node, prod_names)
+    return _PyMatrixTest(info, _py_ngrams(toks, 3), pcallees) if len(toks) >= 5 else None
+
+
+def _py_index_matrix_tests(corpus: Corpus) -> list[_PyMatrixTest]:
+    prod_names = {f.bare for f in corpus.functions if not is_test_file(f.path)}
+    items: list[_PyMatrixTest] = []
+    for info in corpus.functions:
+        if item := _py_build_matrix_test(corpus, info, prod_names):
+            items.append(item)
+    return items
+
+
+def _py_collect_matrix_tests(
+    corpus: Corpus, prod_callees: dict[int, set[int]], selected_rels: set[str]
+) -> list[dict[str, object]]:
+    items = _py_index_matrix_tests(corpus)
+    out: list[dict[str, object]] = []
+    for i, a in enumerate(items):
+        for b in items[i + 1 :]:
+            if a.info.rel_unit not in selected_rels and b.info.rel_unit not in selected_rels:
+                continue
+            if hit := _py_eval_matrix_pair(corpus, a, b, prod_callees):
+                out.append(hit)
+    return out
+
+
+def _py_collect_redundant_tests(corpus: Corpus, selected_rels: set[str]) -> list[dict[str, object]]:
+    prod_callees, prod_callers, direct_tests = _py_build_prod_graph(corpus)
+    return _py_collect_layer_tests(corpus, prod_callers, direct_tests, selected_rels) + _py_collect_matrix_tests(
+        corpus, prod_callees, selected_rels
+    )
 
 
 def _select_unit_files(corpus: Corpus, file_filter: str) -> list[Path]:
@@ -1680,7 +2106,7 @@ def _resolve_single(corpus: Corpus, path: Path, name: str) -> tuple[str, str] | 
 
 
 def _resolve_module_target(corpus: Corpus, target: str, parts: list[str]) -> tuple[str, str] | None:
-    base_module = target[len("module:"):]
+    base_module = target[len("module:"):] if target.startswith("module:") else target
     full = ".".join([base_module, *parts[1:]])
     pieces = full.split(".")
     mod = ".".join(pieces[:-1])
@@ -1699,11 +2125,9 @@ def _resolve_symbol_target(corpus: Corpus, target: str, attr: str) -> tuple[str,
 
 
 def _resolve_import_target(corpus: Corpus, target: str, parts: list[str], attr: str) -> tuple[str, str] | None:
-    if target.startswith("module:"):
-        return _resolve_module_target(corpus, target, parts)
     if target.startswith("symbol:"):
         return _resolve_symbol_target(corpus, target, attr)
-    return None
+    return _resolve_module_target(corpus, target, parts)
 
 
 def _resolve_self_attr(corpus: Corpus, module: str, in_class: str, attr: str) -> tuple[str, str] | None:
@@ -2202,6 +2626,8 @@ def main() -> int:
     parser.add_argument("--dup-interfaces", type=_parse_bool_flag, default="true", dest="dup_interfaces")
     parser.add_argument("--dup-configs", type=_parse_bool_flag, default="false", dest="dup_configs")
     parser.add_argument("--dup-iface-exclude", type=_parse_csv_prefixes, default="", dest="dup_iface_exclude")
+    parser.add_argument("--min-file-cog", "-min-file-cog", type=int, default=12, dest="min_file_cog")
+    parser.add_argument("--split-file-cog", "-split-file-cog", type=int, default=60, dest="split_file_cog")
     args = parser.parse_args()
     if args.timeout_ms < 0:
         print("pycheck: timeout-ms must be zero or greater", file=sys.stderr)
@@ -2220,7 +2646,13 @@ def main() -> int:
     try:
         corpus_files = iter_python_files(root, args.timeout_ms, started_at)
         corpus = Corpus(root, unit, args.reference_roots, corpus_files, args.timeout_ms, started_at)
-        dup_opts = _DupOpts(args.dup_interfaces, args.dup_configs, args.dup_iface_exclude)
+        dup_opts = _DupOpts(
+            args.dup_interfaces,
+            args.dup_configs,
+            args.dup_iface_exclude,
+            args.min_file_cog,
+            args.split_file_cog,
+        )
         report = build_report(corpus, args.file_filter or "", dup_opts)
     except TimeoutError as err:
         print(f"pycheck: {err}", file=sys.stderr)

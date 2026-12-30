@@ -17,6 +17,9 @@ export interface QualityReferenceConfig {
 	dupInterfaceExcludeDirs: string[];
 	advisoryMinScore: number;
 	advisoryMaxItems: number;
+	minNewFileCognitive: number;
+	splitFileCognitive: number;
+	maxFileCognitive: number;
 }
 
 const CONFIG_FILES = [".omp-quality.json"];
@@ -68,6 +71,9 @@ export function defaultReferenceConfig(): QualityReferenceConfig {
 		dupInterfaceExcludeDirs: [],
 		advisoryMinScore: 50,
 		advisoryMaxItems: 5,
+		minNewFileCognitive: 12,
+		splitFileCognitive: 60,
+		maxFileCognitive: 120,
 	};
 }
 
@@ -106,6 +112,9 @@ function applyDupAndAdvisoryConfig(config: QualityReferenceConfig, raw: Record<s
 	if (raw.dupInterfaceExcludeDirs !== undefined) config.dupInterfaceExcludeDirs = stringList(raw.dupInterfaceExcludeDirs);
 	config.advisoryMinScore = boundedInt(raw.advisoryMinScore, [0, 100], "advisoryMinScore") ?? config.advisoryMinScore;
 	config.advisoryMaxItems = boundedInt(raw.advisoryMaxItems, [1, 100], "advisoryMaxItems") ?? config.advisoryMaxItems;
+	config.minNewFileCognitive = boundedInt(raw.minNewFileCognitive, [0, 500], "minNewFileCognitive") ?? config.minNewFileCognitive;
+	config.splitFileCognitive = boundedInt(raw.splitFileCognitive, [0, 2000], "splitFileCognitive") ?? config.splitFileCognitive;
+	config.maxFileCognitive = boundedInt(raw.maxFileCognitive, [10, 5000], "maxFileCognitive") ?? config.maxFileCognitive;
 }
 
 function boundedInt(value: unknown, bounds: readonly [number, number], field: string): number | undefined {

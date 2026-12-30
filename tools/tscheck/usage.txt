@@ -15,4 +15,6 @@ Usage: tscheck [options]
   -dup-interfaces <bool>  check duplicate interfaces (default true)
   -dup-configs <bool>     check duplicate config/options structs (default false)
   -dup-iface-exclude <p>  comma-separated dir prefixes excluded from interface dup check
+  -min-file-cog <n>       min total cognitive for private-only files (default 12)
+  -split-file-cog <n>     min caller cognitive before private file split (default 60)
   --version               print version

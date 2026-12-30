@@ -42,8 +42,9 @@ type RuleFinding struct {
 }
 
 type parsedFile struct {
-	rel  string
-	file *ast.File
+	rel   string
+	file  *ast.File
+	lines int
 }
 
 type funcParamSpec struct {
@@ -102,7 +103,7 @@ func filterRuleFindingsByFile(items []RuleFinding, filter string) []RuleFinding 
 	}
 	out := make([]RuleFinding, 0, len(items))
 	for _, item := range items {
-		if item.File == filter || (item.Rule == "dup-code" && strings.Contains(item.Message, "("+filter+")")) {
+		if matchesFileFilter(item.File, filter) || strings.Contains(item.Message, filter) {
 			out = append(out, item)
 		}
 	}
