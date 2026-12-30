@@ -853,4 +853,114 @@ test("duplicate-test-matrix catches containment pairs (jaccard < 0.60, overlap >
 			rmSync(dir, { recursive: true, force: true });
 		}
 	}
+
+	const negativeCases = [
+		{
+			id: "go-low-overlap",
+			adapter: goAdapter,
+			files: {
+				"a.go": "package p\nfunc Inner(x int) (int, error) { return x + 1, nil }\nfunc Outer(x int) (int, error) { return Inner(x) }\n",
+				"outer_test.go": 'package p\nimport "testing"\nfunc TestOuter(t *testing.T) {\n\tfor _, x := range []int{1, 2} {\n\t\tgot, err := Outer(x)\n\t\tif err != nil { t.Fatal(err) }\n\t\tif got == 0 { t.SkipNow() }\n\t\tif x < 0 { t.FailNow(); return }\n\t}\n}\n',
+				"inner_test.go": 'package p\nimport "testing"\nfunc TestInner(t *testing.T) {\n\tfor _, x := range []int{1, 2} {\n\t\tgot, err := Inner(x)\n\t\tif err != nil { t.Fatal(err) }\n\t\tif got > 99 { t.Log(got) }\n\t\tif x == 42 { t.Helper() }\n\t}\n}\n',
+			},
+		},
+		{
+			id: "go-low-inter",
+			adapter: goAdapter,
+			files: {
+				"a.go": "package p\nfunc Inner(x int) int { return x + 1 }\nfunc Outer(x int) int { return Inner(x) }\n",
+				"outer_test.go": 'package p\nimport "testing"\nfunc TestOuter(t *testing.T) {\n\tfor _, x := range []int{1, 2} {\n\t\tgot := Outer(x)\n\t\tif got != 2 { t.Fatal(got) }\n\t}\n}\n',
+				"inner_test.go": 'package p\nimport "testing"\nfunc TestInner(t *testing.T) {\n\tfor _, x := range []int{1, 2} {\n\t\tgot := Inner(x)\n\t\tif got != 2 { t.Fatal(got) }\n\t\tif got < 0 { t.Log("neg") }\n\t\tif x == 9 { t.Skip("s") }\n\t}\n}\n',
+			},
+		},
+		{
+			id: "python-low-overlap",
+			adapter: pythonAdapter,
+			files: {
+				"a.py": "def inner(x: int) -> int:\n    return x + 1\ndef outer(x: int) -> int:\n    return inner(x)\n",
+				"test_outer.py": "from a import outer\ndef _check_a(v: int) -> None:\n    pass\ndef test_outer() -> None:\n    for x, want in [(1, 2)]:\n        got = outer(x)\n        assert got >= 0\n        if got != want:\n            _check_a(got)\n            if x < 0: return\n",
+				"test_inner.py": "import contextlib\nfrom a import inner\ndef _check_b(v: int) -> None:\n    pass\ndef test_inner() -> None:\n    for x, want in [(1, 2)]:\n        got = inner(x)\n        assert got >= 0\n        if got != want:\n            with contextlib.nullcontext(): _check_b(got)\n",
+			},
+		},
+		{
+			id: "python-low-inter",
+			adapter: pythonAdapter,
+			files: {
+				"a.py": "def inner(x: int) -> int:\n    return x + 1\ndef outer(x: int) -> int:\n    return inner(x)\n",
+				"test_outer.py": "from a import outer\ndef test_outer() -> None:\n    for x in [1, 2]:\n        got = outer(x)\n        if got > 0:\n            assert got\n",
+				"test_inner.py": "from a import inner\ndef test_inner() -> None:\n    for x in [1, 2]:\n        got = inner(x)\n        if got > 0: assert got\n        if x == 9: return\n        if got < 0: assert False\n",
+			},
+		},
+		{
+			id: "ts-low-overlap",
+			adapter: tsAdapter,
+			files: {
+				"a.ts": "export function inner(x: number): number { return x + 1; }\nexport function outer(x: number): number { return inner(x); }\n",
+				"outer.test.ts": 'import { outer } from "./a.ts";\nfunction checkA(_v: number): void {}\ntest("test_outer", () => {\n\tfor (const [x, want] of [[1, 2]]) {\n\t\tconst got = outer(x);\n\t\tif (got >= 0) { if (got !== want) { checkA(got); return; } }\n\t\tif (x < 0) { checkA(x); }\n\t}\n});\n',
+				"inner.test.ts": 'import { inner } from "./a.ts";\nfunction checkB(_v: number): void {}\ntest("test_inner", () => {\n\tfor (const [x, want] of [[1, 2]]) {\n\t\tconst got = inner(x);\n\t\tif (got >= 0) { if (got !== want) { checkB(got); continue; } }\n\t\tif (got > 99) { throw got; }\n\t}\n});\n',
+			},
+		},
+		{
+			id: "ts-low-inter",
+			adapter: tsAdapter,
+			files: {
+				"a.ts": "export function inner(x: number): number { return x + 1; }\nexport function outer(x: number): number { return inner(x); }\n",
+				"outer.test.ts": 'import { outer } from "./a.ts";\ntest("test_outer", () => {\n\tfor (const x of [1, 2]) {\n\t\tconst got = outer(x);\n\t\tif (got !== 2) { throw got; }\n\t}\n});\n',
+				"inner.test.ts": 'import { inner } from "./a.ts";\ntest("test_inner", () => {\n\tfor (const x of [1, 2]) {\n\t\tconst got = inner(x);\n\t\tif (got !== 2) { throw got; }\n\t\tif (got < 0) { return; }\n\t\tif (x === 9) { continue; }\n\t}\n});\n',
+			},
+		},
+	];
+
+	for (const c of negativeCases) {
+		const dir = mkdtempSync(join(tmpdir(), `matrix-neg-${c.id}-`));
+		try {
+			for (const [name, body] of Object.entries(c.files)) {
+				writeFileSync(join(dir, name), body, "utf8");
+			}
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			const report = await c.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			const hits = report.ruleFindings.filter(f => f.rule === "duplicate-test-matrix");
+			assert.deepEqual(hits, [], `${c.id}: expected no duplicate-test-matrix finding, got=${JSON.stringify(hits)}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("pythonAdapter dup-code:similar-function preserves shared pre-order 3-grams when one copy appends trailing branches", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "py-preorder-dup-"));
+	try {
+		writeFileSync(
+			join(dir, "mod.py"),
+			[
+				"def norm(v: str) -> str:",
+				"    return v.strip()",
+				"def alpha(a: str, b: str, c: str) -> str:",
+				"    x = norm(a)",
+				"    if not x: return norm(b)",
+				"    y = norm(b)",
+				"    if not y: return norm(c)",
+				"    z = norm(c)",
+				"    if x == y: return z",
+				"    return x + y + z",
+				"def beta(a: str, b: str, c: str) -> str:",
+				"    x = norm(a)",
+				"    if not x: return norm(b)",
+				"    y = norm(b)",
+				"    if not y: return norm(c)",
+				"    z = norm(c)",
+				"    if x == y: return z",
+				"    if z == 'skip': return x",
+				"    if a == 'halt': return y",
+				"    return x + y + z",
+			].join("\n"),
+			"utf8",
+		);
+		const { pi } = makePi();
+		const report = await pythonAdapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+		const hit = report.ruleFindings.find(f => f.rule === "dup-code" && f.symbol === "pair:alpha|beta");
+		assert.ok(hit, `expected pair:alpha|beta under pre-order tokenization, got=${JSON.stringify(report.ruleFindings)}`);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

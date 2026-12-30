@@ -1262,11 +1262,21 @@ def _py_control_token(node: ast.AST) -> str:
     return ""
 
 
+def _py_preorder_nodes(root: ast.AST) -> list[ast.AST]:
+    out: list[ast.AST] = []
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        out.append(node)
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+    return out
+
+
 def _py_dup_tokenize(fn: ast.AST) -> tuple[list[str], set[str]]:
     toks: list[str] = []
     callees: set[str] = set()
     fn_name = fn.name if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""
-    for n in ast.walk(fn):
+    for n in _py_preorder_nodes(fn):
         if tok := _py_control_token(n):
             toks.append(tok)
         elif isinstance(n, ast.Call):
@@ -1772,14 +1782,7 @@ def _py_matrix_node_token(node: ast.AST, prod_names: set[str]) -> str:
 
 
 def _py_test_matrix_tokens(fn: ast.FunctionDef | ast.AsyncFunctionDef, prod_names: set[str]) -> list[str]:
-    out: list[str] = []
-    stack: list[ast.AST] = [fn]
-    while stack:
-        node = stack.pop()
-        if tok := _py_matrix_node_token(node, prod_names):
-            out.append(tok)
-        stack.extend(reversed(list(ast.iter_child_nodes(node))))
-    return out
+    return [tok for n in _py_preorder_nodes(fn) if (tok := _py_matrix_node_token(n, prod_names))]
 
 
 def _py_reaches(start: int, target: int, prod_callees: dict[int, set[int]]) -> bool:
