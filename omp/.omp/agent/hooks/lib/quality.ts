@@ -390,12 +390,52 @@ function collectRuleGateFindings(pkg: string, diff: QualityDelta): GateFinding[]
 	return findings;
 }
 
-function parseAdvisoryDupPair(item: RuleFinding): [string, string] | null {
+type AdvisoryDupKind = "struct" | "function";
+
+interface AdvisoryDupEndpoint {
+	key: string;
+	label: string;
+}
+
+interface AdvisoryDupEdge {
+	item: RuleFinding;
+	a: AdvisoryDupEndpoint;
+	b: AdvisoryDupEndpoint;
+}
+
+const DUP_ENDPOINT_RE = /([A-Za-z0-9_.$]+)\s+\(([^()\s]+)\)/g;
+
+function extractDupFiles(message: string, a: string, b: string, fallback: string): [string, string] {
+	let fileA = "";
+	let fileB = "";
+	for (const match of message.matchAll(DUP_ENDPOINT_RE)) {
+		const name = match[1];
+		const file = match[2];
+		if (name === a && !fileA) {
+			fileA = file;
+		} else if (name === b && !fileB) {
+			fileB = file;
+		}
+	}
+	return [fileA || fallback, fileB || fallback];
+}
+
+function parseAdvisoryDupPair(item: RuleFinding): { kind: AdvisoryDupKind; edge: AdvisoryDupEdge } | null {
 	if (item.rule !== "dup-code" || item.severity !== "advisory") return null;
 	if (!item.symbol?.startsWith("pair:")) return null;
 	const parts = item.symbol.slice(5).split("|");
 	if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-	return [parts[0], parts[1]];
+	const [nameA, nameB] = parts;
+	const [fileA, fileB] = extractDupFiles(item.message, nameA, nameB, item.file);
+	const isStruct = item.source?.endsWith(":similar-struct") || item.source?.endsWith(":duplicate-struct");
+	return {
+		kind: isStruct ? "struct" : "function",
+		edge: {
+			item,
+			a: { key: `${fileA}:${nameA}`, label: `${nameA} (${fileA})` },
+			b: { key: `${fileB}:${nameB}`, label: `${nameB} (${fileB})` },
+		},
+	};
 }
 
 function addUndirectedEdge(adj: Map<string, Set<string>>, a: string, b: string): void {
@@ -430,38 +470,51 @@ function collectComponent(start: string, adj: Map<string, Set<string>>, visited:
 	return nodes.sort();
 }
 
-export function clusterAdvisoryDupFindings(findings: RuleFinding[]): RuleFinding[] {
-	const out: RuleFinding[] = [];
-	const pairEdges: Array<{ item: RuleFinding; a: string; b: string }> = [];
+function clusterDupKind(edges: AdvisoryDupEdge[], kind: AdvisoryDupKind): RuleFinding[] {
 	const adj = new Map<string, Set<string>>();
-	for (const item of findings) {
-		const pair = parseAdvisoryDupPair(item);
-		if (!pair) {
-			out.push(item);
-			continue;
-		}
-		pairEdges.push({ item, a: pair[0], b: pair[1] });
-		addUndirectedEdge(adj, pair[0], pair[1]);
+	const labels = new Map<string, string>();
+	for (const edge of edges) {
+		addUndirectedEdge(adj, edge.a.key, edge.b.key);
+		labels.set(edge.a.key, edge.a.label);
+		labels.set(edge.b.key, edge.b.label);
 	}
-	if (pairEdges.length === 0) return findings;
+	const out: RuleFinding[] = [];
 	const visited = new Set<string>();
+	const noun = kind === "struct" ? "structs" : "functions";
 	for (const node of adj.keys()) {
 		if (visited.has(node)) continue;
 		const members = collectComponent(node, adj, visited);
 		const memberSet = new Set(members);
-		const group = pairEdges.filter(e => memberSet.has(e.a)).map(e => e.item);
+		const group = edges.filter(e => memberSet.has(e.a.key)).map(e => e.item);
 		if (members.length < 3) {
 			out.push(...group);
 			continue;
 		}
-		const first = group[0];
+		const formatted = members.map(k => labels.get(k) ?? k).sort();
 		out.push({
-			...first,
-			message: `${members.length} functions share duplicated pattern: ${members.join(", ")}`,
+			...group[0],
+			message: `${members.length} ${noun} share duplicated pattern: ${formatted.join(", ")}`,
 			symbol: `cluster:${members.join("|")}`,
 			value: members.length,
 		});
 	}
+	return out;
+}
+
+export function clusterAdvisoryDupFindings(findings: RuleFinding[]): RuleFinding[] {
+	const out: RuleFinding[] = [];
+	const byKind: Record<AdvisoryDupKind, AdvisoryDupEdge[]> = { function: [], struct: [] };
+	for (const item of findings) {
+		const parsed = parseAdvisoryDupPair(item);
+		if (!parsed) {
+			out.push(item);
+			continue;
+		}
+		byKind[parsed.kind].push(parsed.edge);
+	}
+	if (byKind.function.length === 0 && byKind.struct.length === 0) return findings;
+	out.push(...clusterDupKind(byKind.function, "function"));
+	out.push(...clusterDupKind(byKind.struct, "struct"));
 	return out;
 }
 

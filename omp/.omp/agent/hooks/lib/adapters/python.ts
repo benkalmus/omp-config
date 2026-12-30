@@ -244,29 +244,31 @@ function pycheckArgs(
 	return args;
 }
 
-function arrayOrEmpty<T>(value: T[] | undefined): T[] {
-	return Array.isArray(value) ? value : [];
+function requiredArray<T>(raw: Record<string, unknown>, key: string): T[] {
+	const value = raw[key];
+	if (Array.isArray(value)) return value as T[];
+	throw new AnalysisError("pycheck", `missing required report field (${key})`);
 }
 
 function parsePycheckReport(stdout: string): QualityReport {
-	let parsed: Partial<QualityReport>;
+	let parsed: Record<string, unknown>;
 	try {
-		parsed = JSON.parse(stdout) as Partial<QualityReport>;
+		parsed = JSON.parse(stdout) as Record<string, unknown>;
 	} catch {
 		throw new AnalysisError("pycheck", "returned invalid JSON");
 	}
-	if (!parsed || typeof parsed !== "object" || !parsed.summary) {
+	if (!parsed || typeof parsed !== "object" || !parsed.summary || typeof parsed.summary !== "object") {
 		throw new AnalysisError("pycheck", "returned invalid JSON");
 	}
 	return {
-		summary: parsed.summary,
-		functions: arrayOrEmpty(parsed.functions as FunctionMetric[] | undefined),
-		singleUse: arrayOrEmpty(parsed.singleUse),
-		spacedSubtests: arrayOrEmpty(parsed.spacedSubtests),
-		suppressions: arrayOrEmpty(parsed.suppressions),
-		testSkips: arrayOrEmpty(parsed.testSkips),
-		deadPrivate: arrayOrEmpty(parsed.deadPrivate),
-		ruleFindings: arrayOrEmpty(parsed.ruleFindings),
+		summary: parsed.summary as QualitySummary,
+		functions: requiredArray<FunctionMetric>(parsed, "functions"),
+		singleUse: requiredArray(parsed, "singleUse"),
+		spacedSubtests: requiredArray(parsed, "spacedSubtests"),
+		suppressions: requiredArray(parsed, "suppressions"),
+		testSkips: requiredArray(parsed, "testSkips"),
+		deadPrivate: requiredArray(parsed, "deadPrivate"),
+		ruleFindings: requiredArray(parsed, "ruleFindings"),
 	};
 }
 

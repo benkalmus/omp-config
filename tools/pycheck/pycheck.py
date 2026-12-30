@@ -1020,7 +1020,7 @@ def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_o
         + _py_collect_eager_error_args(prod_trees, selected_rels)
         + _py_collect_type_lifetime(prod_trees, all_trees, selected_rels)
         + _py_collect_redundant_receiver_params(prod_trees, selected_rels)
-        + _py_collect_single_caller_leaves(prod_trees, selected_rels)
+        + _py_collect_single_caller_leaves(corpus, selected_rels)
         + _py_collect_single_use_globals(prod_trees, selected_rels)
         + _py_collect_large_string_literals(corpus, selected_set)
         + _py_collect_dup_code(corpus, prod_trees, selected_rels, dup_opts)
@@ -1077,19 +1077,10 @@ def _py_collect_redundant_receiver_params(prod_trees: list[tuple[str, ast.AST]],
     return findings
 
 
-def _py_record_fn_callees(fn: ast.FunctionDef | ast.AsyncFunctionDef, callers: dict[str, set[str]]) -> None:
-    for sub in ast.walk(fn):
-        if isinstance(sub, ast.Call) and (cname := _py_callee_name(sub)) and cname != fn.name:
-            callers.setdefault(cname, set()).add(fn.name)
-
-
-def _py_func_caller_sets(prod_trees: list[tuple[str, ast.AST]]) -> dict[str, set[str]]:
-    callers: dict[str, set[str]] = {}
-    for _, tree in prod_trees:
-        for fn in ast.walk(tree):
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                _py_record_fn_callees(fn, callers)
-    return callers
+def _py_record_fn_callees(info: FunctionInfo, callers: dict[str, set[str]]) -> None:
+    for sub in ast.walk(info.node):
+        if isinstance(sub, ast.Call) and (cname := _py_callee_name(sub)) and cname != info.bare:
+            callers.setdefault(cname, set()).add(info.qualified)
 
 
 def _py_eval_leaf_fn(rel: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, callers: dict[str, set[str]]) -> dict[str, object] | None:
@@ -1104,16 +1095,17 @@ def _py_eval_leaf_fn(rel: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, calle
     return {"file": rel, "line": fn.lineno, "rule": "single-caller-leaf", "message": f"private {fn.name} has 1 caller, {lines} lines, <= 1 branch; consider inlining instead of micro-slicing", "source": "pycheck:single-caller-leaf", "severity": "commit-hint", "symbol": fn.name, "caller": sole_caller}
 
 
-def _py_collect_single_caller_leaves(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
-    callers = _py_func_caller_sets(prod_trees)
+def _py_collect_single_caller_leaves(corpus: Corpus, selected_rels: set[str]) -> list[dict[str, object]]:
+    prod_funcs = [info for info in corpus.functions if info.rel_unit and not is_test_file(info.path)]
+    callers: dict[str, set[str]] = {}
+    for info in prod_funcs:
+        _py_record_fn_callees(info, callers)
     findings: list[dict[str, object]] = []
-    for rel, tree in prod_trees:
-        if rel not in selected_rels:
+    for info in prod_funcs:
+        if info.rel_unit not in selected_rels:
             continue
-        for fn in ast.walk(tree):
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if hit := _py_eval_leaf_fn(rel, fn, callers):
-                    findings.append(hit)
+        if hit := _py_eval_leaf_fn(info.rel_unit, info.node, callers):
+            findings.append(hit)
     return findings
 
 

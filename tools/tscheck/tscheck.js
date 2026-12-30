@@ -1919,11 +1919,25 @@ function collectTsRedundantReceiverParams(prodMods, reportedSet, stripUnit) {
   return findings;
 }
 
+function tsCallerOwner(n, owner) {
+  const name = functionName(n);
+  if (!name) return owner;
+  if (ts.isFunctionDeclaration(n)) return name;
+  if (ts.isMethodDeclaration(n) && ts.isClassDeclaration(n.parent)) {
+    return `${functionName(n.parent) || "default"}.${name}`;
+  }
+  if (ts.isVariableDeclaration(n) && isFunctionInitializer(n.initializer)) {
+    const stmt = n.parent.parent;
+    if (ts.isVariableStatement(stmt) && ts.isSourceFile(stmt.parent)) return name;
+  }
+  return owner;
+}
+
 function collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit) {
   const callers = new Map();
   for (const mod of prodMods) {
     const visit = (n, owner) => {
-      const nextOwner = ts.isFunctionDeclaration(n) && n.name ? n.name.text : owner;
+      const nextOwner = tsCallerOwner(n, owner);
       if (ts.isCallExpression(n)) {
         const cname = tsCalleeName(n.expression);
         if (cname && cname !== nextOwner) {
