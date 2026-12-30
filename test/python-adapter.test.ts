@@ -78,7 +78,18 @@ test("merges pycheck metrics with ruff and pyright findings", async () => {
 		exec(cmd, args, cwd) {
 			cwdLog.push(`${cmd}@${cwd}`);
 			if (cmd === "pycheck") {
-				assert.deepEqual(args, ["-dir", unitDir, "-unit", ".", "-timeout-ms", "30000", "--dup-interfaces=true", "--dup-configs=false"]);
+				assert.deepEqual(args, [
+					"-dir",
+					unitDir,
+					"-unit",
+					".",
+					"-timeout-ms",
+					"30000",
+					"--dup-interfaces=true",
+					"--dup-configs=false",
+					"--min-file-cog=12",
+					"--split-file-cog=60",
+				]);
 				return { code: 0, stdout: JSON.stringify(pycheckReport), stderr: "" };
 			}
 			if (cmd === "ruff") {

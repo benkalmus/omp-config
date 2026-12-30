@@ -16,6 +16,8 @@ type dupOptions struct {
 	checkInterfaces  bool
 	checkConfigs     bool
 	ifaceExcludeDirs []string
+	minFileCog       int
+	splitFileCog     int
 }
 
 var dupStdlibNoise = map[string]bool{
@@ -59,12 +61,14 @@ type dupFuncSig struct {
 }
 
 type dupFunc struct {
-	qual string
-	bare string
-	recv string
-	file string
-	line int
-	sig  dupFuncSig
+	qual  string
+	bare  string
+	recv  string
+	file  string
+	line  int
+	stmts int
+	cyc   int
+	sig   dupFuncSig
 }
 
 type dupStruct struct {
@@ -183,11 +187,13 @@ func (c *dupCorpus) indexFuncDecl(rel string, d *ast.FuncDecl, isTest bool) {
 		}
 	}
 	c.funcs = append(c.funcs, dupFunc{
-		qual: qual,
-		bare: d.Name.Name,
-		recv: recv,
-		file: rel,
-		line: c.fset.Position(d.Pos()).Line,
+		qual:  qual,
+		bare:  d.Name.Name,
+		recv:  recv,
+		file:  rel,
+		line:  c.fset.Position(d.Pos()).Line,
+		stmts: len(d.Body.List),
+		cyc:   calcCyclomatic(d.Body),
 		sig: dupFuncSig{
 			tokens:      toks,
 			callees:     callees,
@@ -415,7 +421,29 @@ func evalFuncAdvisoryDup(a, b dupFunc) (RuleFinding, bool) {
 	return RuleFinding{}, false
 }
 
+func isThinDelegatingFunc(f dupFunc) bool {
+	if f.cyc > 3 {
+		return false
+	}
+	return f.stmts <= 6 || len(f.sig.tokens) <= 8
+}
+
+func areSiblingDelegatingWrappers(a, b dupFunc) bool {
+	if !isThinDelegatingFunc(a) || !isThinDelegatingFunc(b) {
+		return false
+	}
+	for c := range a.sig.callees {
+		if b.sig.callees[c] && c != a.bare && c != b.bare {
+			return true
+		}
+	}
+	return false
+}
+
 func evalFuncTokenDup(a, b dupFunc) (RuleFinding, bool) {
+	if areSiblingDelegatingWrappers(a, b) {
+		return RuleFinding{}, false
+	}
 	ga, gb := dupNgrams(a.sig.tokens, 3), dupNgrams(b.sig.tokens, 3)
 	_, interCall := dupOverlap(a.sig.callees, b.sig.callees)
 	if interCall < 1 {

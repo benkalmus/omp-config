@@ -1567,7 +1567,8 @@ function buildReport(options) {
   checkAnalysisTimeout(timeoutMs);
   const singleUse = collectSingleUse(modules, reported.productionModules).map((hit) => ({ ...hit, file: stripUnit(hit.file) }));
 
-  const ruleFindings = collectDesignRuleFindings(modules, reported.productionModules, reportedModules, stripUnit, options);
+  const ruleFindings = collectDesignRuleFindings({ modules, productionModules: reported.productionModules, reportedModules, allFunctions, corpus, stripUnit }, options);
+  const testFunctions = collectReportedTestFunctions(reportedModules, corpus, stripUnit);
   const summary = buildSummary(reported, singleUse, modules);
   return {
     summary,
@@ -1577,6 +1578,7 @@ function buildReport(options) {
     suppressions: reported.suppressions,
     testSkips: reported.testSkips,
     deadPrivate: reported.deadPrivate,
+    testFunctions,
     ruleFindings,
     reference,
     elapsedMs: elapsedMs(),
@@ -2078,13 +2080,20 @@ function collectTsLargeStringLiterals(modules, reportedMods, stripUnit) {
 const TS_DUP_NOISE = new Set(["log", "warn", "error", "push", "map", "filter", "join", "trim", "slice", "includes", "startsWith", "endsWith", "toLowerCase", "toUpperCase", "keys", "values", "entries", "from"]);
 const TS_META_FIELDS = new Set(["name", "file", "line", "id"]);
 
+function tsDupControlToken(n) {
+  if (ts.isIfStatement(n)) return "IF";
+  if (isTsLoopNode(n)) return "LOOP";
+  if (ts.isReturnStatement(n)) return "RET";
+  if (ts.isThrowStatement(n)) return "THROW";
+  return "";
+}
+
 function tsDupTokenize(body) {
   const toks = [];
   const callees = new Set();
   const walk = (n) => {
-    if (ts.isIfStatement(n)) toks.push("IF");
-    else if (isTsLoopNode(n)) toks.push("LOOP");
-    else if (ts.isReturnStatement(n)) toks.push("RET");
+    const ct = tsDupControlToken(n);
+    if (ct) toks.push(ct);
     else if (ts.isCallExpression(n)) {
       const c = tsCalleeName(n.expression);
       if (c && !TS_DUP_NOISE.has(c)) {
@@ -2136,11 +2145,14 @@ function tsExactBody(body, sf) {
 function buildTsDupFuncProfile(stmt, sf, file) {
   if (!ts.isFunctionDeclaration(stmt) || !stmt.name || !stmt.body) return null;
   const { toks, callees } = tsDupTokenize(stmt.body);
+  callees.delete(stmt.name.text);
   const exactBody = tsExactBody(stmt.body, sf);
   if (toks.length < 4 && !exactBody) return null;
   const grams = toks.length >= 4 ? tsNgrams(toks, 3) : new Set();
   const line = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
-  return { file, line, name: stmt.name.text, grams, callees, exactBody };
+  const stmtCount = significantStatements(stmt.body).length;
+  const cyclomatic = countCyclomatic(stmt);
+  return { file, line, name: stmt.name.text, grams, callees, exactBody, stmtCount, tokCount: toks.length, cyclomatic };
 }
 
 function indexTsDupFuncs(prodMods, stripUnit) {
@@ -2156,13 +2168,19 @@ function indexTsDupFuncs(prodMods, stripUnit) {
   return profiles;
 }
 
+function isThinDelegatingWrapper(p) {
+  return (p.stmtCount <= 6 || p.tokCount <= 8) && p.cyclomatic <= 3;
+}
+
 function evalTsFuncPair(a, b) {
   if (a.exactBody && a.exactBody === b.exactBody) {
     return makeTsDupFinding(a.file, a.line, "error:exact-body", a.name, b.name, `exact duplicate function body: ${a.name} (${a.file}) and ${b.name} (${b.file})`);
   }
   if (a.grams.size === 0 || b.grams.size === 0) return null;
+  if (tsSetStats(a.callees, b.callees).inter < 1) return null;
+  if (isThinDelegatingWrapper(a) && isThinDelegatingWrapper(b)) return null;
   const tStat = tsSetStats(a.grams, b.grams);
-  if (tStat.jaccard >= 0.45 && tsSetStats(a.callees, b.callees).inter >= 1) {
+  if (tStat.jaccard >= 0.45) {
     return makeTsDupFinding(a.file, a.line, "advisory:similar-function", a.name, b.name, `duplicated function logic: ${a.name} (${a.file}) and ${b.name} (${b.file}) share 3-gram jaccard=${tStat.jaccard.toFixed(2)}`);
   }
   return null;
@@ -2293,7 +2311,460 @@ function collectTsDupCodeFindings(modules, prodMods, reportedMods, stripUnit, du
   return [...collectTsDupFuncs(prodMods, reportedAll, stripUnit), ...collectTsDupTypes(modules, reportedAll, stripUnit, dupOpts)];
 }
 
-function collectDesignRuleFindings(modules, productionModules, reportedModules, stripUnit, dupOpts) {
+const TS_TYPE_DECL_KINDS = new Set(["class", "interface", "enum", "type"]);
+const TS_INDEX_FILE_RE = /^index\.[cm]?[jt]sx?$/i;
+const TS_TEST_SUITE_NAMES = new Set(["describe", "context", "suite"]);
+const TS_TEST_CASE_NAMES = new Set(["test", "it"]);
+
+function indexModReExportsTarget(indexMod, targetFile, corpus) {
+  for (const stmt of indexMod.sourceFile.statements) {
+    if (!ts.isExportDeclaration(stmt) || !stmt.moduleSpecifier || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const resolved = resolveModuleSpecifier(stmt.moduleSpecifier.text, indexMod.file, corpus.dir, corpus.fileSet, corpus.config);
+    if (resolved === targetFile) return true;
+  }
+  for (const imp of indexMod.imports) {
+    if (!indexMod.localToExported.has(imp.local)) continue;
+    const resolved = resolveModuleSpecifier(imp.specifier, indexMod.file, corpus.dir, corpus.fileSet, corpus.config);
+    if (resolved === targetFile) return true;
+  }
+  return false;
+}
+
+function isTsPrivateOnlyFile(mod, indexByDir, corpus) {
+  if (mod.declarations.some((d) => TS_TYPE_DECL_KINDS.has(d.kind))) return false;
+  if (!mod.hasExportBoundary()) return true;
+  if (mod.exportNames.size > 0 && [...mod.exportNames].every((n) => n.startsWith("_"))) return true;
+  const dirKey = path.posix.dirname(mod.relFile);
+  const idxMod = indexByDir.get(dirKey) || indexByDir.get(".");
+  if (!idxMod || idxMod === mod) return false;
+  return !indexModReExportsTarget(idxMod, toPosix(mod.file), corpus);
+}
+
+function buildTsFileMetrics(prodMods, allFunctions) {
+  const metrics = new Map();
+  for (const mod of prodMods) {
+    metrics.set(mod.relFile, { totalCognitive: 0, funcCount: 0, lines: productionLinesOf(mod.sourceText) });
+  }
+  for (const fn of allFunctions) {
+    const rel = fn.id.split("#")[0];
+    const entry = metrics.get(rel);
+    if (!entry) continue;
+    entry.totalCognitive += fn.cognitive;
+    entry.funcCount += 1;
+  }
+  return metrics;
+}
+
+function addExternalCaller(callerMap, targetRel, callerRel) {
+  if (targetRel === callerRel) return;
+  if (!callerMap.has(targetRel)) callerMap.set(targetRel, new Set());
+  callerMap.get(targetRel).add(callerRel);
+}
+
+function recordTsModImportCallers(callerMap, mod, prodRelByFile, funcNamesByRel, corpus) {
+  for (const imp of mod.imports) {
+    const resolved = resolveModuleSpecifier(imp.specifier, mod.file, corpus.dir, corpus.fileSet, corpus.config);
+    const targetRel = resolved ? prodRelByFile.get(resolved) : null;
+    if (!targetRel) continue;
+    const targetFuncs = funcNamesByRel.get(targetRel);
+    if (imp.isNamespace || targetFuncs.has(imp.imported) || imp.imported === "default") {
+      addExternalCaller(callerMap, targetRel, mod.relFile);
+    }
+  }
+}
+
+function buildTsExternalCallerFiles(prodMods, allFunctions, corpus) {
+  const callerMap = new Map();
+  const prodRelByFile = new Map();
+  const funcNamesByRel = new Map();
+  for (const mod of prodMods) {
+    prodRelByFile.set(toPosix(mod.file), mod.relFile);
+    funcNamesByRel.set(mod.relFile, new Set(mod.declarations.filter((d) => d.kind === "function").map((d) => d.name)));
+  }
+  for (const fn of allFunctions) {
+    const callerRel = fn.id.split("#")[0];
+    for (const calleeId of fn.resolvedCallees) {
+      const targetRel = calleeId.split("#")[0];
+      if (funcNamesByRel.has(targetRel)) addExternalCaller(callerMap, targetRel, callerRel);
+    }
+  }
+  for (const mod of prodMods) recordTsModImportCallers(callerMap, mod, prodRelByFile, funcNamesByRel, corpus);
+  return callerMap;
+}
+
+function evalTsFileBudget(mod, file, state, opts) {
+  if (!isTsPrivateOnlyFile(mod, state.indexByDir, state.corpus)) return null;
+  const stats = state.metrics.get(mod.relFile);
+  if (!stats || stats.funcCount < 1) return null;
+  const rawCallers = state.callerMap.get(mod.relFile);
+  if (!rawCallers || rawCallers.size < 1) return null;
+  const callers = [...rawCallers].map(state.stripUnit).sort();
+  if (stats.totalCognitive < opts.minFileCog) {
+    return {
+      file,
+      line: 1,
+      rule: "fragment-file",
+      message: `private-only file ${file} has total_cognitive=${stats.totalCognitive} (min ${opts.minFileCog}) and 0 types/exports; inline into caller file(s) ${callers.join(", ")}`,
+      source: "tscheck:fragment-file",
+      severity: "error",
+      symbol: file,
+      value: 1,
+    };
+  }
+  const calm = [...rawCallers]
+    .filter((c) => {
+      const cs = state.metrics.get(c);
+      return cs && cs.totalCognitive < opts.splitFileCog && cs.lines < 450;
+    })
+    .map(state.stripUnit)
+    .sort();
+  if (calm.length === 0) return null;
+  return {
+    file,
+    line: 1,
+    rule: "premature-file-split",
+    message: `private-only file ${file} split prematurely while caller file(s) ${calm.join(", ")} are below split budget (cognitive < ${opts.splitFileCog}, lines < 450); keep helpers in ${calm.join(", ")}`,
+    source: "tscheck:premature-file-split",
+    severity: "error",
+    symbol: file,
+    value: 1,
+  };
+}
+
+function collectTsFileBudgetFindings(prodMods, reportedSet, allFunctions, corpus, stripUnit, opts) {
+  const indexByDir = new Map();
+  for (const mod of prodMods) {
+    if (TS_INDEX_FILE_RE.test(path.posix.basename(mod.relFile))) {
+      indexByDir.set(path.posix.dirname(mod.relFile), mod);
+    }
+  }
+  const state = {
+    indexByDir,
+    corpus,
+    stripUnit,
+    metrics: buildTsFileMetrics(prodMods, allFunctions),
+    callerMap: buildTsExternalCallerFiles(prodMods, allFunctions, corpus),
+  };
+  const findings = [];
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    if (!reportedSet.has(file)) continue;
+    const hit = evalTsFileBudget(mod, file, state, opts);
+    if (hit) findings.push(hit);
+  }
+  return findings;
+}
+
+function buildTsProdCallGraph(allFunctions) {
+  const prodById = new Map();
+  const prodCallees = new Map();
+  const prodCallers = new Map();
+  for (const fn of allFunctions) {
+    prodById.set(fn.id, fn);
+    prodCallees.set(fn.id, new Set());
+    prodCallers.set(fn.id, new Set());
+  }
+  for (const fn of allFunctions) {
+    for (const calleeId of fn.resolvedCallees) {
+      if (calleeId === fn.id || !prodById.has(calleeId)) continue;
+      prodCallees.get(fn.id).add(calleeId);
+      prodCallers.get(calleeId).add(fn.id);
+    }
+  }
+  return { prodById, prodCallees, prodCallers };
+}
+
+function isTsPrivateProdFunc(fn) {
+  if (!fn.exported) return true;
+  const bare = fn.name.includes(".") ? fn.name.split(".").pop() : fn.name;
+  return bare.startsWith("_");
+}
+
+function collectTsSingleCallerAncestors(gId, graph) {
+  const ancestors = [];
+  const visited = new Set([gId]);
+  let currId = gId;
+  while (true) {
+    const callers = graph.prodCallers.get(currId);
+    if (!callers || callers.size !== 1) break;
+    const [nextId] = callers;
+    if (visited.has(nextId)) break;
+    visited.add(nextId);
+    const anc = graph.prodById.get(nextId);
+    if (!anc) break;
+    ancestors.push(anc);
+    if (!isTsPrivateProdFunc(anc)) break;
+    currId = nextId;
+  }
+  return ancestors;
+}
+
+function collectTestProdCallees(fnNode, mod, corpus, prodById) {
+  const callees = new Set();
+  const walk = (n) => {
+    if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      const resolved = resolveCallee(n.expression, mod, corpus);
+      if (resolved && prodById.has(resolved)) callees.add(resolved);
+    }
+    ts.forEachChild(n, walk);
+  };
+  if (fnNode.body) walk(fnNode.body);
+  return callees;
+}
+
+function hasTsTestMatrixConstruct(body, isEachCall) {
+  if (isEachCall) return true;
+  let found = false;
+  const walk = (n) => {
+    if (found) return;
+    if (isTsLoopNode(n)) { found = true; return; }
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "forEach") {
+      found = true;
+      return;
+    }
+    ts.forEachChild(n, walk);
+  };
+  if (body) walk(body);
+  return found;
+}
+
+function testCallBaseInfo(expr) {
+  if (ts.isIdentifier(expr)) return { base: expr.text, isEach: false };
+  if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
+    return { base: expr.expression.text, isEach: expr.name.text === "each" };
+  }
+  if (ts.isCallExpression(expr)) {
+    const inner = testCallBaseInfo(expr.expression);
+    return inner ? { base: inner.base, isEach: inner.isEach } : null;
+  }
+  return null;
+}
+
+function extractTsTestCallInfo(call, sf) {
+  const info = testCallBaseInfo(call.expression);
+  if (!info) return null;
+  const isSuite = TS_TEST_SUITE_NAMES.has(info.base);
+  const isCase = TS_TEST_CASE_NAMES.has(info.base);
+  if (!isSuite && !isCase) return null;
+  const fnNode = call.arguments.find((a) => isFunctionLike(a));
+  if (!fnNode || !fnNode.body) return null;
+  const first = call.arguments[0];
+  const line = sf.getLineAndCharacterOfPosition(call.getStart(sf)).line + 1;
+  const title = first && (ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first)) ? first.text : `${info.base}@L${line}`;
+  return { kind: isSuite ? "suite" : "test", name: title, fnNode, line, isEach: info.isEach };
+}
+
+const TS_CMP_OPS = new Set([
+  ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.LessThanToken, ts.SyntaxKind.LessThanEqualsToken,
+  ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken,
+]);
+
+function tsMatrixNodeToken(n, prodNames) {
+  const ct = tsDupControlToken(n);
+  if (ct) return ct;
+  if (ts.isBinaryExpression(n) && TS_CMP_OPS.has(n.operatorToken.kind)) return "CMP";
+  if (ts.isCallExpression(n)) {
+    const c = tsCalleeName(n.expression);
+    if (c && !TS_DUP_NOISE.has(c)) return prodNames.has(c) ? "CALL:PROD" : `CALL:${c}`;
+  }
+  return "";
+}
+
+function collectTsMatrixTokens(body, prodById) {
+  if (!body) return [];
+  const prodNames = new Set();
+  for (const fn of prodById.values()) prodNames.add(fn.name.split(".").pop());
+  const toks = [];
+  const walk = (n) => {
+    const tk = tsMatrixNodeToken(n, prodNames);
+    if (tk) toks.push(tk);
+    ts.forEachChild(n, walk);
+  };
+  walk(body);
+  return toks;
+}
+
+function buildTsTestFuncRecord(meta, mod, corpus, prodById) {
+  const prodCallees = collectTestProdCallees(meta.fnNode, mod, corpus, prodById);
+  const toks = collectTsMatrixTokens(meta.fnNode.body, prodById);
+  const isMatrix = toks.length >= 5 && hasTsTestMatrixConstruct(meta.fnNode.body, meta.isEach);
+  const grams = isMatrix ? tsNgrams(toks, 3) : new Set();
+  return { id: `${meta.file}:${meta.line}:${meta.name}`, file: meta.file, line: meta.line, name: meta.name, prodCallees, isMatrix, grams };
+}
+
+function isNamedTestVarDecl(decl) {
+  return ts.isIdentifier(decl.name) && /^test/i.test(decl.name.text) && isFunctionInitializer(decl.initializer) && Boolean(decl.initializer.body);
+}
+
+function namedTestFnDecl(stmt, sf, file) {
+  if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body && /^test/i.test(stmt.name.text)) {
+    return { name: stmt.name.text, fnNode: stmt, file, line: sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1, isEach: false };
+  }
+  if (!ts.isVariableStatement(stmt)) return null;
+  const hit = stmt.declarationList.declarations.find(isNamedTestVarDecl);
+  if (!hit) return null;
+  return { name: hit.name.text, fnNode: hit.initializer, file, line: sf.getLineAndCharacterOfPosition(hit.getStart(sf)).line + 1, isEach: false };
+}
+
+function collectModTestFuncs(mod, corpus, prodById, stripUnit) {
+  const out = [];
+  const file = stripUnit(mod.relFile);
+  const sf = mod.sourceFile;
+  const walkBlock = (node, suitePrefix) => {
+    const stmts = ts.isSourceFile(node) || ts.isBlock(node) ? node.statements : [];
+    for (const stmt of stmts) {
+      const named = namedTestFnDecl(stmt, sf, file);
+      if (named) { out.push(buildTsTestFuncRecord(named, mod, corpus, prodById)); continue; }
+      if (!ts.isExpressionStatement(stmt) || !ts.isCallExpression(stmt.expression)) continue;
+      const callInfo = extractTsTestCallInfo(stmt.expression, sf);
+      if (!callInfo) continue;
+      const fullName = suitePrefix ? `${suitePrefix} > ${callInfo.name}` : callInfo.name;
+      if (callInfo.kind === "suite") { walkBlock(callInfo.fnNode.body, fullName); continue; }
+      out.push(buildTsTestFuncRecord({ name: fullName, fnNode: callInfo.fnNode, file, line: callInfo.line, isEach: callInfo.isEach }, mod, corpus, prodById));
+    }
+  };
+  walkBlock(sf, "");
+  return out;
+}
+
+function collectReportedTestFunctions(reportedModules, corpus, stripUnit) {
+  const emptyProd = new Map();
+  const out = [];
+  for (const mod of reportedModules) {
+    if (!isTestFile(mod.relFile)) continue;
+    for (const tf of collectModTestFuncs(mod, corpus, emptyProd, stripUnit)) {
+      out.push({ file: tf.file, line: tf.line, name: tf.name });
+    }
+  }
+  return out;
+}
+
+function collectDistinctTestPairs(directTests, ancTests, reportedAll) {
+  const pairs = [];
+  for (const t1 of directTests) {
+    for (const t2 of ancTests) {
+      if (t1.id !== t2.id && (reportedAll.has(t1.file) || reportedAll.has(t2.file))) pairs.push([t1, t2]);
+    }
+  }
+  return pairs;
+}
+
+function evalTsLayerHelper(gId, g, state) {
+  const directTests = state.testsByCallee.get(gId);
+  if (!directTests || directTests.length === 0) return [];
+  const out = [];
+  for (const anc of collectTsSingleCallerAncestors(gId, state.graph)) {
+    const ancTests = state.testsByCallee.get(anc.id);
+    if (!ancTests) continue;
+    for (const [t1, t2] of collectDistinctTestPairs(directTests, ancTests, state.reportedAll)) {
+      const sym = `layer-test:${t1.file}:${t1.name}|${t2.file}:${t2.name}`;
+      if (state.seen.has(sym)) continue;
+      state.seen.add(sym);
+      out.push({
+        file: t1.file,
+        line: t1.line,
+        rule: "redundant-layer-test",
+        message: `test ${t1.name} (${t1.file}) directly tests single-caller private helper ${g.name} (cognitive=${g.cognitive}) already exercised via ${anc.name} in ${t2.name} (${t2.file}); test at the owning boundary`,
+        source: "tscheck:redundant-layer-test",
+        severity: "error",
+        symbol: sym,
+        value: 2,
+      });
+    }
+  }
+  return out;
+}
+
+function collectTsRedundantLayerTests(testFuncs, graph, reportedAll) {
+  const testsByCallee = new Map();
+  for (const tf of testFuncs) {
+    for (const cid of tf.prodCallees) {
+      if (!testsByCallee.has(cid)) testsByCallee.set(cid, []);
+      testsByCallee.get(cid).push(tf);
+    }
+  }
+  const state = { graph, testsByCallee, reportedAll, seen: new Set() };
+  const findings = [];
+  for (const [gId, g] of graph.prodById) {
+    if (!isTsPrivateProdFunc(g) || g.cognitive > 10 || (graph.prodCallers.get(gId)?.size ?? 0) !== 1) continue;
+    findings.push(...evalTsLayerHelper(gId, g, state));
+  }
+  return findings;
+}
+
+function tsProdReaches(startId, targetId, prodCallees) {
+  const visited = new Set([startId]);
+  const queue = [startId];
+  while (queue.length > 0) {
+    const curr = queue.shift();
+    for (const next of prodCallees.get(curr) || []) {
+      if (next === targetId) return true;
+      if (!visited.has(next)) { visited.add(next); queue.push(next); }
+    }
+  }
+  return false;
+}
+
+function findTsMatrixCallEdge(t1, t2, graph) {
+  for (const fId of t1.prodCallees) {
+    for (const gId of t2.prodCallees) {
+      if (fId === gId) continue;
+      if (tsProdReaches(fId, gId, graph.prodCallees)) return [graph.prodById.get(fId).name, graph.prodById.get(gId).name];
+      if (tsProdReaches(gId, fId, graph.prodCallees)) return [graph.prodById.get(gId).name, graph.prodById.get(fId).name];
+    }
+  }
+  return null;
+}
+
+function tsMatrixGramsMatch(ga, gb) {
+  const st = tsSetStats(ga, gb);
+  return st.jaccard >= 0.60 || (st.overlap >= 0.65 && st.inter >= 4);
+}
+
+function collectTsDuplicateTestMatrices(testFuncs, graph, reportedAll) {
+  const matrices = testFuncs.filter((tf) => tf.isMatrix && tf.grams.size > 0 && tf.prodCallees.size > 0);
+  const findings = [];
+  for (let i = 0; i < matrices.length; i++) {
+    for (let j = i + 1; j < matrices.length; j++) {
+      const t1 = matrices[i], t2 = matrices[j];
+      if (!reportedAll.has(t1.file) && !reportedAll.has(t2.file)) continue;
+      if (!tsMatrixGramsMatch(t1.grams, t2.grams)) continue;
+      const edge = findTsMatrixCallEdge(t1, t2, graph);
+      if (!edge) continue;
+      const pair = [`${t1.file}:${t1.name}`, `${t2.file}:${t2.name}`].sort();
+      findings.push({
+        file: t1.file,
+        line: t1.line,
+        rule: "duplicate-test-matrix",
+        message: `duplicate test matrix: ${t1.name} (${t1.file}) and ${t2.name} (${t2.file}) replay the same table/assertion skeleton across caller->callee ${edge[0]} -> ${edge[1]}`,
+        source: "tscheck:duplicate-test-matrix",
+        severity: "error",
+        symbol: `test-matrix:${pair[0]}|${pair[1]}`,
+        value: 2,
+      });
+    }
+  }
+  return findings;
+}
+
+function collectTsRedundantTestFindings(modules, reportedMods, allFunctions, corpus, stripUnit) {
+  const testMods = modules.filter((m) => isTestFile(m.relFile));
+  if (testMods.length === 0 || allFunctions.length === 0) return [];
+  const graph = buildTsProdCallGraph(allFunctions);
+  const reportedAll = new Set(reportedMods.map((m) => stripUnit(m.relFile)));
+  const testFuncs = [];
+  for (const mod of testMods) testFuncs.push(...collectModTestFuncs(mod, corpus, graph.prodById, stripUnit));
+  if (testFuncs.length < 2) return [];
+  return [
+    ...collectTsRedundantLayerTests(testFuncs, graph, reportedAll),
+    ...collectTsDuplicateTestMatrices(testFuncs, graph, reportedAll),
+  ];
+}
+
+function collectDesignRuleFindings(analysis, options) {
+  const { modules, productionModules, reportedModules, allFunctions, corpus, stripUnit } = analysis;
   const reportedSet = new Set(productionModules.map((m) => stripUnit(m.relFile)));
   const prodMods = modules.filter((m) => !isTestFile(m.relFile));
   const findings = [
@@ -2304,7 +2775,9 @@ function collectDesignRuleFindings(modules, productionModules, reportedModules, 
     ...collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit),
     ...collectTsSingleUseGlobals(prodMods, reportedSet, stripUnit),
     ...collectTsLargeStringLiterals(modules, reportedModules, stripUnit),
-    ...collectTsDupCodeFindings(modules, prodMods, reportedModules, stripUnit, dupOpts),
+    ...collectTsDupCodeFindings(modules, prodMods, reportedModules, stripUnit, options),
+    ...collectTsFileBudgetFindings(prodMods, reportedSet, allFunctions, corpus, stripUnit, options),
+    ...collectTsRedundantTestFindings(modules, reportedModules, allFunctions, corpus, stripUnit),
   ];
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
   return findings;
@@ -2346,6 +2819,33 @@ function readFlagValue(arg, args, prefix) {
   return arg.startsWith(`${prefix}=`) ? arg.slice(prefix.length + 1) : args.shift();
 }
 
+function parseNonNegIntFlag(name, raw) {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0) throw new Error(`${name} must be a non-negative integer`);
+  return value;
+}
+
+function matchFlag(arg, name) {
+  return arg === `-${name}` || arg === `--${name}` || arg.startsWith(`-${name}=`) || arg.startsWith(`--${name}=`);
+}
+
+function readFlagVal(arg, args) {
+  const eq = arg.indexOf("=");
+  return eq >= 0 ? arg.slice(eq + 1) : args.shift();
+}
+
+function applyBudgetArg(arg, args, opts) {
+  if (matchFlag(arg, "min-file-cog")) {
+    opts.minFileCog = parseNonNegIntFlag("-min-file-cog", readFlagVal(arg, args));
+    return true;
+  }
+  if (matchFlag(arg, "split-file-cog")) {
+    opts.splitFileCog = parseNonNegIntFlag("-split-file-cog", readFlagVal(arg, args));
+    return true;
+  }
+  return false;
+}
+
 function applyDupArg(arg, args, opts) {
   if (arg === "-dup-interfaces" || arg.startsWith("-dup-interfaces=")) {
     opts.dupInterfaces = parseBoolFlag("-dup-interfaces", readFlagValue(arg, args, "-dup-interfaces"));
@@ -2359,7 +2859,7 @@ function applyDupArg(arg, args, opts) {
     opts.dupIfaceExclude.push(...splitExcludePrefixes(readFlagValue(arg, args, "-dup-iface-exclude")));
     return true;
   }
-  return false;
+  return applyBudgetArg(arg, args, opts);
 }
 
 const SPECIAL_ARG_HANDLERS = {
@@ -2384,7 +2884,7 @@ function applyArg(arg, args, opts) {
 }
 
 function parseArgs(argv) {
-  const opts = { dir: ".", unit: ".", file: "", referenceRoots: [], testSkipWrappers: [], reference: "unit", shallow: false, diff: false, staged: false, root: null, underscorePrivate: false, timeoutMs: 0, dupInterfaces: true, dupConfigs: false, dupIfaceExclude: [] };
+  const opts = { dir: ".", unit: ".", file: "", referenceRoots: [], testSkipWrappers: [], reference: "unit", shallow: false, diff: false, staged: false, root: null, underscorePrivate: false, timeoutMs: 0, dupInterfaces: true, dupConfigs: false, dupIfaceExclude: [], minFileCog: 12, splitFileCog: 60 };
   const args = [...argv];
   while (args.length) applyArg(args.shift(), args, opts);
   if (!["unit", "package", "repo"].includes(opts.reference)) {

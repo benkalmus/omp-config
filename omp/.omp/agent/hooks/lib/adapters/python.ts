@@ -10,6 +10,7 @@ import {
 	type QualityReport,
 	type QualitySummary,
 	type RuleFinding,
+	type SymbolItem,
 } from "../quality.ts";
 import { loadReferenceConfig, referenceSpecsForUnit, type QualityReferenceConfig } from "../reference.ts";
 import { canonicalize } from "../snapshot.ts";
@@ -222,7 +223,17 @@ function pycheckArgs(
 	referenceRoot: string,
 	unit: string,
 	fileFilter: string | undefined,
-	config: Pick<QualityReferenceConfig, "analysisTimeoutMs" | "corpus" | "roots" | "dupInterfaces" | "dupConfigs" | "dupInterfaceExcludeDirs">,
+	config: Pick<
+		QualityReferenceConfig,
+		| "analysisTimeoutMs"
+		| "corpus"
+		| "roots"
+		| "dupInterfaces"
+		| "dupConfigs"
+		| "dupInterfaceExcludeDirs"
+		| "minNewFileCognitive"
+		| "splitFileCognitive"
+	>,
 ): string[] {
 	const args = [
 		"-dir",
@@ -233,6 +244,8 @@ function pycheckArgs(
 		String(config.analysisTimeoutMs),
 		`--dup-interfaces=${config.dupInterfaces}`,
 		`--dup-configs=${config.dupConfigs}`,
+		`--min-file-cog=${config.minNewFileCognitive}`,
+		`--split-file-cog=${config.splitFileCognitive}`,
 	];
 	if (config.dupInterfaceExcludeDirs.length > 0) {
 		args.push("--dup-iface-exclude", config.dupInterfaceExcludeDirs.join(","));
@@ -263,6 +276,7 @@ function parsePycheckReport(stdout: string): QualityReport {
 	return {
 		summary: parsed.summary as QualitySummary,
 		functions: requiredArray<FunctionMetric>(parsed, "functions"),
+		testFunctions: Array.isArray(parsed.testFunctions) ? (parsed.testFunctions as SymbolItem[]) : [],
 		singleUse: requiredArray(parsed, "singleUse"),
 		spacedSubtests: requiredArray(parsed, "spacedSubtests"),
 		suppressions: requiredArray(parsed, "suppressions"),

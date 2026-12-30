@@ -601,7 +601,7 @@ export function exported(v: string): string {
 	}
 });
 
-test("adapter.analyze() covers all 6 design rules across Go, Python, and TypeScript at their exact destinations", async () => {
+test("adapter.analyze() covers all 10 design rules across Go, Python, and TypeScript at their exact destinations", async () => {
 	const canonicalRules = [
 		"mode-param",
 		"dup-code",
@@ -609,37 +609,52 @@ test("adapter.analyze() covers all 6 design rules across Go, Python, and TypeScr
 		"large-string-literal",
 		"redundant-receiver-param",
 		"eager-error-arg",
+		"fragment-file",
+		"premature-file-split",
+		"redundant-layer-test",
+		"duplicate-test-matrix",
 	] as const;
 	const longLines = Array.from({ length: 13 }, (_, i) => `line-${i}-${"x".repeat(45)}`).join("\n");
 	type RuleRow = {
 		lang: "go" | "python" | "typescript";
 		rule: (typeof canonicalRules)[number];
 		expectedSeverity: "error" | "commit-hint";
-		file: string;
-		src: string;
+		files: Record<string, string>;
 	};
 	const rows: RuleRow[] = [
 		// Go
-		{ lang: "go", rule: "mode-param", expectedSeverity: "error", file: "a.go", src: `package p\nfunc h(x string, m bool) string { if m { return "a"+x }; return x }\nfunc E(x string) string { return h(x, true) + h(x, false) }\n` },
-		{ lang: "go", rule: "dup-code", expectedSeverity: "error", file: "a.go", src: `package p\nfunc A(v string) string { s := "k:" + v; return s + "!" }\nfunc B(v string) string { s := "k:" + v; return s + "!" }\n` },
-		{ lang: "go", rule: "type-lifetime", expectedSeverity: "error", file: "a.go", src: `package p\ntype wide struct { f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11 int }\nfunc Use(w wide) int { return w.f1 }\n` },
-		{ lang: "go", rule: "large-string-literal", expectedSeverity: "error", file: "a.go", src: `package p\nfunc Big() string { return \`${longLines}\` }\n` },
-		{ lang: "go", rule: "redundant-receiver-param", expectedSeverity: "error", file: "a.go", src: `package p\ntype Cfg struct { V int }\ntype Svc struct { cfg *Cfg }\nfunc (s *Svc) run(cfg *Cfg) int { return cfg.V + s.cfg.V }\nfunc Call(s *Svc, c *Cfg) int { return s.run(c) }\n` },
-		{ lang: "go", rule: "eager-error-arg", expectedSeverity: "commit-hint", file: "a.go", src: `package p\nimport ("errors"; "fmt")\nfunc need(err error, msg string) error { if err != nil { return errors.New(msg) }; return nil }\nfunc E(xs []error) error { for i, e := range xs { if err := need(e, fmt.Sprintf("bad %d", i)); err != nil { return err } }; return nil }\n` },
+		{ lang: "go", rule: "mode-param", expectedSeverity: "error", files: { "a.go": `package p\nfunc h(x string, m bool) string { if m { return "a"+x }; return x }\nfunc E(x string) string { return h(x, true) + h(x, false) }\n` } },
+		{ lang: "go", rule: "dup-code", expectedSeverity: "error", files: { "a.go": `package p\nfunc A(v string) string { s := "k:" + v; return s + "!" }\nfunc B(v string) string { s := "k:" + v; return s + "!" }\n` } },
+		{ lang: "go", rule: "type-lifetime", expectedSeverity: "error", files: { "a.go": `package p\ntype wide struct { f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11 int }\nfunc Use(w wide) int { return w.f1 }\n` } },
+		{ lang: "go", rule: "large-string-literal", expectedSeverity: "error", files: { "a.go": `package p\nfunc Big() string { return \`${longLines}\` }\n` } },
+		{ lang: "go", rule: "redundant-receiver-param", expectedSeverity: "error", files: { "a.go": `package p\ntype Cfg struct { V int }\ntype Svc struct { cfg *Cfg }\nfunc (s *Svc) run(cfg *Cfg) int { return cfg.V + s.cfg.V }\nfunc Call(s *Svc, c *Cfg) int { return s.run(c) }\n` } },
+		{ lang: "go", rule: "eager-error-arg", expectedSeverity: "commit-hint", files: { "a.go": `package p\nimport ("errors"; "fmt")\nfunc need(err error, msg string) error { if err != nil { return errors.New(msg) }; return nil }\nfunc E(xs []error) error { for i, e := range xs { if err := need(e, fmt.Sprintf("bad %d", i)); err != nil { return err } }; return nil }\n` } },
+		{ lang: "go", rule: "fragment-file", expectedSeverity: "error", files: { "frag.go": `package p\nfunc fragHelper(x int) int { return x + 1 }\n`, "main.go": `package p\nfunc Exported(x int) int { return fragHelper(x) }\n` } },
+		{ lang: "go", rule: "premature-file-split", expectedSeverity: "error", files: { "split.go": `package p\nfunc stepA(a, b, c int) int {\n\tif a > 0 { if b > 0 { if c > 0 { return a + b + c } } }\n\tif a < 0 { return -a }\n\treturn 0\n}\nfunc stepB(a, b, c int) int {\n\tif a > 1 { if b > 1 { if c > 1 { return a * b * c } } }\n\tif b < 0 { return -b }\n\treturn 1\n}\n`, "main.go": `package p\nfunc Exported(a, b, c int) int { return stepA(a, b, c) + stepB(a, b, c) }\n` } },
+		{ lang: "go", rule: "redundant-layer-test", expectedSeverity: "error", files: { "a.go": `package p\nfunc helper(x int) int { if x > 0 { return x * 2 }; return 0 }\nfunc Exported(x int) int { return helper(x) + 1 }\n`, "a_test.go": `package p\nimport "testing"\nfunc TestExported(t *testing.T) { if Exported(2) != 5 { t.Fail() } }\nfunc TestHelper(t *testing.T) { if helper(2) != 4 { t.Fail() } }\n` } },
+		{ lang: "go", rule: "duplicate-test-matrix", expectedSeverity: "error", files: { "a.go": `package p\nfunc Inner(x int) int { if x > 0 { return x + 1 }; return 0 }\nfunc Outer(x int) int { return Inner(x) * 2 }\n`, "a_test.go": `package p\nimport "testing"\nfunc TestOuterMatrix(t *testing.T) {\n\tcases := []struct{ name string; in, want int }{{"pos", 1, 4}, {"zero", 0, 0}}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tgot := Outer(tc.in)\n\t\t\tif got != tc.want { t.Errorf("got %d want %d", got, tc.want) }\n\t\t})\n\t}\n}\nfunc TestInnerMatrix(t *testing.T) {\n\tcases := []struct{ name string; in, want int }{{"pos", 1, 2}, {"zero", 0, 0}}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tgot := Inner(tc.in)\n\t\t\tif got != tc.want { t.Errorf("got %d want %d", got, tc.want) }\n\t\t})\n\t}\n}\n` } },
 		// Python
-		{ lang: "python", rule: "mode-param", expectedSeverity: "error", file: "a.py", src: `def _h(x: str, m: bool) -> str:\n    if m:\n        return "a" + x\n    return x\ndef e(x: str) -> str:\n    return _h(x, True) + _h(x, False)\n` },
-		{ lang: "python", rule: "dup-code", expectedSeverity: "error", file: "a.py", src: `def a(v: str) -> str:\n    s = "k:" + v\n    return s + "!"\ndef b(v: str) -> str:\n    s = "k:" + v\n    return s + "!"\n` },
-		{ lang: "python", rule: "type-lifetime", expectedSeverity: "error", file: "a.py", src: `class _Wide:\n    f1: int; f2: int; f3: int; f4: int; f5: int; f6: int\n    f7: int; f8: int; f9: int; f10: int; f11: int\ndef use(w: _Wide) -> int:\n    return w.f1\n` },
-		{ lang: "python", rule: "large-string-literal", expectedSeverity: "error", file: "a.py", src: `def big() -> str:\n    return """${longLines}"""\n` },
-		{ lang: "python", rule: "redundant-receiver-param", expectedSeverity: "error", file: "a.py", src: `class Cfg:\n    v: int\nclass Svc:\n    cfg: Cfg\n    def _run(self, cfg: Cfg) -> int:\n        return cfg.v + self.cfg.v\n` },
-		{ lang: "python", rule: "eager-error-arg", expectedSeverity: "commit-hint", file: "a.py", src: `def _need(val: object | None, err: Exception) -> Exception | None:\n    if val is not None:\n        return None\n    return err\ndef e(xs: list[object | None]) -> None:\n    for i, v in enumerate(xs):\n        _need(v, ValueError(f"bad {i}"))\n` },
+		{ lang: "python", rule: "mode-param", expectedSeverity: "error", files: { "a.py": `def _h(x: str, m: bool) -> str:\n    if m:\n        return "a" + x\n    return x\ndef e(x: str) -> str:\n    return _h(x, True) + _h(x, False)\n` } },
+		{ lang: "python", rule: "dup-code", expectedSeverity: "error", files: { "a.py": `def a(v: str) -> str:\n    s = "k:" + v\n    return s + "!"\ndef b(v: str) -> str:\n    s = "k:" + v\n    return s + "!"\n` } },
+		{ lang: "python", rule: "type-lifetime", expectedSeverity: "error", files: { "a.py": `class _Wide:\n    f1: int; f2: int; f3: int; f4: int; f5: int; f6: int\n    f7: int; f8: int; f9: int; f10: int; f11: int\ndef use(w: _Wide) -> int:\n    return w.f1\n` } },
+		{ lang: "python", rule: "large-string-literal", expectedSeverity: "error", files: { "a.py": `def big() -> str:\n    return """${longLines}"""\n` } },
+		{ lang: "python", rule: "redundant-receiver-param", expectedSeverity: "error", files: { "a.py": `class Cfg:\n    v: int\nclass Svc:\n    cfg: Cfg\n    def _run(self, cfg: Cfg) -> int:\n        return cfg.v + self.cfg.v\n` } },
+		{ lang: "python", rule: "eager-error-arg", expectedSeverity: "commit-hint", files: { "a.py": `def _need(val: object | None, err: Exception) -> Exception | None:\n    if val is not None:\n        return None\n    return err\ndef e(xs: list[object | None]) -> None:\n    for i, v in enumerate(xs):\n        _need(v, ValueError(f"bad {i}"))\n` } },
+		{ lang: "python", rule: "fragment-file", expectedSeverity: "error", files: { "_frag.py": `def _frag_helper(x: int) -> int:\n    return x + 1\n`, "main.py": `from _frag import _frag_helper\ndef exported(x: int) -> int:\n    return _frag_helper(x)\n` } },
+		{ lang: "python", rule: "premature-file-split", expectedSeverity: "error", files: { "_split.py": `def _step_a(a: int, b: int, c: int) -> int:\n    if a > 0:\n        if b > 0:\n            if c > 0:\n                return a + b + c\n    if a < 0:\n        return -a\n    return 0\ndef _step_b(a: int, b: int, c: int) -> int:\n    if a > 1:\n        if b > 1:\n            if c > 1:\n                return a * b * c\n    if b < 0:\n        return -b\n    return 1\n`, "main.py": `from _split import _step_a, _step_b\ndef exported(a: int, b: int, c: int) -> int:\n    return _step_a(a, b, c) + _step_b(a, b, c)\n` } },
+		{ lang: "python", rule: "redundant-layer-test", expectedSeverity: "error", files: { "a.py": `def _helper(x: int) -> int:\n    if x > 0:\n        return x * 2\n    return 0\ndef exported(x: int) -> int:\n    return _helper(x) + 1\n`, "test_a.py": `from a import _helper, exported\ndef test_exported() -> None:\n    assert exported(2) == 5\ndef test_helper() -> None:\n    assert _helper(2) == 4\n` } },
+		{ lang: "python", rule: "duplicate-test-matrix", expectedSeverity: "error", files: { "a.py": `def inner(x: int) -> int:\n    if x > 0:\n        return x + 1\n    return 0\ndef outer(x: int) -> int:\n    return inner(x) * 2\n`, "test_a.py": `from a import inner, outer\ndef test_outer_matrix() -> None:\n    cases = [(1, 4), (0, 0), (-1, 0)]\n    for x, want in cases:\n        got = outer(x)\n        if got != want:\n            raise AssertionError(f"{got} != {want}")\ndef test_inner_matrix() -> None:\n    cases = [(1, 2), (0, 0), (-1, 0)]\n    for x, want in cases:\n        got = inner(x)\n        if got != want:\n            raise AssertionError(f"{got} != {want}")\n` } },
 		// TypeScript
-		{ lang: "typescript", rule: "mode-param", expectedSeverity: "error", file: "a.ts", src: `function h(x: string, m: boolean): string { if (m) return "a"+x; return x; }\nexport function e(x: string): string { return h(x, true) + h(x, false); }\n` },
-		{ lang: "typescript", rule: "dup-code", expectedSeverity: "error", file: "a.ts", src: `export function a(v: string): string { const s = "k:" + v; return s + "!"; }\nexport function b(v: string): string { const s = "k:" + v; return s + "!"; }\n` },
-		{ lang: "typescript", rule: "type-lifetime", expectedSeverity: "error", file: "a.ts", src: `interface Wide { f1: number; f2: number; f3: number; f4: number; f5: number; f6: number; f7: number; f8: number; f9: number; f10: number; f11: number; }\nexport function use(w: Wide): number { return w.f1; }\n` },
-		{ lang: "typescript", rule: "large-string-literal", expectedSeverity: "error", file: "a.ts", src: `export function big(): string { return \`${longLines}\`; }\n` },
-		{ lang: "typescript", rule: "redundant-receiver-param", expectedSeverity: "error", file: "a.ts", src: `export interface Cfg { v: number }\nexport class Svc { cfg!: Cfg; private run(cfg: Cfg): number { return cfg.v + this.cfg.v; } }\n` },
-		{ lang: "typescript", rule: "eager-error-arg", expectedSeverity: "commit-hint", file: "a.ts", src: `function need(val: unknown, err: Error) { if (val !== null) return null; return err; }\nexport function e(xs: unknown[]) { for (let i = 0; i < xs.length; i++) need(xs[i], new Error(\`bad \${i}\`)); }\n` },
+		{ lang: "typescript", rule: "mode-param", expectedSeverity: "error", files: { "a.ts": `function h(x: string, m: boolean): string { if (m) return "a"+x; return x; }\nexport function e(x: string): string { return h(x, true) + h(x, false); }\n` } },
+		{ lang: "typescript", rule: "dup-code", expectedSeverity: "error", files: { "a.ts": `export function a(v: string): string { const s = "k:" + v; return s + "!"; }\nexport function b(v: string): string { const s = "k:" + v; return s + "!"; }\n` } },
+		{ lang: "typescript", rule: "type-lifetime", expectedSeverity: "error", files: { "a.ts": `interface Wide { f1: number; f2: number; f3: number; f4: number; f5: number; f6: number; f7: number; f8: number; f9: number; f10: number; f11: number; }\nexport function use(w: Wide): number { return w.f1; }\n` } },
+		{ lang: "typescript", rule: "large-string-literal", expectedSeverity: "error", files: { "a.ts": `export function big(): string { return \`${longLines}\`; }\n` } },
+		{ lang: "typescript", rule: "redundant-receiver-param", expectedSeverity: "error", files: { "a.ts": `export interface Cfg { v: number }\nexport class Svc { cfg!: Cfg; private run(cfg: Cfg): number { return cfg.v + this.cfg.v; } }\n` } },
+		{ lang: "typescript", rule: "eager-error-arg", expectedSeverity: "commit-hint", files: { "a.ts": `function need(val: unknown, err: Error) { if (val !== null) return null; return err; }\nexport function e(xs: unknown[]) { for (let i = 0; i < xs.length; i++) need(xs[i], new Error(\`bad \${i}\`)); }\n` } },
+		{ lang: "typescript", rule: "fragment-file", expectedSeverity: "error", files: { "frag.ts": `export function _fragHelper(x: number): number { return x + 1; }\n`, "main.ts": `import { _fragHelper } from "./frag.ts";\nexport function exported(x: number): number { return _fragHelper(x); }\n` } },
+		{ lang: "typescript", rule: "premature-file-split", expectedSeverity: "error", files: { "split.ts": `export function _stepA(a: number, b: number, c: number): number {\n\tif (a > 0) { if (b > 0) { if (c > 0) return a + b + c; } }\n\tif (a < 0) return -a;\n\treturn 0;\n}\nexport function _stepB(a: number, b: number, c: number): number {\n\tif (a > 1) { if (b > 1) { if (c > 1) return a * b * c; } }\n\tif (b < 0) return -b;\n\treturn 1;\n}\n`, "main.ts": `import { _stepA, _stepB } from "./split.ts";\nexport function exported(a: number, b: number, c: number): number { return _stepA(a, b, c) + _stepB(a, b, c); }\n` } },
+		{ lang: "typescript", rule: "redundant-layer-test", expectedSeverity: "error", files: { "a.ts": `export function _helper(x: number): number { if (x > 0) return x * 2; return 0; }\nexport function exported(x: number): number { return _helper(x) + 1; }\n`, "a.test.ts": `import { _helper, exported } from "./a.ts";\ntest("exported", () => { if (exported(2) !== 5) throw new Error("bad"); });\ntest("helper", () => { if (_helper(2) !== 4) throw new Error("bad"); });\n` } },
+		{ lang: "typescript", rule: "duplicate-test-matrix", expectedSeverity: "error", files: { "a.ts": `export function inner(x: number): number { if (x > 0) return x + 1; return 0; }\nexport function outer(x: number): number { return inner(x) * 2; }\n`, "a.test.ts": `import { inner, outer } from "./a.ts";\ntest("outer-matrix", () => {\n\tconst cases: Array<[number, number]> = [[1, 4], [0, 0], [-1, 0]];\n\tfor (const [x, want] of cases) {\n\t\tconst got = outer(x);\n\t\tif (got !== want) { throw new Error(String(got)); }\n\t}\n});\ntest("inner-matrix", () => {\n\tconst cases: Array<[number, number]> = [[1, 2], [0, 0], [-1, 0]];\n\tfor (const [x, want] of cases) {\n\t\tconst got = inner(x);\n\t\tif (got !== want) { throw new Error(String(got)); }\n\t}\n});\n` } },
 	];
 
 	for (const lang of ["go", "python", "typescript"] as const) {
@@ -652,7 +667,9 @@ test("adapter.analyze() covers all 6 design rules across Go, Python, and TypeScr
 	for (const row of rows) {
 		const dir = mkdtempSync(join(tmpdir(), `matrix-${row.lang}-${row.rule}-`));
 		try {
-			writeFileSync(join(dir, row.file), row.src, "utf8");
+			for (const [name, content] of Object.entries(row.files)) {
+				writeFileSync(join(dir, name), content, "utf8");
+			}
 			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
 			const report = await adapters[row.lang].analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
 			const hit = report.ruleFindings.find(f => f.rule === row.rule && f.severity === row.expectedSeverity);

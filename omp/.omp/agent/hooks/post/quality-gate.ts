@@ -748,6 +748,7 @@ async function analyzeUnit(
 		evaluateGateDelta(unit.relDir, diff, {
 			advisoryMinScore: referenceConfig.advisoryMinScore,
 			advisoryMaxItems: referenceConfig.advisoryMaxItems,
+			maxFileCognitive: referenceConfig.maxFileCognitive,
 		}),
 		unit.adapter.id,
 		referenceConfig,
@@ -842,7 +843,16 @@ async function runCrossPackageAstcheck(
 	stagedOnly: boolean,
 	cfg: QualityReferenceConfig,
 ): Promise<{ parsed?: CrossPkgDiffPayload; error?: string }> {
-	const args = ["-dir", lca, "-diff", "HEAD", `-dup-interfaces=${cfg.dupInterfaces}`, `-dup-configs=${cfg.dupConfigs}`];
+	const args = [
+		"-dir",
+		lca,
+		"-diff",
+		"HEAD",
+		`-dup-interfaces=${cfg.dupInterfaces}`,
+		`-dup-configs=${cfg.dupConfigs}`,
+		`-min-file-cog=${cfg.minNewFileCognitive}`,
+		`-split-file-cog=${cfg.splitFileCognitive}`,
+	];
 	if (stagedOnly) args.push("-staged");
 	if (cfg.dupInterfaceExcludeDirs.length > 0) args.push("-dup-iface-exclude", cfg.dupInterfaceExcludeDirs.join(","));
 	let res: { code: number; stdout: string; stderr?: string };

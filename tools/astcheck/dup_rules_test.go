@@ -277,3 +277,243 @@ func TestWriteGitFilesBatch_MissingSpecDoesNotDeadlock(t *testing.T) {
 		t.Fatal("writeGitFilesBatch deadlocked on missing spec")
 	}
 }
+
+func TestDupRules_DelegatingWrappersExemptButExactBodyActive(t *testing.T) {
+	rep := analyzeMultiPkgFixture(t, map[string]string{
+		"core.go": `package sample
+type Runner struct{}
+func coreRun(dir, mode string) (string, error) { return dir + mode, nil }
+func prepStaged(dir string) (string, error) { return dir, nil }
+func runWorktree(dir string) (string, error) {
+	out, err := coreRun(dir, "worktree")
+	if err != nil { return "", err }
+	return out, nil
+}`,
+		"staged.go": `package sample
+type StagedRunner struct{}
+func runStaged(dir string) (string, error) {
+	staged, err := prepStaged(dir)
+	if err != nil { return "", err }
+	out, err := coreRun(staged, "staged")
+	if err != nil { return "", err }
+	return out, nil
+}`,
+		"exact.go": `package sample
+type ExactRunner struct{}
+func exactA(x string) (string, error) {
+	out, err := coreRun(x, "same")
+	if err != nil { return "", err }
+	return out, nil
+}
+func exactB(x string) (string, error) {
+	out, err := coreRun(x, "same")
+	if err != nil { return "", err }
+	return out, nil
+}`,
+	}, dupOptions{checkInterfaces: true})
+
+	var gotExact bool
+	for _, f := range rep.RuleFindings {
+		if f.Rule != "dup-code" {
+			continue
+		}
+		if strings.Contains(f.Symbol, "runStaged") && strings.Contains(f.Symbol, "runWorktree") {
+			if strings.HasSuffix(f.Source, ":similar-function") || strings.HasSuffix(f.Source, ":shared-skeleton") {
+				t.Fatalf("delegating wrapper pair must be exempt from similar-function/shared-skeleton, got=%+v", f)
+			}
+		}
+		if f.Source == "astcheck:dup-code:exact-body" && f.Symbol == "pair:exactA|exactB" {
+			gotExact = true
+		}
+	}
+	if !gotExact {
+		t.Fatalf("expected exact-body finding on exactA|exactB, got=%+v", rep.RuleFindings)
+	}
+}
+
+func TestFileBudget_FragmentAndPrematureSplit(t *testing.T) {
+	heavyHelpers := `package sample
+func h1(a, b, c int) int {
+	if a > 0 { if b > 0 { if c > 0 { return 1 } } }
+	return 0
+}
+func h2(a, b, c int) int {
+	if a > 0 { if b > 0 { if c > 0 { return 2 } } }
+	return 0
+}`
+	heavyCaller := `package sample
+func Busy(a, b, c, d int) int {
+	sum := h1(a, b, c)
+	if a > 0 { if b > 0 { if c > 0 { if d > 0 { sum++ } } } }
+	if a < 0 { if b < 0 { if c < 0 { if d < 0 { sum-- } } } }
+	return sum
+}`
+	tests := []struct {
+		name           string
+		files          map[string]string
+		opts           dupOptions
+		wantRule       string
+		wantSymbol     string
+		wantMsgContain string
+	}{
+		{
+			name: "fragment-file-single-caller",
+			files: map[string]string{
+				"entry.go":  "package sample\nfunc Entry(x int) int { return helper(x) }\n",
+				"helper.go": "package sample\nfunc helper(x int) int { if x > 0 { return x }; return 0 }\n",
+			},
+			opts:           dupOptions{minFileCog: 12, splitFileCog: 60},
+			wantRule:       "fragment-file",
+			wantSymbol:     "helper.go",
+			wantMsgContain: "inline into caller file(s) entry.go",
+		},
+		{
+			name: "fragment-file-two-callers",
+			files: map[string]string{
+				"a.go":      "package sample\nfunc A(x int) int { return helper(x) }\n",
+				"b.go":      "package sample\nfunc B(x int) int { return helper(x) }\n",
+				"helper.go": "package sample\nfunc helper(x int) int { if x > 0 { return x }; return 0 }\n",
+			},
+			opts:           dupOptions{minFileCog: 12, splitFileCog: 60},
+			wantRule:       "fragment-file",
+			wantSymbol:     "helper.go",
+			wantMsgContain: "inline into caller file(s) a.go, b.go",
+		},
+		{
+			name: "premature-file-split-two-callers-one-calm",
+			files: map[string]string{
+				"busy.go":   heavyCaller,
+				"calm.go":   "package sample\nfunc Calm(a, b, c int) int { return h2(a, b, c) }\n",
+				"helper.go": heavyHelpers,
+			},
+			opts:           dupOptions{minFileCog: 12, splitFileCog: 15},
+			wantRule:       "premature-file-split",
+			wantSymbol:     "helper.go",
+			wantMsgContain: "keep helpers in calm.go",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := analyzeMultiPkgFixture(t, tt.files, tt.opts)
+			var matched bool
+			for _, f := range rep.RuleFindings {
+				if f.Rule == tt.wantRule && f.Symbol == tt.wantSymbol && f.Severity == "error" && strings.Contains(f.Message, tt.wantMsgContain) {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Fatalf("expected %s on %s containing %q, got=%+v", tt.wantRule, tt.wantSymbol, tt.wantMsgContain, rep.RuleFindings)
+			}
+		})
+	}
+}
+
+func TestRedundantLayerTest_FourHopChainAcrossBlackBoxAndWhiteBox(t *testing.T) {
+	rep := analyzeMultiPkgFixture(t, map[string]string{
+		"chain.go": `package sample
+func New(x int) int { return stepA(x) }
+func stepA(x int) int { return stepB(x + 1) }
+func stepB(x int) int { return stepC(x + 2) }
+func stepC(x int) int { return leaf(x + 3) }
+func leaf(x int) int {
+	if x < 0 { return 0 }
+	return x * 2
+}
+`,
+		"ext_test.go": `package sample_test
+import (
+	"testing"
+	"example.com/repo/sample"
+)
+func TestNewPublic(t *testing.T) {
+	if sample.New(1) == 0 { t.Fatal("zero") }
+}
+`,
+		"int_test.go": `package sample
+import "testing"
+func TestLeafDirect(t *testing.T) {
+	if leaf(1) == 0 { t.Fatal("zero") }
+}
+`,
+	}, dupOptions{checkInterfaces: true})
+
+	var got bool
+	for _, f := range rep.RuleFindings {
+		if f.Rule == "redundant-layer-test" && f.Severity == "error" && f.Symbol == "layer-test:int_test.go:TestLeafDirect|ext_test.go:TestNewPublic" {
+			if f.File != "int_test.go" || !strings.Contains(f.Message, "TestLeafDirect") || !strings.Contains(f.Message, "TestNewPublic") {
+				t.Fatalf("unexpected redundant-layer-test payload: %+v", f)
+			}
+			got = true
+		}
+	}
+	if !got {
+		t.Fatalf("expected redundant-layer-test layer-test:int_test.go:TestLeafDirect|ext_test.go:TestNewPublic, got=%+v", rep.RuleFindings)
+	}
+}
+
+func TestDuplicateTestMatrix_WrapperCallerCallee(t *testing.T) {
+	rep := analyzeMultiPkgFixture(t, map[string]string{
+		"calc.go": `package sample
+func Outer(x int) (int, error) { return Inner(x) }
+func Inner(x int) (int, error) {
+	if x < 0 { return 0, nil }
+	return x + 1, nil
+}
+`,
+		"outer_test.go": `package sample
+import "testing"
+func TestOuterMatrix(t *testing.T) {
+	cases := []struct{ name string; in, want int }{{"a", 1, 2}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Outer(tc.in)
+			if err != nil { t.Fatal(err) }
+			if got != tc.want { t.Fatalf("got %d want %d", got, tc.want) }
+		})
+	}
+}`,
+		"inner_test.go": `package sample
+import "testing"
+func TestInnerMatrix(t *testing.T) {
+	cases := []struct{ name string; in, want int }{{"a", 1, 2}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Inner(tc.in)
+			if err != nil { t.Fatal(err) }
+			if got != tc.want { t.Fatalf("got %d want %d", got, tc.want) }
+		})
+	}
+}`,
+		"distinct_test.go": `package sample
+import "testing"
+func TestOuterDistinctLifecycle(t *testing.T) {
+	for i := 0; i < 3; i++ {
+		_, err := Outer(-i)
+		if err != nil {
+			t.Log(err)
+			return
+		}
+	}
+}`,
+	}, dupOptions{checkInterfaces: true})
+
+	var got, gotFalsePos bool
+	for _, f := range rep.RuleFindings {
+		if f.Rule == "duplicate-test-matrix" && f.Severity == "error" && f.Symbol == "test-matrix:inner_test.go:TestInnerMatrix|outer_test.go:TestOuterMatrix" {
+			if !strings.Contains(f.Message, "Outer -> Inner") {
+				t.Fatalf("unexpected duplicate-test-matrix message: %+v", f)
+			}
+			got = true
+		}
+		if f.Rule == "duplicate-test-matrix" && strings.Contains(f.Symbol, "TestOuterDistinctLifecycle") {
+			gotFalsePos = true
+		}
+	}
+	if !got {
+		t.Fatalf("expected duplicate-test-matrix on inner_test.go:TestInnerMatrix|outer_test.go:TestOuterMatrix, got=%+v", rep.RuleFindings)
+	}
+	if gotFalsePos {
+		t.Fatalf("unexpected duplicate-test-matrix on distinct lifecycle test: %+v", rep.RuleFindings)
+	}
+}

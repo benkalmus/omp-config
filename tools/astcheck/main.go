@@ -85,6 +85,7 @@ type Report struct {
 	Nolints              []DirectiveHit      `json:"nolints,omitempty"`
 	TestSkips            []DirectiveHit      `json:"test_skips,omitempty"`
 	DeadUnexported       []DeadSymbol        `json:"dead_unexported,omitempty"`
+	TestFunctions        []DeadSymbol        `json:"test_functions,omitempty"`
 	RuleFindings         []RuleFinding       `json:"rule_findings,omitempty"`
 	PackageImports       map[string][]string `json:"package_imports,omitempty"`
 	Functions            []FuncMetric        `json:"functions"`
@@ -149,11 +150,15 @@ func main() {
 	dupInterfaces := flag.Bool("dup-interfaces", true, "detect overlapping interfaces across analyzed packages")
 	dupConfigs := flag.Bool("dup-configs", false, "detect overlapping *Config/*Options/*Request/*Response structs")
 	dupIfaceExclude := flag.String("dup-iface-exclude", "", "comma-separated relative path prefixes excluded from interface duplication checks")
+	minFileCog := flag.Int("min-file-cog", defaultMinFileCog, "minimum total cognitive complexity for a private-only file with no types/exports")
+	splitFileCog := flag.Int("split-file-cog", defaultSplitFileCog, "minimum caller-file cognitive complexity before splitting out a private-only helper file")
 	flag.Parse()
 	activeDupOptions = dupOptions{
 		checkInterfaces:  *dupInterfaces,
 		checkConfigs:     *dupConfigs,
 		ifaceExcludeDirs: splitNonEmpty(*dupIfaceExclude),
+		minFileCog:       *minFileCog,
+		splitFileCog:     *splitFileCog,
 	}
 
 	var payload any
@@ -210,6 +215,7 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	functions := make([]FuncMetric, 0)
 	singleUse := make([]SingleUseStruct, 0)
 	deadSyms := make([]DeadSymbol, 0)
+	testFuncs := make([]DeadSymbol, 0)
 	ruleFindings := make([]RuleFinding, 0)
 	pkgImports := make(map[string][]string)
 	rootMatches := 0
@@ -219,7 +225,9 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 		functions = append(functions, metrics...)
 		singleUse = append(singleUse, pkgSingleUse...)
 		deadSyms = append(deadSyms, dead...)
+		testFuncs = append(testFuncs, collectPackageTestFunctions(st.fset, pkg)...)
 		ruleFindings = append(ruleFindings, collectDesignRuleFindings(st.fset, pkg, pkgSingleUse)...)
+		ruleFindings = append(ruleFindings, collectFileAndTestRuleFindings(st.fset, pkg, activeDupOptions)...)
 		rootMatches += matched
 		if depth > st.report.MaxEntryCallDepth {
 			st.report.MaxEntryCallDepth = depth
@@ -232,10 +240,15 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	if len(pkgImports) > 0 {
 		st.report.PackageImports = pkgImports
 	}
+	st.report.TestFunctions = testFuncs
 	return functions, singleUse, deadSyms, ruleFindings, rootMatches
 }
 
-var activeDupOptions = dupOptions{checkInterfaces: true}
+var activeDupOptions = dupOptions{
+	checkInterfaces: true,
+	minFileCog:      defaultMinFileCog,
+	splitFileCog:    defaultSplitFileCog,
+}
 
 func splitNonEmpty(raw string) []string {
 	if raw == "" {
@@ -275,6 +288,17 @@ func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUs
 	st.report.NolintCount = len(st.report.Nolints)
 	st.report.TestSkips = filterDirectivesByFile(st.report.TestSkips, normFilter)
 	st.report.TestSkipCount = len(st.report.TestSkips)
+	targetTests := filterDeadSymbolsByFile(st.report.TestFunctions, normFilter)
+	sort.Slice(targetTests, func(i, j int) bool {
+		if targetTests[i].File != targetTests[j].File {
+			return targetTests[i].File < targetTests[j].File
+		}
+		if targetTests[i].Line != targetTests[j].Line {
+			return targetTests[i].Line < targetTests[j].Line
+		}
+		return targetTests[i].Name < targetTests[j].Name
+	})
+	st.report.TestFunctions = targetTests
 	st.report.RuleFindings = targetRules
 }
 
@@ -403,7 +427,7 @@ func (st *walkState) parseGoFile(path string) error {
 	if strings.HasSuffix(path, "_test.go") {
 		st.report.TestFiles++
 		st.report.TestLines += lineCount
-		pkg.testFiles = append(pkg.testFiles, parsedFile{rel: rel, file: file})
+		pkg.testFiles = append(pkg.testFiles, parsedFile{rel: rel, file: file, lines: lineCount})
 		st.report.SpacedSubtests = append(st.report.SpacedSubtests, findSpacedSubtests(st.fset, rel, file)...)
 		st.report.TestSkips = append(st.report.TestSkips, findTestSkips(st.fset, rel, file)...)
 		recordIdentRefs(file, "", pkg.identRefs)
@@ -412,7 +436,7 @@ func (st *walkState) parseGoFile(path string) error {
 
 	st.report.ProductionFiles++
 	st.report.ProductionLines += lineCount
-	pkg.prodFiles = append(pkg.prodFiles, parsedFile{rel: rel, file: file})
+	pkg.prodFiles = append(pkg.prodFiles, parsedFile{rel: rel, file: file, lines: lineCount})
 	collectPackageImports(file, pkg.imports)
 	st.inspectDecls(pkg, rel, file)
 	return nil
