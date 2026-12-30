@@ -4,6 +4,7 @@ import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import { executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type SnapshotSettings } from "../adapters.ts";
 import {
 	AnalysisError,
+	emptyQualityReport,
 	makeQualityReport,
 	type FunctionMetric,
 	type QualityReport,
@@ -82,17 +83,6 @@ function toUnitRel(filename: string, unitDir: string, cwd: string): string | nul
 	return rel.startsWith("..") ? null : rel;
 }
 
-function emptyReport(): QualityReport {
-	return makeQualityReport({
-		productionLines: 0,
-		functions: [],
-		singleUse: [],
-		spacedSubtests: [],
-		suppressions: [],
-		testSkips: [],
-		deadPrivate: [],
-	});
-}
 
 
 function parseRuffFindings(stdout: string, req: AnalyzeRequest, cwd: string): RuleFinding[] {
@@ -344,7 +334,7 @@ export const pythonAdapter: LanguageAdapter = {
 	async analyze(pi: ExtensionAPI, req: AnalyzeRequest): Promise<QualityReport> {
 		const fullCorpus = req.referenceCorpus !== undefined && req.referenceCorpus !== "unit";
 		const unitFiles = listPythonFiles(req.unitDir, req.fileFilter);
-		if (unitFiles.length === 0) return emptyReport();
+		if (unitFiles.length === 0) return emptyQualityReport();
 		const report = await runPycheck(pi, req);
 		const ruffFindings = await runRuff(pi, req, unitFiles);
 		const pyrightFindings = await runPyright(pi, req, unitFiles);

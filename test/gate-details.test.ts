@@ -41,6 +41,7 @@ const emptyReport = () =>
 		suppressions: [],
 		testSkips: [],
 		deadPrivate: [],
+		ruleFindings: [],
 	});
 
 test("gate output carries file names for blocking findings in Go Python and TypeScript", () => {

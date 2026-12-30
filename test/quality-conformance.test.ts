@@ -5,9 +5,21 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runCommand } from "./quality-test-support.ts";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { goAdapter } from "../omp/.omp/agent/hooks/lib/adapters/go.ts";
+import { pythonAdapter } from "../omp/.omp/agent/hooks/lib/adapters/python.ts";
+import { tsAdapter } from "../omp/.omp/agent/hooks/lib/adapters/ts.ts";
+import {
+	diffReports,
+	emptyQualityReport,
+	evaluateGateDelta,
+	guardViolations,
+} from "../omp/.omp/agent/hooks/lib/quality.ts";
+import { makePi, runCommand } from "./quality-test-support.ts";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtures = (...parts: string[]) => join(repoRoot, "test", "testdata", "quality", ...parts);
@@ -203,4 +215,101 @@ test("Go spaced t.Run literal names are detected", () => {
 test("Python spaced parametrize ids are detected", () => {
 	const names = (py.spacedSubtests ?? []).map((s) => s.name ?? "");
 	assert.ok(names.some((n) => n.includes(" ")));
+});
+
+
+test("adapter.analyze() preserves every supported QualityReport field across Go, Python, and TypeScript", async () => {
+	const cases = [
+		{ id: "go", adapter: goAdapter, dir: fixtures("go"), expectSpacedSubtests: true },
+		{ id: "python", adapter: pythonAdapter, dir: fixtures("python"), expectSpacedSubtests: true },
+		// tscheck.js intentionally emits spacedSubtests: [] (JS/TS test runners allow spaces in test names).
+		{ id: "typescript", adapter: tsAdapter, dir: fixtures("ts"), expectSpacedSubtests: false },
+	];
+	for (const tc of cases) {
+		const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || tc.dir, "astcheck", args) });
+		const report = await tc.adapter.analyze(pi as ExtensionAPI, { unitDir: tc.dir, cwd: tc.dir, shallow: true });
+		assert.ok(report.functions.length > 0, `${tc.id}: functions`);
+		assert.ok(report.singleUse.length > 0, `${tc.id}: singleUse`);
+		assert.ok(report.suppressions.length > 0, `${tc.id}: suppressions`);
+		assert.ok(report.testSkips.length > 0, `${tc.id}: testSkips`);
+		assert.ok(report.deadPrivate.length > 0, `${tc.id}: deadPrivate`);
+		assert.ok(Array.isArray(report.ruleFindings), `${tc.id}: ruleFindings array`);
+		if (tc.expectSpacedSubtests) {
+			assert.ok(report.spacedSubtests.length > 0, `${tc.id}: spacedSubtests`);
+		}
+	}
+});
+
+test("adapter.analyze() forwards blocking design rules through guardViolations and evaluateGateDelta", async () => {
+	const specs = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			file: "rules.go",
+			src: `package rules
+func helper(x string, strict bool) string {
+	if strict { return "strict:" + x }
+	return "loose:" + x
+}
+func copyA(v string) string { a := "x:" + v; return a + "!" }
+func copyB(v string) string { a := "x:" + v; return a + "!" }
+func Exported(v string) string { return helper(v, true) + helper(v, false) + copyA(v) + copyB(v) }
+`,
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			file: "rules.py",
+			src: `def _helper(x: str, strict: bool) -> str:
+    if strict:
+        return "strict:" + x
+    return "loose:" + x
+def copy_a(v: str) -> str:
+    a = "x:" + v
+    return a + "!"
+def copy_b(v: str) -> str:
+    a = "x:" + v
+    return a + "!"
+def exported(v: str) -> str:
+    return _helper(v, True) + _helper(v, False) + copy_a(v) + copy_b(v)
+`,
+		},
+		{
+			id: "typescript",
+			adapter: tsAdapter,
+			file: "rules.ts",
+			src: `function helper(x: string, strict: boolean): string {
+	if (strict) return "strict:" + x;
+	return "loose:" + x;
+}
+function copyA(v: string): string { const a = "x:" + v; return a + "!"; }
+function copyB(v: string): string { const a = "x:" + v; return a + "!"; }
+export function exported(v: string): string {
+	return helper(v, true) + helper(v, false) + copyA(v) + copyB(v);
+}
+`,
+		},
+	];
+	for (const spec of specs) {
+		const dir = mkdtempSync(join(tmpdir(), `conformance-${spec.id}-`));
+		try {
+			writeFileSync(join(dir, spec.file), spec.src, "utf8");
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			const report = await spec.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			const rules = new Set(report.ruleFindings.filter(f => f.severity === "error").map(f => f.rule));
+			assert.ok(rules.has("mode-param"), `${spec.id}: adapter.analyze missing mode-param`);
+			assert.ok(rules.has("dup-code"), `${spec.id}: adapter.analyze missing dup-code`);
+
+			const guard = guardViolations(null, report, false).join("\n");
+			assert.match(guard, /mode-param/, `${spec.id}: guardViolations missing mode-param`);
+			assert.match(guard, /dup-code/, `${spec.id}: guardViolations missing dup-code`);
+
+			const gate = evaluateGateDelta(spec.id, diffReports(emptyQualityReport(), report));
+			const gateText = gate.flatMap(g => [g.message, ...(g.details ?? [])]).join("\n");
+			assert.match(gateText, /mode-param/, `${spec.id}: evaluateGateDelta missing mode-param`);
+			assert.match(gateText, /dup-code/, `${spec.id}: evaluateGateDelta missing dup-code`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
 });
