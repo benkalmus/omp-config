@@ -120,9 +120,6 @@ providers:
     discovery:
       type: proxy
     modelOverrides:
-      ornith-1.0:
-        reasoning: false
-        maxTokens: 10000
       qwen4-unbound-llamacpp:
         reasoning: true
         maxTokens: 16384
