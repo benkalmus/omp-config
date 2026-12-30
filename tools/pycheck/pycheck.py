@@ -1167,20 +1167,18 @@ class _PyStrScanner:
         self.limits = limits
         self.out: list[dict[str, object]] = []
 
-    def walk(self, node: ast.AST, owner: str, state: list[int]) -> None:
+    def walk(self, node: ast.AST, owner: str) -> None:
         if isinstance(node, ast.JoinedStr):
-            state[0] += 1
             seg = ast.get_source_segment(self.source, node) or ""
-            if hit := _py_eval_str_size(self.rel, node.lineno, f"{owner}#{state[0]}", seg, self.limits):
+            if hit := _py_eval_str_size(self.rel, node.lineno, owner, seg, self.limits):
                 self.out.append(hit)
             return
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in self.doc_ids:
-            state[0] += 1
-            if hit := _py_eval_str_size(self.rel, node.lineno, f"{owner}#{state[0]}", node.value, self.limits):
+            if hit := _py_eval_str_size(self.rel, node.lineno, owner, node.value, self.limits):
                 self.out.append(hit)
             return
         for child in ast.iter_child_nodes(node):
-            self.walk(child, owner, state)
+            self.walk(child, owner)
 
 
 def _py_scan_file_strings(rel: str, tree: ast.AST, source: str, limits: tuple[int, int, int, int]) -> list[dict[str, object]]:
@@ -1188,7 +1186,7 @@ def _py_scan_file_strings(rel: str, tree: ast.AST, source: str, limits: tuple[in
     stmts = tree.body if isinstance(tree, ast.Module) else [tree]
     for stmt in stmts:
         owner = _py_stmt_owner(stmt) if isinstance(stmt, ast.stmt) else "module"
-        scanner.walk(stmt, owner, [0])
+        scanner.walk(stmt, owner)
     return scanner.out
 
 

@@ -325,4 +325,16 @@ func TestDesignRules_LargeStringLiteral(t *testing.T) {
 	if errs != 2 || advs != 1 {
 		t.Fatalf("expected 2 error (1 prod + 1 test>12L&625c) and 1 advisory (test 11L&553c), got errs=%d advs=%d findings=%+v", errs, advs, rep.RuleFindings)
 	}
+	before := analyzeFixture(t, map[string]string{
+		"a.go": "package sample\nfunc Render() string { return `" + prodBad + "` }\n",
+	})
+	after := analyzeFixture(t, map[string]string{
+		"a.go": "package sample\nfunc Render() string { tag := \"short\"; return tag + `" + prodBad + "` }\n",
+	})
+	if len(before.RuleFindings) != 1 || len(after.RuleFindings) != 1 {
+		t.Fatalf("expected 1 finding before/after, got %d/%d", len(before.RuleFindings), len(after.RuleFindings))
+	}
+	if before.RuleFindings[0].Symbol != "Render" || after.RuleFindings[0].Symbol != "Render" || before.RuleFindings[0].Value != len(prodBad) {
+		t.Fatalf("expected edit-stable symbol=Render value=%d, got before=%+v after=%+v", len(prodBad), before.RuleFindings[0], after.RuleFindings[0])
+	}
 }

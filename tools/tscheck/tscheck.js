@@ -2021,17 +2021,14 @@ function collectTsLargeStringLiterals(modules, reportedMods, stripUnit) {
     const lim = isTestFile(mod.relFile) ? TS_TEST_STR_LIMITS : TS_PROD_STR_LIMITS;
     for (const stmt of sf.statements) {
       const owner = tsStmtOwner(stmt);
-      let ord = 0;
       const walk = (n) => {
         if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
-          ord++;
-          const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, `${owner}#${ord}`, n.text, lim);
+          const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, owner, n.text, lim);
           if (hit) findings.push(hit);
           return;
         }
         if (ts.isTemplateExpression(n)) {
-          ord++;
-          const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, `${owner}#${ord}`, n.getText(sf).slice(1, -1), lim);
+          const hit = evalTsStringSize(file, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, owner, n.getText(sf).slice(1, -1), lim);
           if (hit) findings.push(hit);
           return;
         }

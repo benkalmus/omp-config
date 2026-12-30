@@ -1141,16 +1141,13 @@ func evalStringLiteralSize(rel string, line int, owner string, content string, l
 
 func scanGoDeclStrings(fset *token.FileSet, rel string, owner string, node ast.Node, lim strLimits) []RuleFinding {
 	var out []RuleFinding
-	ordinal := 0
 	ast.Inspect(node, func(n ast.Node) bool {
 		lit, ok := n.(*ast.BasicLit)
 		if !ok || lit.Kind != token.STRING {
 			return true
 		}
-		ordinal++
-		sym := fmt.Sprintf("%s#%d", owner, ordinal)
 		line := fset.Position(lit.Pos()).Line
-		if f, hit := evalStringLiteralSize(rel, line, sym, unquoteGoString(lit.Value), lim); hit {
+		if f, hit := evalStringLiteralSize(rel, line, owner, unquoteGoString(lit.Value), lim); hit {
 			out = append(out, f)
 		}
 		return true
