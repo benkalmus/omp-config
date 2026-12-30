@@ -20,7 +20,7 @@ import {
 	guardAdvisories,
 	guardViolations,
 } from "../omp/.omp/agent/hooks/lib/quality.ts";
-import qualityGate from "../omp/.omp/agent/hooks/post/quality-gate.ts";
+import qualityGate, { formatCommitHints } from "../omp/.omp/agent/hooks/post/quality-gate.ts";
 import { initRepo, makePi, runCommand, stageRepoFile, writeRepoFile } from "./quality-test-support.ts";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -663,7 +663,9 @@ test("adapter.analyze() covers all 6 design rules across Go, Python, and TypeScr
 				const gateText = evaluateGateDelta(row.lang, diff).flatMap(g => [g.message, ...(g.details ?? [])]).join("\n");
 				assert.match(gateText, new RegExp(row.rule), `${row.lang}:${row.rule} missing in evaluateGateDelta`);
 			} else {
-				assert.ok(diff.added_rule_findings.some(f => f.rule === row.rule && f.severity === "commit-hint"), `${row.lang}:${row.rule} missing in commit-hint output`);
+				assert.ok(diff.added_rule_findings.some(f => f.rule === row.rule && f.severity === "commit-hint"), `${row.lang}:${row.rule} missing in commit-hint delta`);
+				const rendered = formatCommitHints([{ pkg: row.lang, diff }]);
+				assert.match(rendered, new RegExp(hit.file.replace(".", "\\.")), `${row.lang}:${row.rule} missing in formatCommitHints output`);
 			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

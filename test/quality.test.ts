@@ -9,6 +9,8 @@ import {
 	guardViolations,
 	makeQualityReport,
 	parseGateMode,
+	rankAndCapAdvisories,
+	scoreRuleFinding,
 	shouldBlock,
 	type DirectiveItem,
 	type FunctionMetric,
@@ -16,6 +18,7 @@ import {
 	type QualityReportInput,
 	type RuleFinding,
 } from "../omp/.omp/agent/hooks/lib/quality.ts";
+import { parseReferenceConfig } from "../omp/.omp/agent/hooks/lib/reference.ts";
 
 function input(overrides: Partial<QualityReportInput> = {}): QualityReportInput {
 	return {
@@ -199,8 +202,8 @@ test("diffs rule findings and reports them in gate and guard output", () => {
 	assert.deepEqual(
 		guardViolations(before, after, false).filter(line => line.includes("B006") || line.includes("pyright")),
 		[
-			"a.py:5 ruff:B006: Do not use mutable defaults",
-			"a.py:7 pyright:reportReturnType: Bad return type",
+			"a.py:5 [80%] ruff:B006: Do not use mutable defaults",
+			"a.py:7 [80%] pyright:reportReturnType: Bad return type",
 		],
 	);
 });
@@ -398,13 +401,13 @@ test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components, pr
 	const base = report();
 	const afterAdv = report({ ruleFindings: [advAB, advBC] });
 	assert.deepEqual(guardAdvisories(base, afterAdv), [
-		"a.go:10 dup-code: 3 functions share duplicated pattern: A (a.go), B (b.go), C (c.go)",
+		"a.go:10 [83%] dup-code: 3 functions share duplicated pattern: A (a.go), B (b.go), C (c.go)",
 	]);
 	const gateAdv = evaluateGateDelta("pkg/a", diffReports(base, afterAdv));
 	assert.equal(gateAdv.length, 1);
 	assert.equal(gateAdv[0].severity, "advisory");
 	assert.deepEqual(gateAdv[0].details, [
-		"a.go:10 dup-code: 3 functions share duplicated pattern: A (a.go), B (b.go), C (c.go) [astcheck:dup-code:similar-function]",
+		"a.go:10 [83%] dup-code: 3 functions share duplicated pattern: A (a.go), B (b.go), C (c.go) [astcheck:dup-code:similar-function]",
 	]);
 
 	const afterErr = report({ ruleFindings: [errAB, errBC] });
@@ -542,4 +545,134 @@ test("micro-slicing ratchet blocks new leaf under shrunk caller, allows resized 
 		],
 	});
 	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, predicateLeaf)), []);
+});
+
+test("scoreRuleFinding produces deterministic monotonic scores and boosts", () => {
+	const exactBody = scoreRuleFinding({
+		file: "a.go", line: 1, rule: "dup-code", message: "identical bodies", source: "astcheck:dup-code:exact-body", severity: "error",
+	});
+	const dupError = scoreRuleFinding({
+		file: "a.go", line: 2, rule: "dup-code", message: "duplicate error", source: "astcheck:dup-code:duplicate-error", severity: "error",
+	});
+	const dupStructDefault = scoreRuleFinding({
+		file: "a.go", line: 3, rule: "dup-code", message: "duplicate struct", source: "astcheck:dup-code:duplicate-struct", severity: "error",
+	});
+	const dupStructHigh = scoreRuleFinding({
+		file: "a.go", line: 4, rule: "dup-code", message: "duplicate struct jaccard=0.90", source: "astcheck:dup-code:duplicate-struct", severity: "error",
+	});
+	const similarFn = scoreRuleFinding({
+		file: "a.go", line: 5, rule: "dup-code", message: "similar fn", source: "astcheck:dup-code:similar-function", severity: "advisory",
+	});
+	const sharedBlock = scoreRuleFinding({
+		file: "a.go", line: 6, rule: "dup-code", message: "shared block overlap=0.50", source: "astcheck:dup-code:shared-block", severity: "advisory",
+	});
+	const sharedBlockBoosted = scoreRuleFinding({
+		file: "a.go", line: 7, rule: "dup-code", message: "shared block overlap=0.85", source: "astcheck:dup-code:shared-block", severity: "advisory",
+	});
+	const clusteredSimilarFn = scoreRuleFinding({
+		file: "a.go", line: 8, rule: "dup-code", message: "4 functions", source: "astcheck:dup-code:similar-function", severity: "advisory", value: 4,
+	});
+	const parallelErr = scoreRuleFinding({
+		file: "a.go", line: 9, rule: "parallel-method", message: "parallel", severity: "error",
+	});
+	const parallelAdv = scoreRuleFinding({
+		file: "a.go", line: 10, rule: "parallel-method", message: "parallel", severity: "advisory",
+	});
+
+	assert.equal(exactBody, 100);
+	assert.equal(dupError, 95);
+	assert.equal(dupStructHigh, 93);
+	assert.equal(dupStructDefault, 85);
+	assert.equal(similarFn, 78);
+	assert.equal(sharedBlockBoosted, 58);
+	assert.equal(sharedBlock, 48);
+	assert.equal(clusteredSimilarFn, 88);
+	assert.equal(parallelErr, 88);
+	assert.equal(parallelAdv, 65);
+	assert.ok(exactBody > dupError && dupError > dupStructDefault && dupStructDefault > similarFn && similarFn > sharedBlock);
+});
+
+test("rankAndCapAdvisories filters, sorts descending, caps, and reports omitted count", () => {
+	const findings: RuleFinding[] = [
+		{ file: "b.go", line: 20, rule: "dup-code", message: "shared block", source: "astcheck:dup-code:shared-block", severity: "advisory" },
+		{ file: "a.go", line: 10, rule: "dup-code", message: "similar fn", source: "astcheck:dup-code:similar-function", severity: "advisory" },
+		{ file: "a.go", line: 5, rule: "dup-code", message: "shared skeleton", source: "astcheck:dup-code:shared-skeleton", severity: "advisory" },
+		{ file: "c.go", line: 30, rule: "dup-code", message: "repeated block", source: "astcheck:dup-code:repeated-block", severity: "advisory" },
+		{ file: "d.go", line: 40, rule: "single-caller-leaf", message: "leaf", severity: "advisory" },
+	];
+
+	const ranked = rankAndCapAdvisories(findings, { advisoryMinScore: 60, advisoryMaxItems: 2 });
+	assert.deepEqual(
+		ranked.shown.map(item => [item.file, item.score]),
+		[
+			["a.go", 78],
+			["a.go", 72],
+		],
+	);
+	assert.equal(ranked.omitted, 3);
+
+	const base = report();
+	const current = report({ ruleFindings: findings });
+	assert.deepEqual(guardAdvisories(base, current, { advisoryMinScore: 60, advisoryMaxItems: 2 }), [
+		"a.go:10 [78%] dup-code: similar fn",
+		"a.go:5 [72%] dup-code: shared skeleton",
+		"(+3 lower-priority advisories omitted)",
+	]);
+
+	const gate = evaluateGateDelta("pkg/a", diffReports(base, current), { advisoryMinScore: 60, advisoryMaxItems: 2 });
+	assert.equal(gate.length, 1);
+	assert.deepEqual(gate[0].details, [
+		"a.go:10 [78%] dup-code: similar fn [astcheck:dup-code:similar-function]",
+		"a.go:5 [72%] dup-code: shared skeleton [astcheck:dup-code:shared-skeleton]",
+		"(+3 lower-priority advisories omitted)",
+	]);
+});
+
+test("blocking rule findings in guardViolations and evaluateGateDelta are ordered highest score first", () => {
+	const base = report();
+	const current = report({
+		ruleFindings: [
+			{ file: "a.go", line: 10, rule: "custom:err", message: "default error", severity: "error" },
+			{ file: "b.go", line: 20, rule: "mode-param", message: "mode param", source: "tscheck:mode-param", severity: "error" },
+			{ file: "c.go", line: 30, rule: "dup-code", message: "identical body", source: "astcheck:dup-code:exact-body", severity: "error" },
+			{ file: "d.go", line: 40, rule: "dup-code", message: "dup enum", source: "astcheck:dup-code:duplicate-enum", severity: "error" },
+		],
+	});
+
+	assert.deepEqual(guardViolations(base, current, false), [
+		"c.go:30 [100%] dup-code: identical body [astcheck:dup-code:exact-body]",
+		"d.go:40 [95%] dup-code: dup enum [astcheck:dup-code:duplicate-enum]",
+		"b.go:20 [85%] mode-param: mode param [tscheck:mode-param]",
+		"a.go:10 [80%] custom:err: default error",
+	]);
+
+	const gate = evaluateGateDelta("pkg/a", diffReports(base, current));
+	assert.equal(gate.length, 1);
+	assert.deepEqual(gate[0].details, [
+		"c.go:30 [100%] dup-code: identical body [astcheck:dup-code:exact-body]",
+		"d.go:40 [95%] dup-code: dup enum [astcheck:dup-code:duplicate-enum]",
+		"b.go:20 [85%] mode-param: mode param [tscheck:mode-param]",
+		"a.go:10 [80%] custom:err: default error",
+	]);
+});
+
+test("parseReferenceConfig parses valid advisoryMinScore and advisoryMaxItems and rejects out-of-range values", () => {
+	const defaults = parseReferenceConfig({});
+	assert.equal(defaults.advisoryMinScore, 50);
+	assert.equal(defaults.advisoryMaxItems, 5);
+
+	const custom = parseReferenceConfig({ advisoryMinScore: 0, advisoryMaxItems: 100 });
+	assert.equal(custom.advisoryMinScore, 0);
+	assert.equal(custom.advisoryMaxItems, 100);
+
+	const mid = parseReferenceConfig({ advisoryMinScore: 70, advisoryMaxItems: 3 });
+	assert.equal(mid.advisoryMinScore, 70);
+	assert.equal(mid.advisoryMaxItems, 3);
+
+	assert.throws(() => parseReferenceConfig({ advisoryMinScore: -1 }), /advisoryMinScore/);
+	assert.throws(() => parseReferenceConfig({ advisoryMinScore: 101 }), /advisoryMinScore/);
+	assert.throws(() => parseReferenceConfig({ advisoryMinScore: 50.5 }), /advisoryMinScore/);
+	assert.throws(() => parseReferenceConfig({ advisoryMaxItems: 0 }), /advisoryMaxItems/);
+	assert.throws(() => parseReferenceConfig({ advisoryMaxItems: 101 }), /advisoryMaxItems/);
+	assert.throws(() => parseReferenceConfig({ advisoryMaxItems: "5" }), /advisoryMaxItems/);
 });

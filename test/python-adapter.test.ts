@@ -250,7 +250,7 @@ test("gate blocks new Python rule findings and guard reports them", async () => 
 		const context = guardRes?.additionalContext ?? "";
 		assert.match(context, /^\[astcheck-guard\]/);
 		assert.match(context, /FIX pkg\/a\/foo\.py/);
-		assert.match(context, /foo\.py:4 ruff:E722: Do not use bare `except`/);
+		assert.match(context, /foo\.py:4 \[80%\] ruff:E722: Do not use bare `except`/);
 		assertProjectArgs(pyrightArgs);
 		assert.ok(pyrightArgs.some(args => args.some(arg => arg.includes("quality-rev-"))));
 		assert.ok(pyrightArgs.some(args => args.some(arg => arg.endsWith("pkg/a/foo.py"))));

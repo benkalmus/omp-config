@@ -15,6 +15,8 @@ export interface QualityReferenceConfig {
 	dupInterfaces: boolean;
 	dupConfigs: boolean;
 	dupInterfaceExcludeDirs: string[];
+	advisoryMinScore: number;
+	advisoryMaxItems: number;
 }
 
 const CONFIG_FILES = [".omp-quality.json"];
@@ -64,6 +66,8 @@ export function defaultReferenceConfig(): QualityReferenceConfig {
 		dupInterfaces: true,
 		dupConfigs: false,
 		dupInterfaceExcludeDirs: [],
+		advisoryMinScore: 50,
+		advisoryMaxItems: 5,
 	};
 }
 
@@ -91,12 +95,26 @@ export function parseReferenceConfig(raw: Record<string, unknown>): QualityRefer
 	config.enforcement = enumField(raw.enforcement, ["advisory", "block"] as const, "enforcement") ?? config.enforcement;
 	config.blockingCategories = blockingCategories(raw.blockingCategories);
 	config.testSkipWrappers = stringList(raw.testSkipWrappers);
-	const timeout = analysisTimeout(raw.analysisTimeoutMs);
-	if (timeout !== undefined) config.analysisTimeoutMs = timeout;
+	config.analysisTimeoutMs = analysisTimeout(raw.analysisTimeoutMs) ?? config.analysisTimeoutMs;
+	applyDupAndAdvisoryConfig(config, raw);
+	return config;
+}
+
+function applyDupAndAdvisoryConfig(config: QualityReferenceConfig, raw: Record<string, unknown>): void {
 	if (typeof raw.dupInterfaces === "boolean") config.dupInterfaces = raw.dupInterfaces;
 	if (typeof raw.dupConfigs === "boolean") config.dupConfigs = raw.dupConfigs;
 	if (raw.dupInterfaceExcludeDirs !== undefined) config.dupInterfaceExcludeDirs = stringList(raw.dupInterfaceExcludeDirs);
-	return config;
+	config.advisoryMinScore = boundedInt(raw.advisoryMinScore, [0, 100], "advisoryMinScore") ?? config.advisoryMinScore;
+	config.advisoryMaxItems = boundedInt(raw.advisoryMaxItems, [1, 100], "advisoryMaxItems") ?? config.advisoryMaxItems;
+}
+
+function boundedInt(value: unknown, bounds: readonly [number, number], field: string): number | undefined {
+	if (value === undefined) return undefined;
+	const [min, max] = bounds;
+	if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+		throw new Error(`${field} must be an integer between ${min} and ${max}`);
+	}
+	return value;
 }
 
 function enumField<T extends string>(value: unknown, allowed: readonly T[], label: string): T | undefined {
