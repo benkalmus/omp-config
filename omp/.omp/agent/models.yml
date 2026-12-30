@@ -125,77 +125,77 @@ providers:
         maxTokens: 10000
       qwen4-unbound-llamacpp:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       qwen4-unbound-llamacpp-text:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       qwen4-unbound-strata:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       qwen4-unbound-strata-vision:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       qwen4-swift-strata:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       inkling2mini-llamacpp:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       inkling2mini-llamacpp-text:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       tess-4.5-llamacpp:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       tess-4.5-llamacpp-text:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       tess-4.5-strata:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
       tess-4.5-strata-text:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
@@ -209,41 +209,41 @@ providers:
           defaultLevel: low
       muse-glimmer-1.5-strata:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
       muse-glimmer-1.5-llamacpp:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
       muse-glimmer-1.5-ora:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
       muse-glimmer-1.5-iq3s:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
       flint-1.1-llamacpp:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
       flint-1.1-polystrata:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
       inkling2mini-strata:
         reasoning: true
-        maxTokens: 32768
+        maxTokens: 16384
         thinking:
           mode: effort
           efforts: [minimal, low, medium, high]
