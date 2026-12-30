@@ -115,9 +115,9 @@ async function runRuff(
 	pi: ExtensionAPI,
 	req: AnalyzeRequest,
 	files: string[],
+	config: QualityReferenceConfig,
 ): Promise<RuleFinding[]> {
 	const cwd = req.cwd;
-	const config = req.referenceConfig ?? loadReferenceConfig(cwd);
 	const ruffRules = config.ruffProfile === "strict" ? STRICT_RUFF_RULES : DEFAULT_RUFF_RULES;
 	const args = [
 		"check",
@@ -196,9 +196,9 @@ async function runPyright(
 	pi: ExtensionAPI,
 	req: AnalyzeRequest,
 	files: string[],
+	config: QualityReferenceConfig,
 ): Promise<RuleFinding[]> {
 	const cwd = req.cwd;
-	const config = req.referenceConfig ?? loadReferenceConfig(cwd);
 	const args = ["--outputjson"];
 	if (req.repoRoot) {
 		args.push("--project", req.repoRoot);
@@ -275,10 +275,10 @@ function parsePycheckReport(stdout: string): QualityReport {
 async function runPycheck(
 	pi: ExtensionAPI,
 	req: AnalyzeRequest,
+	config: QualityReferenceConfig,
 ): Promise<QualityReport> {
 	const referenceRoot = req.referenceRoot ?? req.unitDir;
 	const unit = relative(referenceRoot, req.unitDir).replace(/\\/g, "/") || ".";
-	const config = req.referenceConfig ?? loadReferenceConfig(req.cwd);
 	const args = pycheckArgs(referenceRoot, unit, req.fileFilter, config);
 	let res;
 	try {
@@ -337,10 +337,10 @@ export const pythonAdapter: LanguageAdapter = {
 		const fullCorpus = req.referenceCorpus !== undefined && req.referenceCorpus !== "unit";
 		const unitFiles = listPythonFiles(req.unitDir, req.fileFilter);
 		if (unitFiles.length === 0) return emptyQualityReport();
-		const report = await runPycheck(pi, req);
-		const ruffFindings = await runRuff(pi, req, unitFiles);
-		const pyrightFindings = await runPyright(pi, req, unitFiles);
-		const config = loadReferenceConfig(req.cwd);
+		const config = req.referenceConfig ?? loadReferenceConfig(req.cwd);
+		const report = await runPycheck(pi, req, config);
+		const ruffFindings = await runRuff(pi, req, unitFiles, config);
+		const pyrightFindings = await runPyright(pi, req, unitFiles, config);
 		return {
 			...report,
 			functions: report.functions.map(fn => ({ ...fn, maxNestingDepth: fn.maxDepth ?? 0 })),

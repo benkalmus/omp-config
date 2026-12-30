@@ -20,6 +20,7 @@ import {
 	guardAdvisories,
 	guardViolations,
 } from "../omp/.omp/agent/hooks/lib/quality.ts";
+import { parseReferenceConfig } from "../omp/.omp/agent/hooks/lib/reference.ts";
 import qualityGate, { formatCommitHints } from "../omp/.omp/agent/hooks/post/quality-gate.ts";
 import { initRepo, makePi, runCommand, stageRepoFile, writeRepoFile } from "./quality-test-support.ts";
 
@@ -772,6 +773,16 @@ test("quality-gate.ts enforces HEAD ruffProfile=strict even if unstaged worktree
 		)) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(res?.block, true, `expected HEAD ruffProfile=strict to block B905, got=${JSON.stringify(res)}`);
 		assert.match(res?.reason ?? "", /B905/);
+
+		// Even if worktree .omp-quality.json is malformed JSON, explicit req.referenceConfig wins cleanly.
+		writeRepoFile(root, ".omp-quality.json", "{ broken json");
+		const strictCfg = parseReferenceConfig({ pyrightProfile: "strict", ruffProfile: "strict" });
+		const directReport = await pythonAdapter.analyze(pi as ExtensionAPI, {
+			unitDir: join(root, "pkg"),
+			cwd: root,
+			referenceConfig: strictCfg,
+		});
+		assert.equal(directReport.metadata?.diagnosticProfile, "pyright-strict+ruff-strict");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

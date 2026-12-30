@@ -448,8 +448,9 @@ function matchesLeafSymbol(fn: FunctionMetric, symbol: string): boolean {
 function isNewlyAddedLeaf(item: RuleFinding, funcs: QualityDelta["functions"]): boolean {
 	if (!item.symbol) return false;
 	const sym = item.symbol;
-	if (!funcs.added.some(fn => fn.file === item.file && matchesLeafSymbol(fn, sym))) return false;
-	return !funcs.removed.some(fn => matchesLeafSymbol(fn, sym));
+	const added = funcs.added.find(fn => fn.file === item.file && matchesLeafSymbol(fn, sym));
+	if (!added) return false;
+	return !funcs.removed.some(fn => fn.name === added.name);
 }
 
 function isPromotedMicroSlice(
