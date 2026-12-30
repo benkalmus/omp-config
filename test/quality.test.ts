@@ -257,21 +257,30 @@ test("evaluates function and directive regressions against baseline", () => {
 	]);
 });
 
-test("diffReports pairs same-named anonymous functions by occurrence without false hotspot", () => {
+test("diffReports pairs same-named anonymous functions by exact metrics before position", () => {
 	const base = report({
 		functions: [
 			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 10, cyclomatic: 13, cognitive: 12 }),
 			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 50, cyclomatic: 2, cognitive: 1 }),
 		],
 	});
-	const current = report({
+	const insertedBefore = report({
 		functions: [
-			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 10, cyclomatic: 13, cognitive: 12 }),
-			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 50, cyclomatic: 2, cognitive: 1 }),
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 5, cyclomatic: 2, cognitive: 1 }),
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 20, cyclomatic: 13, cognitive: 12 }),
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 60, cyclomatic: 2, cognitive: 1 }),
 		],
 	});
-	const diff = diffReports(base, current);
-	assert.deepEqual(diff.functions.added, []);
-	assert.deepEqual(diff.functions.changed, []);
-	assert.deepEqual(evaluateGateDelta("pkg", diff), []);
+	assert.deepEqual(evaluateGateDelta("pkg", diffReports(base, insertedBefore)), []);
+
+	const grown = report({
+		functions: [
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 5, cyclomatic: 2, cognitive: 1 }),
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 20, cyclomatic: 14, cognitive: 12 }),
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 60, cyclomatic: 2, cognitive: 1 }),
+		],
+	});
+	const findings = evaluateGateDelta("pkg", diffReports(base, grown));
+	assert.equal(findings.length, 1);
+	assert.match(findings[0].details?.[0] ?? "", /hook\.ts:20 hook\.<anonymous> \(cyc=14\/10/);
 });

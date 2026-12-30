@@ -1,0 +1,18 @@
+- deterministic TypeScript/JavaScript quality metrics
+
+Usage: tscheck [options]
+  -dir <path>             corpus root (default .)
+  -unit <relative path>   unit prefix inside -dir for reported files (default .)
+  -file <path>            report only this file
+  -reference-roots <p>... limit corpus scans to these prefixes
+  -test-skip-wrappers <name>... treat direct calls of these wrappers as test skips
+  -reference unit|package|repo  reference corpus mode (default unit)
+  -shallow                accepted for compatibility, ignored
+  -diff HEAD              limit reported files to git diff vs HEAD
+  -staged                 limit reported files to staged changes
+  -root <entry>           accepted for future reference compression
+  -underscore-private     treat leading-underscore names as private (TS opt-in)
+  -dup-interfaces <bool>  check duplicate interfaces (default true)
+  -dup-configs <bool>     check duplicate config/options structs (default false)
+  -dup-iface-exclude <p>  comma-separated dir prefixes excluded from interface dup check
+  --version               print version

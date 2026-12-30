@@ -167,6 +167,26 @@ function findVenvPython(repoRoot: string): string | null {
 	return null;
 }
 
+function toPyrightFinding(
+	diag: RawPyrightDiagnostic,
+	unitDir: string,
+	cwd: string,
+	profile: string,
+): RuleFinding | null {
+	const severity = diag.severity;
+	if (severity !== "error" && !(profile === "strict" && severity === "warning")) return null;
+	const file = toUnitRel(diag.file ?? "", unitDir, cwd);
+	if (file === null) return null;
+	const startLine = diag.range?.start?.line ?? 0;
+	return {
+		rule: `pyright:${diag.rule ?? "error"}`,
+		file,
+		line: startLine + 1,
+		message: (diag.message ?? "").replace(/\s+/g, " ").trim(),
+		source: "python:pyright",
+	};
+}
+
 function parsePyrightFindings(stdout: string, req: AnalyzeRequest, cwd: string, profile: string): RuleFinding[] {
 	let parsed: RawPyrightReport;
 	try {
@@ -174,21 +194,10 @@ function parsePyrightFindings(stdout: string, req: AnalyzeRequest, cwd: string, 
 	} catch {
 		throw new AnalysisError("pyright", "returned invalid JSON");
 	}
-	const diagnostics = parsed.generalDiagnostics ?? [];
 	const findings: RuleFinding[] = [];
-	for (const diag of diagnostics) {
-		const isError = diag.severity === "error";
-		const isStrictWarning = profile === "strict" && diag.severity === "warning";
-		if (!isError && !isStrictWarning) continue;
-		const file = toUnitRel(diag.file ?? "", req.unitDir, cwd);
-		if (file === null) continue;
-		findings.push({
-			rule: `pyright:${diag.rule ?? "error"}`,
-			file,
-			line: (diag.range?.start?.line ?? 0) + 1,
-			message: (diag.message ?? "").replace(/\s+/g, " ").trim(),
-			source: "python:pyright",
-		});
+	for (const diag of parsed.generalDiagnostics ?? []) {
+		const finding = toPyrightFinding(diag, req.unitDir, cwd, profile);
+		if (finding) findings.push(finding);
 	}
 	return findings;
 }
@@ -245,6 +254,10 @@ function pycheckArgs(
 	return args;
 }
 
+function arrayOrEmpty<T>(value: T[] | undefined): T[] {
+	return Array.isArray(value) ? value : [];
+}
+
 function parsePycheckReport(stdout: string): QualityReport {
 	let parsed: Partial<QualityReport>;
 	try {
@@ -257,13 +270,13 @@ function parsePycheckReport(stdout: string): QualityReport {
 	}
 	return {
 		summary: parsed.summary,
-		functions: (parsed.functions ?? []) as FunctionMetric[],
-		singleUse: parsed.singleUse ?? [],
-		spacedSubtests: parsed.spacedSubtests ?? [],
-		suppressions: parsed.suppressions ?? [],
-		testSkips: parsed.testSkips ?? [],
-		deadPrivate: parsed.deadPrivate ?? [],
-		ruleFindings: parsed.ruleFindings ?? [],
+		functions: arrayOrEmpty(parsed.functions as FunctionMetric[] | undefined),
+		singleUse: arrayOrEmpty(parsed.singleUse),
+		spacedSubtests: arrayOrEmpty(parsed.spacedSubtests),
+		suppressions: arrayOrEmpty(parsed.suppressions),
+		testSkips: arrayOrEmpty(parsed.testSkips),
+		deadPrivate: arrayOrEmpty(parsed.deadPrivate),
+		ruleFindings: arrayOrEmpty(parsed.ruleFindings),
 	};
 }
 

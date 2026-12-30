@@ -68,20 +68,28 @@ type DiffReport struct {
 	AfterRuleFindings   []RuleFinding       `json:"after_rule_findings,omitempty"`
 }
 
-func analyzeDiff(root, baseRev, fileFilter, rootFunc string, shallow, staged bool) (DiffReport, error) {
-	afterRoot := root
-	if staged {
-		stagedDir, cleanupStaged, err := exportGitIndex(root, shallow)
-		if err != nil {
-			return DiffReport{}, err
-		}
-		defer cleanupStaged()
-		afterRoot = stagedDir
-	}
-	after, err := analyzeDir(afterRoot, fileFilter, rootFunc, shallow)
+func analyzeWorktreeDiff(root, baseRev, fileFilter, rootFunc string, shallow bool) (DiffReport, error) {
+	after, err := analyzeDir(root, fileFilter, rootFunc, shallow)
 	if err != nil {
 		return DiffReport{}, err
 	}
+	return diffAgainstBase(root, baseRev, fileFilter, rootFunc, shallow, after)
+}
+
+func analyzeStagedDiff(root, baseRev, fileFilter, rootFunc string, shallow bool) (DiffReport, error) {
+	stagedDir, cleanupStaged, err := exportGitIndex(root, shallow)
+	if err != nil {
+		return DiffReport{}, err
+	}
+	defer cleanupStaged()
+	after, err := analyzeDir(stagedDir, fileFilter, rootFunc, shallow)
+	if err != nil {
+		return DiffReport{}, err
+	}
+	return diffAgainstBase(root, baseRev, fileFilter, rootFunc, shallow, after)
+}
+
+func diffAgainstBase(root, baseRev, fileFilter, rootFunc string, shallow bool, after Report) (DiffReport, error) {
 	baseDir, cleanup, err := exportGitBase(root, baseRev, shallow)
 	if err != nil {
 		return DiffReport{}, err

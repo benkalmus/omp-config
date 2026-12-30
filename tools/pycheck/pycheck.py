@@ -497,16 +497,8 @@ class Corpus:
         self.timeout_ms = timeout_ms
         self.started_at = started_at if started_at is not None else time.monotonic()
         self.unit_path = root if self.unit == "." else root / self.unit
-        all_files = files if files is not None else iter_python_files(root)
-        if reference_roots is not None:
-            roots = [r.strip("./") for r in reference_roots]
-            prefixes = [self.unit] if self.unit != "." else []
-            prefixes.extend(roots)
-            files = [f for f in all_files if self._under_any(f, prefixes)]
-        else:
-            files = all_files
-        self.files = files
-        self.unit_files = [f for f in files if self._in_unit(f)]
+        self.files = self._select_files(files, reference_roots)
+        self.unit_files = [f for f in self.files if self._in_unit(f)]
         self.trees: dict[Path, ast.Module] = {}
         self.sources: dict[Path, str] = {}
         self.modules: dict[Path, str] = {}
@@ -520,6 +512,15 @@ class Corpus:
         self.bare_methods: dict[str, list[int]] = {}
         self.import_map: dict[Path, dict[str, str]] = {}  # alias -> absolute dotted target
         self.parse_errors: list[str] = []
+
+    def _select_files(self, files: list[Path] | None, reference_roots: list[str] | None) -> list[Path]:
+        all_files = files if files is not None else iter_python_files(self.root)
+        if reference_roots is None:
+            return all_files
+        prefixes = [r.strip("./") for r in reference_roots]
+        if self.unit != ".":
+            prefixes.insert(0, self.unit)
+        return [f for f in all_files if self._under_any(f, prefixes)]
 
     def _check_deadline(self) -> None:
         if self.timeout_ms > 0 and (time.monotonic() - self.started_at) * 1000 > self.timeout_ms:
@@ -578,7 +579,8 @@ class Corpus:
 
     def _build_top_level_node(self, path: Path, module: str, node: ast.stmt) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            self._add_function(path, node, node.name, node.name, None, False)
+            index = self._append_function(path, node, node.name, None)
+            self.top_level[(module, node.name)] = index
             return
         if isinstance(node, ast.ClassDef):
             self._build_class_symbols(path, module, node, node.name, node.name, 1)
@@ -589,25 +591,21 @@ class Corpus:
         for child in node.body:
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 qualified = f"{qualified_prefix}.{child.name}"
-                self._add_function(path, child, qualified, child.name, in_class, True)
+                index = self._append_function(path, child, qualified, in_class)
+                self.class_methods[(module, in_class, child.name)] = index
+                self.bare_methods.setdefault(child.name, []).append(index)
             elif isinstance(child, ast.ClassDef) and depth < 2:
                 nested_prefix = f"{qualified_prefix}.{child.name}"
                 self._build_class_symbols(path, module, child, nested_prefix, nested_prefix, depth + 1)
 
-    def _add_function(self, path: Path, node: ast.FunctionDef | ast.AsyncFunctionDef,
-                      qualified: str, bare: str, in_class: str | None, is_method: bool) -> None:
+    def _append_function(self, path: Path, node: ast.FunctionDef | ast.AsyncFunctionDef,
+                         qualified: str, in_class: str | None) -> int:
         index = len(self.functions)
-        info = FunctionInfo(index, path, self.modules[path], self.rel_to_unit(path) if self._in_unit(path) else "",
-                            node, qualified, bare, in_class, is_method)
+        rel = self.rel_to_unit(path) if self._in_unit(path) else ""
+        info = FunctionInfo(index, path, self.modules[path], rel,
+                            node, qualified, node.name, in_class, in_class is not None)
         self.functions.append(info)
-        module = self.modules[path]
-        if is_method and in_class:
-            self.class_methods[(module, in_class, bare)] = index
-            self.bare_methods.setdefault(bare, []).append(index)
-        else:
-            self.top_level[(module, bare)] = index
-        # Nested functions are reported as separate metric entries but share the top-level index space poorly;
-        # track them as local entries for reporting only.
+        return index
 
     def _resolve_imports(self, path: Path, tree: ast.Module) -> dict[str, str]:
         mapping: dict[str, str] = {}
@@ -712,8 +710,7 @@ def build_report(corpus: Corpus, file_filter: str, dup_opts: _DupOpts = _DupOpts
         single_use = [item for item in single_use if _single_use_in_selected(item, corpus, selected_set)]
 
     rule_findings = _collect_design_rule_findings(corpus, selected_set, dup_opts)
-    summary = _build_summary(production_lines, functions_out, single_use, spaced_subtests,
-                             suppressions, test_skips, dead_private)
+    summary = _build_summary(production_lines, outputs, single_use)
     return {
         "summary": summary,
         "functions": functions_out,
@@ -898,39 +895,35 @@ def _py_walk_eager_calls(
     out: list[dict[str, object]],
 ) -> None:
     if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
-        for child in ast.iter_child_nodes(node):
-            _py_walk_eager_calls(child, rel, local_private, local_private, happy_callees, out)
+        flagged = local_private
+    elif isinstance(node, ast.Return) and isinstance(node.value, ast.Call) and _py_callee_name(node.value) not in happy_callees:
         return
-    if isinstance(node, ast.Return) and isinstance(node.value, ast.Call) and _py_callee_name(node.value) not in happy_callees:
-        return
-    cname = _py_callee_name(node) if isinstance(node, ast.Call) else ""
-    ctor = _py_eager_ctor_in_call(node) if isinstance(node, ast.Call) and cname in flagged else None
-    if ctor is not None and isinstance(node, ast.Call):
-        out.append({"file": rel, "line": node.lineno, "rule": "eager-error-arg", "message": f"call to {cname} eagerly constructs {ctor}(...) on happy path; pass structured context and build errors lazily", "source": "pycheck:eager-error-arg", "severity": "commit-hint"})
+    elif isinstance(node, ast.Call):
+        cname = _py_callee_name(node)
+        ctor = _py_eager_ctor_in_call(node) if cname in flagged else None
+        if ctor is not None:
+            out.append({"file": rel, "line": node.lineno, "rule": "eager-error-arg", "message": f"call to {cname} eagerly constructs {ctor}(...) on happy path; pass structured context and build errors lazily", "source": "pycheck:eager-error-arg", "severity": "commit-hint"})
     for child in ast.iter_child_nodes(node):
         _py_walk_eager_calls(child, rel, flagged, local_private, happy_callees, out)
 
 
-def _py_index_eager_callees(prod_trees: list[tuple[str, ast.AST]]) -> tuple[set[str], set[str]]:
-    fns = [
-        node
-        for _, tree in prod_trees
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _py_is_private_name(node.name)
-    ]
-    local_private = {fn.name for fn in fns}
-    happy_callees: set[str] = set()
-    for fn in fns:
-        if not fn.body or not isinstance(fn.body[0], ast.If) or not fn.body[0].body:
+def _py_index_file_eager_callees(tree: ast.AST, local_private: set[str], happy_callees: set[str]) -> None:
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _py_is_private_name(node.name):
             continue
-        first = fn.body[0].body[0]
+        local_private.add(node.name)
+        if not node.body or not isinstance(node.body[0], ast.If) or not node.body[0].body:
+            continue
+        first = node.body[0].body[0]
         if isinstance(first, ast.Return) and getattr(first.value, "value", first.value) is None:
-            happy_callees.add(fn.name)
-    return local_private, happy_callees
+            happy_callees.add(node.name)
 
 
 def _py_collect_eager_error_args(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
-    local_private, happy_callees = _py_index_eager_callees(prod_trees)
+    local_private: set[str] = set()
+    happy_callees: set[str] = set()
+    for _, tree in prod_trees:
+        _py_index_file_eager_callees(tree, local_private, happy_callees)
     findings: list[dict[str, object]] = []
     for rel, tree in prod_trees:
         if rel in selected_rels:
@@ -954,15 +947,26 @@ def _py_base_name(base: ast.expr) -> str:
     return base.attr if isinstance(base, ast.Attribute) else ""
 
 
+def _py_ann_assign_fields(node: ast.ClassDef) -> list[tuple[str, ast.expr]]:
+    return [
+        (item.target.id, item.annotation)
+        for item in node.body
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+    ]
+
+
 def _py_eval_class_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict[str, set[str]]) -> dict[str, object] | None:
     if node.name.endswith(("Options", "Config")):
         return None
     is_private = _py_is_private_name(node.name)
     if any(_py_base_name(b) == "Protocol" for b in node.bases):
         return _py_eval_protocol_lifetime(rel, node, methods_by_class) if is_private else None
-    fields = sum(1 for item in node.body if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name))
-    amber, red = (_PY_PRIVATE_AMBER_FIELDS, _PY_PRIVATE_RED_FIELDS) if is_private else (_PY_PUBLIC_AMBER_FIELDS, _PY_PUBLIC_RED_FIELDS)
-    scope = "private" if is_private else "public"
+    fields = len(_py_ann_assign_fields(node))
+    amber, red, scope = (
+        (_PY_PRIVATE_AMBER_FIELDS, _PY_PRIVATE_RED_FIELDS, "private")
+        if is_private
+        else (_PY_PUBLIC_AMBER_FIELDS, _PY_PUBLIC_RED_FIELDS, "public")
+    )
     if fields > red:
         return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (max {red}); split cohesive concerns", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": fields}
     if fields >= amber:
@@ -970,17 +974,25 @@ def _py_eval_class_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict
     return None
 
 
+def _py_index_class_methods(all_trees: list[tuple[str, ast.AST]]) -> dict[str, set[str]]:
+    return {
+        node.name: {
+            item.name
+            for item in node.body
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not item.name.startswith("__")
+        }
+        for _, tree in all_trees
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef)
+    }
+
+
 def _py_collect_type_lifetime(
     prod_trees: list[tuple[str, ast.AST]],
     all_trees: list[tuple[str, ast.AST]],
     selected_rels: set[str],
 ) -> list[dict[str, object]]:
-    methods_by_class: dict[str, set[str]] = {
-        node.name: {item.name for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not item.name.startswith("__")}
-        for _, tree in all_trees
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ClassDef)
-    }
+    methods_by_class = _py_index_class_methods(all_trees)
     findings: list[dict[str, object]] = []
     for rel, tree in prod_trees:
         if rel not in selected_rels:
@@ -1027,22 +1039,30 @@ def _py_assigned_self_attrs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[s
     return assigned
 
 
+def _py_redundant_method_params(
+    rel: str,
+    cls_name: str,
+    method: ast.FunctionDef | ast.AsyncFunctionDef,
+    fields: dict[str, str],
+) -> list[dict[str, object]]:
+    assigned = _py_assigned_self_attrs(method)
+    out: list[dict[str, object]] = []
+    for arg in list(method.args.args) + list(method.args.kwonlyargs):
+        if arg.arg in ("self", "cls") or arg.arg in assigned or arg.annotation is None:
+            continue
+        if fields.get(arg.arg) == ast.unparse(arg.annotation):
+            out.append({"file": rel, "line": method.lineno, "rule": "redundant-receiver-param", "message": f"method {cls_name}.{method.name} takes param {arg.arg!r} already stored on self", "source": "pycheck:redundant-receiver-param", "severity": "error", "symbol": f"{cls_name}.{method.name}:{arg.arg}"})
+    return out
+
+
 def _py_eval_class_redundant_params(rel: str, cls: ast.ClassDef) -> list[dict[str, object]]:
-    fields = {
-        item.target.id: ast.unparse(item.annotation)
-        for item in cls.body
-        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
-    }
+    fields = {name: ast.unparse(ann) for name, ann in _py_ann_assign_fields(cls)}
     if not fields:
         return []
     out: list[dict[str, object]] = []
     for item in cls.body:
-        if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _py_is_private_name(item.name):
-            continue
-        assigned = _py_assigned_self_attrs(item)
-        for arg in list(item.args.args) + list(item.args.kwonlyargs):
-            if arg.arg not in ("self", "cls") and arg.arg not in assigned and arg.annotation is not None and fields.get(arg.arg) == ast.unparse(arg.annotation):
-                out.append({"file": rel, "line": item.lineno, "rule": "redundant-receiver-param", "message": f"method {cls.name}.{item.name} takes param {arg.arg!r} already stored on self", "source": "pycheck:redundant-receiver-param", "severity": "error", "symbol": f"{cls.name}.{item.name}:{arg.arg}"})
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and _py_is_private_name(item.name):
+            out.extend(_py_redundant_method_params(rel, cls.name, item, fields))
     return out
 
 
@@ -1307,8 +1327,8 @@ def _py_index_dup_funcs(prod_trees: list[tuple[str, ast.AST]]) -> list[_PyDupFun
                 continue
             toks, callees = _py_dup_tokenize(node)
             exact = _py_exact_body(node)
-            if len(toks) >= 4 or exact:
-                grams = _py_ngrams(toks, 3) if len(toks) >= 4 else set()
+            grams = _py_ngrams(toks, 3) if len(toks) >= 4 else set()
+            if grams or exact:
                 profiles.append(_PyDupFunc(rel, node.lineno, node.name, grams, callees, exact))
     return profiles
 
@@ -1536,9 +1556,8 @@ def _gather_outputs(corpus: Corpus, selected_set: set[Path], callers: list[int],
     return outputs
 
 
-def _build_summary(production_lines: int, functions_out: list[dict[str, Any]], single_use: list[dict[str, Any]],
-                   spaced_subtests: list[dict[str, Any]], suppressions: list[dict[str, Any]],
-                   test_skips: list[dict[str, Any]], dead_private: list[dict[str, Any]]) -> dict[str, Any]:
+def _build_summary(production_lines: int, outputs: dict[str, Any], single_use: list[dict[str, Any]]) -> dict[str, Any]:
+    functions_out: list[dict[str, Any]] = outputs["functions"]
     total_cyclomatic = sum(fn["cyclomatic"] for fn in functions_out)
     total_cognitive = sum(fn["cognitive"] for fn in functions_out)
     return {
@@ -1550,10 +1569,10 @@ def _build_summary(production_lines: int, functions_out: list[dict[str, Any]], s
         "maxCognitive": max((fn["cognitive"] for fn in functions_out), default=0),
         "passThroughCount": sum(1 for fn in functions_out if fn["passThrough"]),
         "singleUseCount": len(single_use),
-        "spacedSubtestCount": len(spaced_subtests),
-        "suppressionCount": len(suppressions),
-        "testSkipCount": len(test_skips),
-        "deadPrivateCount": len(dead_private),
+        "spacedSubtestCount": len(outputs["spaced_subtests"]),
+        "suppressionCount": len(outputs["suppressions"]),
+        "testSkipCount": len(outputs["test_skips"]),
+        "deadPrivateCount": len(outputs["dead_private"]),
         "hotspotCount": sum(1 for fn in functions_out if fn["cognitive"] >= 15 or fn["cyclomatic"] >= 15),
     }
 
@@ -1940,31 +1959,23 @@ class _SingleUseCounters:
                 self.count_function(func)
         self.count_var_refs(tree)
 
+    def is_single_use_param(self, name: str) -> bool:
+        disallowed = (self.method_receivers, self.field_type_refs, self.var_type_refs, self.result_type_refs)
+        if any(refs.get(name, 0) > 0 for refs in disallowed):
+            return False
+        return (
+            self.param_type_refs.get(name, 0) == 1
+            and self.direct_param_type_refs.get(name, 0) >= 1
+            and self.body_type_users.get(name, 0) <= 1
+        )
+
 
 def _single_use_eligible(name: str, node: ast.ClassDef, counters: _SingleUseCounters) -> bool:
     if not is_private(name) or is_dunder(name):
         return False
-    if is_boundary_class(node):
+    if is_boundary_class(node) or class_has_methods(node) or not class_field_names(node):
         return False
-    if class_has_methods(node):
-        return False
-    if not class_field_names(node):
-        return False
-    if counters.method_receivers.get(name, 0) > 0:
-        return False
-    if counters.field_type_refs.get(name, 0) > 0:
-        return False
-    if counters.var_type_refs.get(name, 0) > 0:
-        return False
-    if counters.param_type_refs.get(name, 0) != 1:
-        return False
-    if counters.direct_param_type_refs.get(name, 0) < 1:
-        return False
-    if counters.result_type_refs.get(name, 0) > 0:
-        return False
-    if counters.body_type_users.get(name, 0) > 1:
-        return False
-    return True
+    return counters.is_single_use_param(name)
 
 
 def collect_single_use(corpus: Corpus, candidates: list[tuple[Path, ast.ClassDef]],

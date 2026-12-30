@@ -89,9 +89,9 @@ func TestCalc(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	diff, err := analyzeDiff(pkgDir, "HEAD", "", "", true, false)
+	diff, err := analyzeWorktreeDiff(pkgDir, "HEAD", "", "", true)
 	if err != nil {
-		t.Fatalf("analyzeDiff: %v", err)
+		t.Fatalf("analyzeWorktreeDiff: %v", err)
 	}
 
 	if diff.Delta.FuncCount != 1 {
@@ -123,17 +123,17 @@ func TestCalc(t *testing.T) {
 	}
 
 	// Repo-root diff must resolve HEAD:file.go (with colon, not slash).
-	rootDiff, err := analyzeDiff(repo, "HEAD", "", "", false, false)
+	rootDiff, err := analyzeWorktreeDiff(repo, "HEAD", "", "", false)
 	if err != nil {
-		t.Fatalf("analyzeDiff at repo root: %v", err)
+		t.Fatalf("analyzeWorktreeDiff at repo root: %v", err)
 	}
 	if rootDiff.Delta.FuncCount != 1 {
 		t.Errorf("repo-root Delta.FuncCount = %d, want 1", rootDiff.Delta.FuncCount)
 	}
 
 	// Invalid revision must fail hard instead of silently returning an empty base.
-	if _, err := analyzeDiff(pkgDir, "no-such-revision-xyz", "", "", true, false); err == nil {
-		t.Fatal("analyzeDiff with invalid revision succeeded, want error")
+	if _, err := analyzeWorktreeDiff(pkgDir, "no-such-revision-xyz", "", "", true); err == nil {
+		t.Fatal("analyzeWorktreeDiff with invalid revision succeeded, want error")
 	}
 
 	// Brand-new package directory absent in HEAD succeeds with empty base.
@@ -144,9 +144,9 @@ func TestCalc(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(newPkgDir, "new.go"), []byte("package newpkg\n\nfunc Hello() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	newPkgDiff, err := analyzeDiff(newPkgDir, "HEAD", "", "", true, false)
+	newPkgDiff, err := analyzeWorktreeDiff(newPkgDir, "HEAD", "", "", true)
 	if err != nil {
-		t.Fatalf("analyzeDiff on new package: %v", err)
+		t.Fatalf("analyzeWorktreeDiff on new package: %v", err)
 	}
 	if newPkgDiff.Before.FuncCount != 0 || newPkgDiff.After.FuncCount != 1 || newPkgDiff.Delta.FuncCount != 1 {
 		t.Errorf("new package counts = before:%d after:%d delta:%d, want 0/1/1", newPkgDiff.Before.FuncCount, newPkgDiff.After.FuncCount, newPkgDiff.Delta.FuncCount)
@@ -180,9 +180,9 @@ func TestAnalyzeDiffStagedDivergence(t *testing.T) {
 	if err := os.WriteFile(filePath, []byte(cleanSrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stagedBad, err := analyzeDiff(pkgDir, "HEAD", "", "", true, true)
+	stagedBad, err := analyzeStagedDiff(pkgDir, "HEAD", "", "", true)
 	if err != nil {
-		t.Fatalf("analyzeDiff staged bad: %v", err)
+		t.Fatalf("analyzeStagedDiff bad: %v", err)
 	}
 	if len(stagedBad.AddedNolints) != 1 || len(stagedBad.AddedDeadUnexported) != 1 {
 		t.Errorf("staged bad missed: nolints=%+v dead=%+v", stagedBad.AddedNolints, stagedBad.AddedDeadUnexported)
@@ -193,9 +193,9 @@ func TestAnalyzeDiffStagedDivergence(t *testing.T) {
 	if err := os.WriteFile(filePath, []byte(badSrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stagedClean, err := analyzeDiff(pkgDir, "HEAD", "", "", true, true)
+	stagedClean, err := analyzeStagedDiff(pkgDir, "HEAD", "", "", true)
 	if err != nil {
-		t.Fatalf("analyzeDiff staged clean: %v", err)
+		t.Fatalf("analyzeStagedDiff clean: %v", err)
 	}
 	if len(stagedClean.AddedNolints) != 0 || len(stagedClean.AddedDeadUnexported) != 0 {
 		t.Errorf("staged clean falsely flagged unstaged worktree: nolints=%+v dead=%+v", stagedClean.AddedNolints, stagedClean.AddedDeadUnexported)

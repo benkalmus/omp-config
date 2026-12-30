@@ -1,10 +1,13 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { adapterForPath, adapterReferenceSpecs, type LanguageAdapter } from "../lib/adapters.ts";
-import { 	guardAdvisories,
+import { adapterForPath, adapterReferenceSpecs, type AnalyzeRequest, type LanguageAdapter } from "../lib/adapters.ts";
+import {
+	guardAdvisories,
 	guardViolations,
-	type QualityReport, type ReferenceCorpus } from "../lib/quality.ts";
+	type QualityReport,
+	type QualitySummary,
+} from "../lib/quality.ts";
 import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 import { diffTestCases, extractTestCases, formatTestCaseDiff } from "../lib/test-cases.ts";
@@ -83,28 +86,15 @@ async function headTracks(pi: ExtensionAPI, repoRoot: string, repoRel: string): 
 async function analyzeHeadBase(
 	pi: ExtensionAPI,
 	adapter: LanguageAdapter,
-	snapshotRoot: string,
-	unitRel: string,
+	req: AnalyzeRequest,
 	targetBase: string,
-	pkgDir: string,
-	fullCorpus: boolean,
-	repoRoot: string,
-	referenceCorpus: ReferenceCorpus,
 ): Promise<BaselineResult> {
-	const baseUnitDir = join(snapshotRoot, ...unitRel.split("/"));
-	const baseFile = join(baseUnitDir, targetBase);
+	const baseFile = join(req.unitDir, targetBase);
 	if (!existsSync(baseFile)) return { base: null };
 	const baseSrc = readFileSync(baseFile, "utf8");
 	const baseLines = countLines(baseSrc);
 	try {
-		const base = await adapter.analyze(pi, {
-			unitDir: baseUnitDir,
-			cwd: pkgDir,
-			fileFilter: targetBase,
-			repoRoot: fullCorpus ? snapshotRoot : repoRoot,
-			referenceRoot: fullCorpus ? snapshotRoot : undefined,
-			referenceCorpus,
-		});
+		const base = await adapter.analyze(pi, req);
 		return { base, baseLines, baseSrc };
 	} catch (err) {
 		return { base: null, error: errorMessage(err) };
@@ -129,7 +119,6 @@ async function computeHeadBaseline(
 
 	const unitRel = repoRel.includes("/") ? repoRel.slice(0, repoRel.lastIndexOf("/")) : ".";
 	const referenceConfig = loadReferenceConfig(repoRoot);
-	const fullCorpus = referenceConfig.corpus !== "unit";
 	let snapshot: { root: string; cleanup: () => void };
 	try {
 		snapshot = await snapshotUnits(pi, repoRoot, { kind: "rev", rev: "HEAD" }, snapshotSpecsFor(adapter, repoRoot, unitRel));
@@ -137,7 +126,16 @@ async function computeHeadBaseline(
 		return { base: null, error: errorMessage(err) };
 	}
 	try {
-		return await analyzeHeadBase(pi, adapter, snapshot.root, unitRel, targetBase, pkgDir, fullCorpus, repoRoot, referenceConfig.corpus);
+		const isUnit = referenceConfig.corpus === "unit";
+		const req: AnalyzeRequest = {
+			unitDir: join(snapshot.root, ...unitRel.split("/")),
+			cwd: pkgDir,
+			fileFilter: targetBase,
+			repoRoot: isUnit ? repoRoot : snapshot.root,
+			referenceRoot: isUnit ? undefined : snapshot.root,
+			referenceCorpus: referenceConfig.corpus,
+		};
+		return await analyzeHeadBase(pi, adapter, req, targetBase);
 	} finally {
 		snapshot.cleanup();
 	}
@@ -200,22 +198,45 @@ async function baselineFor(
 	return loadHeadBaseline(pi, adapter, repoRoot, repoRel, pkgDir, targetBase);
 }
 
+function prodLineInfo(baseline: BaselineResult, src: string): string {
+	const fileLines = countLines(src);
+	if (baseline.baseLines !== undefined) {
+		return `file_lines=${fileLines} (HEAD=${baseline.baseLines})`;
+	}
+	return `file_lines=${fileLines}`;
+}
+
 function violationNote(
 	rel: string,
-	baseline: BaselineResult,
-	current: QualityReport,
-	isTestFile: boolean,
-	src: string,
+	summary: QualitySummary,
 	violations: string[],
+	lineInfo: string,
 ): string {
-	const fileLines = countLines(src);
-	const lineInfo = !isTestFile
-		? baseline.baseLines !== undefined
-			? `file_lines=${fileLines} (HEAD=${baseline.baseLines})`
-			: `file_lines=${fileLines}`
-		: "";
-	const summary = current.summary;
-	return `FIX ${rel} (${lineInfo ? lineInfo + " " : ""}max_cyc=${summary.maxCyclomatic} max_cog=${summary.maxCognitive} pass_through=${summary.passThroughCount} single_use=${summary.singleUseCount}): ${violations.slice(0, 6).join("; ")}`;
+	const prefix = lineInfo ? `${lineInfo} ` : "";
+	return `FIX ${rel} (${prefix}max_cyc=${summary.maxCyclomatic} max_cog=${summary.maxCognitive} pass_through=${summary.passThroughCount} single_use=${summary.singleUseCount}): ${violations.slice(0, 6).join("; ")}`;
+}
+
+async function loadEditReports(
+	pi: ExtensionAPI,
+	adapter: LanguageAdapter,
+	realAbs: string,
+	rel: string,
+): Promise<{ current: QualityReport; baseline: BaselineResult } | { error: string }> {
+	const pkgDir = dirname(realAbs);
+	const targetBase = basename(realAbs);
+	const repoRoot = await gitRootOf(pi, pkgDir);
+	const referenceConfig = repoRoot ? loadReferenceConfig(repoRoot) : undefined;
+	let current: QualityReport;
+	try {
+		current = await analyzeCurrent(pi, adapter, pkgDir, targetBase, repoRoot, referenceConfig);
+	} catch (err) {
+		return { error: `ERROR ${rel}: ${errorMessage(err)}` };
+	}
+	const baseline = await baselineFor(pi, adapter, repoRoot, realAbs, pkgDir, targetBase);
+	if (baseline.error) {
+		return { error: `ERROR ${rel}: HEAD baseline failed (${baseline.error}); skipping diff check` };
+	}
+	return { current, baseline };
 }
 
 async function processEditedPath(pi: ExtensionAPI, cwd: string, rel: string): Promise<string | null> {
@@ -226,38 +247,26 @@ async function processEditedPath(pi: ExtensionAPI, cwd: string, rel: string): Pr
 	const adapter = adapterForPath(realAbs);
 	if (!adapter) return null;
 
-	const pkgDir = dirname(realAbs);
-	const targetBase = basename(realAbs);
-	const isTestFile = adapter.isTestFile(targetBase);
+	const loaded = await loadEditReports(pi, adapter, realAbs, rel);
+	if ("error" in loaded) return loaded.error;
 
-	const repoRoot = await gitRootOf(pi, pkgDir);
-	const referenceConfig = repoRoot ? loadReferenceConfig(repoRoot) : undefined;
-	let current: QualityReport;
-	try {
-		current = await analyzeCurrent(pi, adapter, pkgDir, targetBase, repoRoot, referenceConfig);
-	} catch (err) {
-		return `ERROR ${rel}: ${errorMessage(err)}`;
-	}
-
-	const baseline = await baselineFor(pi, adapter, repoRoot, realAbs, pkgDir, targetBase);
-	if (baseline.error) {
-		return `ERROR ${rel}: HEAD baseline failed (${baseline.error}); skipping diff check`;
-	}
-
+	const { current, baseline } = loaded;
+	const isTestFile = adapter.isTestFile(basename(realAbs));
 	const src = readFileSync(realAbs, "utf8");
-	const violations = guardViolations(baseline.base, current, isTestFile);
 	const parts: string[] = [];
+	const violations = guardViolations(baseline.base, current, isTestFile);
 	if (violations.length > 0) {
-		parts.push(violationNote(rel, baseline, current, isTestFile, src, violations));
+		const lineInfo = isTestFile ? "" : prodLineInfo(baseline, src);
+		parts.push(violationNote(rel, current.summary, violations, lineInfo));
 	}
 	const advisories = guardAdvisories(baseline.base, current, isTestFile);
 	if (advisories.length > 0) {
 		parts.push(`NOTE ${rel} (near-limit advisory): ${advisories.slice(0, 4).join("; ")}`);
 	}
-	const tcNote = isTestFile ? testCaseNote(rel, baseline.baseSrc, src) : null;
-	if (tcNote) parts.push(tcNote);
-	const cycNote = !isTestFile ? cyclomaticSlicingNote(rel, baseline.base, current) : null;
-	if (cycNote) parts.push(cycNote);
+	const extra = isTestFile
+		? testCaseNote(rel, baseline.baseSrc, src)
+		: cyclomaticSlicingNote(rel, baseline.base, current);
+	if (extra) parts.push(extra);
 	return parts.length > 0 ? parts.join("\n- ") : null;
 }
 

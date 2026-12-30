@@ -194,6 +194,11 @@ class ModuleInfo {
     this.moduleExportsObject = false;
     this.issuesGenerated = false;
   }
+
+  hasExportBoundary() {
+    return this.exportNames.size > 0 || this.moduleExportsObject ||
+      this.exportStars.length > 0 || this.localToExported.size > 0;
+  }
 }
 
 function isFunctionLike(node) {
@@ -287,17 +292,17 @@ function addVariableStatementDecls(mod, node) {
 }
 
 function addImportDeclaration(mod, node) {
-  const specifier = ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : null;
-  if (!specifier) return;
+  if (!ts.isStringLiteral(node.moduleSpecifier) || !node.importClause) return;
+  const specifier = node.moduleSpecifier.text;
   const clause = node.importClause;
-  if (!clause) return;
   if (clause.name) mod.imports.push({ local: clause.name.text, specifier, imported: "default", isDefault: true, isNamespace: false });
   const nb = clause.namedBindings;
-  if (nb && ts.isNamespaceImport(nb)) {
+  if (!nb) return;
+  if (ts.isNamespaceImport(nb)) {
     mod.imports.push({ local: nb.name.text, specifier, imported: "*", isDefault: false, isNamespace: true });
     return;
   }
-  if (nb && ts.isNamedImports(nb)) {
+  if (ts.isNamedImports(nb)) {
     for (const el of nb.elements) {
       mod.imports.push({ local: el.name.text, specifier, imported: el.propertyName ? el.propertyName.text : el.name.text, isDefault: false, isNamespace: false });
     }
@@ -389,9 +394,18 @@ function addCommonJsExport(mod, node) {
   if (ts.isIdentifier(expr.right)) mod.localToExported.set(expr.right.text, target.name);
 }
 
+const TOP_DECL_KINDS = new Map([
+  [ts.SyntaxKind.FunctionDeclaration, "function"],
+  [ts.SyntaxKind.InterfaceDeclaration, "interface"],
+  [ts.SyntaxKind.TypeAliasDeclaration, "type"],
+  [ts.SyntaxKind.EnumDeclaration, "enum"],
+  [ts.SyntaxKind.ModuleDeclaration, "namespace"],
+]);
+
 function visitTopStatement(mod, node) {
-  if (ts.isFunctionDeclaration(node)) {
-    addModuleDecl(mod, functionName(node), "function", node);
+  const declKind = TOP_DECL_KINDS.get(node.kind);
+  if (declKind) {
+    addModuleDecl(mod, functionName(node), declKind, node);
     return;
   }
   if (ts.isClassDeclaration(node)) {
@@ -399,56 +413,33 @@ function visitTopStatement(mod, node) {
     addClassMemberDecls(mod, node);
     return;
   }
-  if (ts.isInterfaceDeclaration(node)) {
-    addModuleDecl(mod, functionName(node), "interface", node);
-    return;
-  }
-  if (ts.isTypeAliasDeclaration(node)) {
-    addModuleDecl(mod, functionName(node), "type", node);
-    return;
-  }
-  if (ts.isEnumDeclaration(node)) {
-    addModuleDecl(mod, functionName(node), "enum", node);
-    return;
-  }
-  if (ts.isModuleDeclaration(node)) {
-    addModuleDecl(mod, functionName(node), "namespace", node);
-    return;
-  }
-  if (ts.isVariableStatement(node)) {
-    addVariableStatementDecls(mod, node);
-    return;
-  }
-  if (ts.isImportDeclaration(node)) {
-    addImportDeclaration(mod, node);
-    return;
-  }
-  if (ts.isExportDeclaration(node)) {
-    addExportDeclaration(mod, node);
-    return;
-  }
-  if (ts.isExportAssignment(node)) {
-    addExportAssignment(mod, node);
-    return;
-  }
+  if (ts.isVariableStatement(node)) { addVariableStatementDecls(mod, node); return; }
+  if (ts.isImportDeclaration(node)) { addImportDeclaration(mod, node); return; }
+  if (ts.isExportDeclaration(node)) { addExportDeclaration(mod, node); return; }
+  if (ts.isExportAssignment(node)) { addExportAssignment(mod, node); return; }
   if (ts.isExpressionStatement(node)) addCommonJsExport(mod, node);
 }
 
+function requireSpecifier(initializer) {
+  if (!initializer || !ts.isCallExpression(initializer)) return null;
+  const callee = initializer.expression;
+  if (!ts.isIdentifier(callee) || callee.text !== "require") return null;
+  const arg = initializer.arguments[0];
+  return arg && ts.isStringLiteral(arg) ? arg.text : null;
+}
+
 function addRequireImport(mod, decl) {
-  if (!decl.initializer || !ts.isCallExpression(decl.initializer)) return;
-  const callee = decl.initializer.expression;
-  if (!ts.isIdentifier(callee) || callee.text !== "require") return;
-  const arg = decl.initializer.arguments[0];
-  if (!arg || !ts.isStringLiteral(arg)) return;
+  const specifier = requireSpecifier(decl.initializer);
+  if (!specifier) return;
   if (ts.isIdentifier(decl.name)) {
-    mod.imports.push({ local: decl.name.text, specifier: arg.text, imported: "*", isDefault: false, isNamespace: true });
+    mod.imports.push({ local: decl.name.text, specifier, imported: "*", isDefault: false, isNamespace: true });
     return;
   }
   if (!ts.isObjectBindingPattern(decl.name)) return;
   for (const el of decl.name.elements) {
     if (!ts.isIdentifier(el.name)) continue;
     const imported = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
-    mod.imports.push({ local: el.name.text, specifier: arg.text, imported, isDefault: false, isNamespace: false });
+    mod.imports.push({ local: el.name.text, specifier, imported, isDefault: false, isNamespace: false });
   }
 }
 
@@ -479,18 +470,20 @@ function collectModule(file, relFile, sourceText, sourceFile) {
   return mod;
 }
 
+function isModuleExportsExpr(expr) {
+  return ts.isPropertyAccessExpression(expr) &&
+    ts.isIdentifier(expr.expression) && expr.expression.text === "module" &&
+    ts.isIdentifier(expr.name) && expr.name.text === "exports";
+}
+
 function cjsExportTarget(lhs) {
-  // module.exports | exports
   if (ts.isIdentifier(lhs) && lhs.text === "exports") return { kind: "whole" };
+  if (isModuleExportsExpr(lhs)) return { kind: "whole" };
   if (!ts.isPropertyAccessExpression(lhs)) return null;
-  // module.exports.foo / exports.foo
   const inner = lhs.expression;
-  if (ts.isIdentifier(inner) && inner.text === "exports") return { kind: "named", name: lhs.name.text };
-  if (ts.isPropertyAccessExpression(inner) && ts.isIdentifier(inner.name) && inner.name.text === "exports" && ts.isIdentifier(inner.expression) && inner.expression.text === "module") {
+  if ((ts.isIdentifier(inner) && inner.text === "exports") || isModuleExportsExpr(inner)) {
     return { kind: "named", name: lhs.name.text };
   }
-  // module.exports
-  if (ts.isIdentifier(inner) && inner.text === "module" && lhs.name.text === "exports") return { kind: "whole" };
   return null;
 }
 
@@ -624,19 +617,27 @@ function cognitiveTryCost(stmt, nesting) {
   return cost;
 }
 
+const COGNITIVE_STMT_COST = new Map([
+  [ts.SyntaxKind.IfStatement, cognitiveIfCost],
+  [ts.SyntaxKind.ForStatement, cognitiveLoopCost],
+  [ts.SyntaxKind.ForInStatement, cognitiveLoopCost],
+  [ts.SyntaxKind.ForOfStatement, cognitiveLoopCost],
+  [ts.SyntaxKind.WhileStatement, cognitiveLoopCost],
+  [ts.SyntaxKind.DoStatement, cognitiveLoopCost],
+  [ts.SyntaxKind.SwitchStatement, cognitiveSwitchCost],
+  [ts.SyntaxKind.TryStatement, cognitiveTryCost],
+  [ts.SyntaxKind.WithStatement, (stmt, nesting) => cognitiveStmtCost(stmt.statement, nesting)],
+]);
+
 function cognitiveStmtCost(stmt, nesting) {
-  if (!stmt) return 0;
-  if (isFunctionLike(stmt)) return 0;
+  if (!stmt || isFunctionLike(stmt)) return 0;
   if (ts.isBlock(stmt) || ts.isModuleBlock(stmt)) {
     let total = 0;
     for (const child of stmt.statements) total += cognitiveStmtCost(child, nesting);
     return total;
   }
-  if (ts.isIfStatement(stmt)) return cognitiveIfCost(stmt, nesting);
-  if (isLoopStatement(stmt)) return cognitiveLoopCost(stmt, nesting);
-  if (ts.isSwitchStatement(stmt)) return cognitiveSwitchCost(stmt, nesting);
-  if (ts.isTryStatement(stmt)) return cognitiveTryCost(stmt, nesting);
-  if (ts.isWithStatement(stmt)) return cognitiveStmtCost(stmt.statement, nesting);
+  const handler = COGNITIVE_STMT_COST.get(stmt.kind);
+  if (handler) return handler(stmt, nesting);
   let cost = 0;
   stmt.forEachChild((child) => {
     if (!child) return;
@@ -815,23 +816,23 @@ function enclosingClass(node) {
   return null;
 }
 
-function resolveIdentifierCallee(callee, mod, modules, index, dir, fileSet, config) {
+function resolveIdentifierCallee(callee, mod, corpus) {
   const local = mod.declarations.find((decl) => decl.name === callee.text && decl.kind !== "method");
   if (local) return buildQualified(mod, local);
-  const imported = resolveImportReference(mod, callee.text, modules, dir, fileSet, config);
+  const imported = resolveImportReference(mod, callee.text, corpus.modules, corpus.dir, corpus.fileSet, corpus.config);
   if (imported && imported.decl) return buildQualified(imported.mod, imported.decl);
-  const candidates = index.byName.get(callee.text) || [];
+  const candidates = corpus.index.byName.get(callee.text) || [];
   const callable = candidates.filter((c) => c.decl.kind === "function" || c.decl.kind === "class");
   return callable.length === 1 ? callable[0].qualified : null;
 }
 
 // namespace import: ns.foo(); returns undefined when callee is not a namespace import
-function resolveNamespaceCallee(callee, mod, modules, dir, fileSet, config) {
+function resolveNamespaceCallee(callee, mod, corpus) {
   const nsName = callee.expression.text;
   const imp = mod.imports.find((item) => item.local === nsName);
   if (!imp || !imp.isNamespace) return undefined;
-  const targetRel = resolveModuleSpecifier(imp.specifier, mod.file, dir, fileSet, config);
-  const targetMod = targetRel ? findModule(modules, dir, targetRel) : null;
+  const targetRel = resolveModuleSpecifier(imp.specifier, mod.file, corpus.dir, corpus.fileSet, corpus.config);
+  const targetMod = targetRel ? findModule(corpus.modules, corpus.dir, targetRel) : null;
   if (!targetMod) return null;
   const found = resolveModuleSymbol(targetMod, callee.name.text);
   return found ? buildQualified(found.mod, found.decl) : null;
@@ -845,12 +846,12 @@ function resolveThisMethodCallee(callee, mod) {
   return sibling ? buildQualified(mod, sibling) : null;
 }
 
-function resolvePropertyAccessCallee(callee, mod, modules, index, dir, fileSet, config) {
+function resolvePropertyAccessCallee(callee, mod, corpus) {
   if (ts.isIdentifier(callee.expression)) {
     if (callee.expression.text === "this") return resolveThisMethodCallee(callee, mod);
-    const ns = resolveNamespaceCallee(callee, mod, modules, dir, fileSet, config);
+    const ns = resolveNamespaceCallee(callee, mod, corpus);
     if (ns !== undefined) return ns;
-    const candidates = index.byName.get(callee.name.text) || [];
+    const candidates = corpus.index.byName.get(callee.name.text) || [];
     const methods = candidates.filter((c) => c.decl.kind === "method");
     return methods.length === 1 ? methods[0].qualified : null;
   }
@@ -858,18 +859,18 @@ function resolvePropertyAccessCallee(callee, mod, modules, index, dir, fileSet, 
   return null;
 }
 
-function resolveCallee(callee, mod, modules, index, dir, fileSet, config) {
-  if (ts.isIdentifier(callee)) return resolveIdentifierCallee(callee, mod, modules, index, dir, fileSet, config);
-  if (ts.isPropertyAccessExpression(callee)) return resolvePropertyAccessCallee(callee, mod, modules, index, dir, fileSet, config);
+function resolveCallee(callee, mod, corpus) {
+  if (ts.isIdentifier(callee)) return resolveIdentifierCallee(callee, mod, corpus);
+  if (ts.isPropertyAccessExpression(callee)) return resolvePropertyAccessCallee(callee, mod, corpus);
   return null;
 }
 
-function collectResolvedCallees(fnNode, mod, modules, index, dir, fileSet, config) {
+function collectResolvedCallees(fnNode, mod, corpus) {
   const callees = new Set();
   const visit = (node) => {
     if (isFunctionLike(node) && node !== fnNode) return;
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const resolved = resolveCallee(node.expression, mod, modules, index, dir, fileSet, config);
+      const resolved = resolveCallee(node.expression, mod, corpus);
       if (resolved) callees.add(resolved);
     }
     node.forEachChild(visit);
@@ -903,15 +904,6 @@ function isJsFile(relFile) {
   return ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs";
 }
 
-function enclosingClassOf(declNode) {
-  let current = declNode.parent;
-  while (current) {
-    if (ts.isClassDeclaration(current) || ts.isClassExpression(current)) return current;
-    current = current.parent;
-  }
-  return null;
-}
-
 function isMethodPrivateInClass(memberNode) {
   if (ts.isPrivateIdentifier && memberNode.name && ts.isPrivateIdentifier(memberNode.name)) return true;
   const modifiers = memberNode.modifiers ? Array.from(memberNode.modifiers) : [];
@@ -928,13 +920,12 @@ function declarationIsExported(mod, decl, opts) {
   const name = decl.name;
   if (decl.kind === "method") {
     if (isMethodPrivateInClass(decl.node)) return false;
-    const cls = enclosingClassOf(decl.node);
+    const cls = enclosingClass(decl.node);
     return cls ? classIsExported(mod, cls) : false;
   }
   if (isDeclarationExported(decl.node)) return true;
   if (mod.localToExported.has(name)) return true;
-  const hasBoundary = mod.exportNames.size > 0 || mod.moduleExportsObject || mod.exportStars.length > 0 || mod.localToExported.size > 0;
-  if (!hasBoundary && (isJsFile(mod.relFile) || opts.underscorePrivate)) {
+  if (!mod.hasExportBoundary() && (isJsFile(mod.relFile) || opts.underscorePrivate)) {
     return !name.startsWith("_");
   }
   return false;
@@ -960,9 +951,13 @@ function significantStatements(body) {
   return body.statements.filter((stmt) => !ts.isEmptyStatement(stmt) && !isDirectiveStatement(stmt));
 }
 
+function isCallOrNew(expr) {
+  return ts.isCallExpression(expr) || ts.isNewExpression(expr);
+}
+
 function isReturnSingleCall(expr, depth) {
-  if (ts.isCallExpression(expr) || ts.isNewExpression(expr)) return true;
-  if (ts.isAwaitExpression(expr) && expr.expression && (ts.isCallExpression(expr.expression) || ts.isNewExpression(expr.expression))) return true;
+  const inner = ts.isAwaitExpression(expr) && expr.expression ? expr.expression : expr;
+  if (isCallOrNew(inner)) return true;
   if (ts.isYieldExpression(expr) && expr.expression && ts.isCallExpression(expr.expression)) return true;
   if (isFunctionLike(expr)) return isSingleCallBody(expr, depth + 1);
   return false;
@@ -978,10 +973,7 @@ function isSingleCallBody(fnNode, depth) {
   if (statements.length !== 1) return false;
   const only = statements[0];
   if (ts.isReturnStatement(only) && only.expression) return isReturnSingleCall(only.expression, depth);
-  if (ts.isExpressionStatement(only)) {
-    const expr = only.expression;
-    return ts.isCallExpression(expr) || ts.isNewExpression(expr);
-  }
+  if (ts.isExpressionStatement(only)) return isCallOrNew(only.expression);
   return false;
 }
 
@@ -1108,20 +1100,19 @@ function classExtendsSkippedBase(cls) {
   return false;
 }
 
+const CLASS_BEHAVIOR_MEMBER_KINDS = new Set([
+  ts.SyntaxKind.MethodDeclaration,
+  ts.SyntaxKind.GetAccessor,
+  ts.SyntaxKind.SetAccessor,
+  ts.SyntaxKind.CallSignature,
+]);
+
 function singleUseClassCandidate(mod, decl) {
   const cls = decl.node;
   if (classExtendsSkippedBase(cls)) return null;
-  for (const member of cls.members) {
-    if (ts.isMethodDeclaration(member) || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member) || ts.isCallSignatureDeclaration(member)) return null;
-  }
-  let hasFields = false;
-  for (const member of cls.members) {
-    if (ts.isPropertyDeclaration(member)) { hasFields = true; break; }
-  }
-  if (!hasFields) return null;
-  for (const name of decoratorNames(cls)) {
-    if (DI_DECORATORS.has(name)) return null;
-  }
+  if (cls.members.some((m) => CLASS_BEHAVIOR_MEMBER_KINDS.has(m.kind))) return null;
+  if (!cls.members.some((m) => ts.isPropertyDeclaration(m))) return null;
+  if (decoratorNames(cls).some((name) => DI_DECORATORS.has(name))) return null;
   return { mod, decl };
 }
 
@@ -1162,27 +1153,29 @@ function propertyOwnerName(node) {
   return functionName(owner);
 }
 
+const SINGLE_USE_TYPE_REF_FIELDS = new Map([
+  [ts.SyntaxKind.Parameter, "sigRefs"],
+  [ts.SyntaxKind.VariableDeclaration, "annotationRefs"],
+]);
+const SINGLE_USE_PROP_KINDS = new Set([ts.SyntaxKind.PropertySignature, ts.SyntaxKind.PropertyDeclaration]);
+
 function countSingleUseRefsInNode(node, name, counts) {
-  if (ts.isParameter(node) && node.type) {
-    counts.sigRefs += annotationRefsFor(node.type, name);
+  if (ts.isNewExpression(node)) {
+    if (ts.isIdentifier(node.expression) && node.expression.text === name) counts.constructions += 1;
+    return;
+  }
+  if (!node.type) return;
+  const field = SINGLE_USE_TYPE_REF_FIELDS.get(node.kind);
+  if (field) {
+    counts[field] += annotationRefsFor(node.type, name);
     return;
   }
   if (isResultPositionFunction(node)) {
     counts.resultRefs += annotationRefsFor(node.type, name);
     return;
   }
-  if ((ts.isPropertySignature(node) || ts.isPropertyDeclaration(node)) && node.type) {
-    // property typed with the bag counts as external field use unless it's the declaring class itself
-    if (propertyOwnerName(node) !== name) counts.propRefs += annotationRefsFor(node.type, name);
-    return;
-  }
-  if (ts.isVariableDeclaration(node) && node.type) {
-    // annotated variable initializers are body/type uses of the bag
-    counts.annotationRefs += annotationRefsFor(node.type, name);
-    return;
-  }
-  if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name) {
-    counts.constructions += 1;
+  if (SINGLE_USE_PROP_KINDS.has(node.kind) && propertyOwnerName(node) !== name) {
+    counts.propRefs += annotationRefsFor(node.type, name);
   }
 }
 
@@ -1247,19 +1240,26 @@ const CONDITIONAL_LEAVES = {
   when: (v) => v === false,
 };
 
+const STATIC_BOOL_KEYWORDS = new Map([
+  [ts.SyntaxKind.TrueKeyword, true],
+  [ts.SyntaxKind.FalseKeyword, false],
+]);
+
+function staticBooleanCall(expr) {
+  if (!ts.isCallExpression(expr) || expr.arguments.length !== 1) return undefined;
+  if (!ts.isIdentifier(expr.expression) || expr.expression.text !== "Boolean") return undefined;
+  return staticBoolean(expr.arguments[0]);
+}
+
 function staticBoolean(expr) {
   if (!expr) return undefined;
-  if (expr.kind === ts.SyntaxKind.TrueKeyword) return true;
-  if (expr.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (STATIC_BOOL_KEYWORDS.has(expr.kind)) return STATIC_BOOL_KEYWORDS.get(expr.kind);
   if (ts.isParenthesizedExpression(expr)) return staticBoolean(expr.expression);
   if (ts.isPrefixUnaryExpression(expr) && expr.operator === ts.SyntaxKind.ExclamationToken) {
     const v = staticBoolean(expr.operand);
     return v === undefined ? undefined : !v;
   }
-  if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === "Boolean" && expr.arguments.length === 1) {
-    return staticBoolean(expr.arguments[0]);
-  }
-  return undefined;
+  return staticBooleanCall(expr);
 }
 
 function conditionalSkipHit(node, sf) {
@@ -1413,7 +1413,8 @@ function filterDiffIndices(allFiles, allRels, reportedIndices, options, dir) {
   return filtered;
 }
 
-function selectReportedIndices(allFiles, allRels, modules, options, unit, unitPrefix, dir) {
+function selectReportedIndices(scope, modules, options) {
+  const { allFiles, allRels, unit, unitPrefix, dir } = scope;
   let reportedIndices = listedIndices(allFiles, allRels, unit, unitPrefix);
   reportedIndices = filterCorpusIndices(allRels, modules, reportedIndices);
   reportedIndices = filterDiffIndices(allFiles, allRels, reportedIndices, options, dir);
@@ -1432,13 +1433,14 @@ function selectReportedIndices(allFiles, allRels, modules, options, unit, unitPr
   return reportedIndices;
 }
 
-function collectAllFunctions(modules, refCounts, occurrences, options, index, dir, fileSet, config) {
+function collectAllFunctions(corpus, refCounts, occurrences, options) {
   const allFunctions = [];
-  for (const mod of modules) {
-    checkAnalysisTimeout(options.timeoutMs || 0);
+  const timeoutMs = options.timeoutMs || 0;
+  for (const mod of corpus.modules) {
+    checkAnalysisTimeout(timeoutMs);
     if (isTestFile(mod.relFile)) continue;
     for (const fn of collectFunctions(mod, refCounts, occurrences, options)) {
-      fn.resolvedCallees = collectResolvedCallees(fn.node, mod, modules, index, dir, fileSet, config);
+      fn.resolvedCallees = collectResolvedCallees(fn.node, mod, corpus);
       delete fn.node;
       allFunctions.push(fn);
     }
@@ -1473,14 +1475,14 @@ function collectReportedData(reportedModules, allFunctions, options, stripUnit, 
   return { functions, suppressions, testSkips, deadPrivate, productionLines, productionModules };
 }
 
-function buildSummary(functions, singleUse, productionLines, suppressions, testSkips, deadPrivate, modules) {
+function buildSummary(reported, singleUse, modules) {
   let totalCognitive = 0;
   let totalCyclomatic = 0;
   let maxCyclomatic = 0;
   let maxCognitive = 0;
   let passThroughCount = 0;
   let hotspotCount = 0;
-  for (const fn of functions) {
+  for (const fn of reported.functions) {
     totalCognitive += fn.cognitive;
     totalCyclomatic += fn.cyclomatic;
     if (fn.cyclomatic > maxCyclomatic) maxCyclomatic = fn.cyclomatic;
@@ -1489,10 +1491,10 @@ function buildSummary(functions, singleUse, productionLines, suppressions, testS
     if (fn.cognitive >= 15 || fn.cyclomatic >= 15) hotspotCount += 1;
   }
   return {
-    productionLines,
+    productionLines: reported.productionLines,
     totalCognitive,
     totalCyclomatic,
-    funcCount: functions.length,
+    funcCount: reported.functions.length,
     maxCyclomatic,
     maxCognitive,
     passThroughCount,
@@ -1500,24 +1502,19 @@ function buildSummary(functions, singleUse, productionLines, suppressions, testS
     spacedSubtestCount: 0,
     elapsedMs: elapsedMs(),
     filesLoaded: modules.length,
-    suppressionCount: suppressions.length,
-    testSkipCount: testSkips.length,
-    deadPrivateCount: deadPrivate.length,
+    suppressionCount: reported.suppressions.length,
+    testSkipCount: reported.testSkips.length,
+    deadPrivateCount: reported.deadPrivate.length,
     hotspotCount,
   };
 }
 
-function buildReport(options) {
-  const dir = path.resolve(options.dir);
+function discoverSourceFiles(dir, timeoutMs) {
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
     throw new Error(`directory not found: ${dir}`);
   }
-  const unit = (options.unit || ".").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
-  const unitPrefix = unit === "." ? "" : unit + "/";
-  const reference = options.reference || "unit";
-  const config = loadProjectConfig(dir);
-  const allFiles = walkSourceFiles(dir, options.timeoutMs || 0).filter((file) => {
-    checkAnalysisTimeout(options.timeoutMs || 0);
+  const allFiles = walkSourceFiles(dir, timeoutMs).filter((file) => {
+    checkAnalysisTimeout(timeoutMs);
     const text = fs.readFileSync(file, "utf8");
     return !isGeneratedDeclaration(file, text);
   });
@@ -1527,15 +1524,26 @@ function buildReport(options) {
     allRels.push(toPosix(path.relative(dir, file)));
     fileSet.add(toPosix(path.normalize(file)));
   }
+  return { allFiles, allRels, fileSet };
+}
+
+function buildReport(options) {
+  const dir = path.resolve(options.dir);
+  const timeoutMs = options.timeoutMs || 0;
+  const unit = (options.unit || ".").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
+  const unitPrefix = unit === "." ? "" : unit + "/";
+  const reference = options.reference || "unit";
+  const config = loadProjectConfig(dir);
+  const { allFiles, allRels, fileSet } = discoverSourceFiles(dir, timeoutMs);
 
   // reference corpus selection
   const corpusIndices = selectCorpusIndices(allFiles, allRels, options, unit, unitPrefix);
-  const modules = loadModules(allFiles, allRels, corpusIndices, dir, options.timeoutMs || 0);
+  const modules = loadModules(allFiles, allRels, corpusIndices, dir, timeoutMs);
   resolveExportStars(modules, dir, fileSet, config);
 
-  checkAnalysisTimeout(options.timeoutMs || 0);
+  checkAnalysisTimeout(timeoutMs);
   // reported files: -unit prefix, plus optional -diff/-staged/-file filters
-  const reportedIndices = selectReportedIndices(allFiles, allRels, modules, options, unit, unitPrefix, dir);
+  const reportedIndices = selectReportedIndices({ allFiles, allRels, unit, unitPrefix, dir }, modules, options);
   const reportedModules = [];
   for (const i of reportedIndices) {
     const reported = modules.find((mod) => mod.relFile === toPosix(path.relative(dir, allFiles[i])));
@@ -1543,33 +1551,32 @@ function buildReport(options) {
   }
 
   // reference counts across loaded corpus
-  checkAnalysisTimeout(options.timeoutMs || 0);
+  checkAnalysisTimeout(timeoutMs);
   const { counts: refCounts, byName: occurrences } = collectNameOccurrences(modules);
   const declarationCounts = countDeclarations(modules);
-  const index = buildCorpusIndex(modules);
+  const corpus = { modules, index: buildCorpusIndex(modules), dir, fileSet, config };
 
   const stripUnit = (rel) => (unitPrefix && rel.startsWith(unitPrefix) ? rel.slice(unitPrefix.length) : rel);
 
   // gather functions across the whole loaded corpus so call depth works across unit boundaries
-  const allFunctions = collectAllFunctions(modules, refCounts, occurrences, options, index, dir, fileSet, config);
+  const allFunctions = collectAllFunctions(corpus, refCounts, occurrences, options);
   computeCallDepths(allFunctions);
 
-  const { functions, suppressions, testSkips, deadPrivate, productionLines, productionModules } =
-    collectReportedData(reportedModules, allFunctions, options, stripUnit, refCounts, declarationCounts);
+  const reported = collectReportedData(reportedModules, allFunctions, options, stripUnit, refCounts, declarationCounts);
 
-  checkAnalysisTimeout(options.timeoutMs || 0);
-  const singleUse = collectSingleUse(modules, productionModules).map((hit) => ({ ...hit, file: stripUnit(hit.file) }));
+  checkAnalysisTimeout(timeoutMs);
+  const singleUse = collectSingleUse(modules, reported.productionModules).map((hit) => ({ ...hit, file: stripUnit(hit.file) }));
 
-  const ruleFindings = collectDesignRuleFindings(modules, productionModules, reportedModules, stripUnit, options);
-  const summary = buildSummary(functions, singleUse, productionLines, suppressions, testSkips, deadPrivate, modules);
+  const ruleFindings = collectDesignRuleFindings(modules, reported.productionModules, reportedModules, stripUnit, options);
+  const summary = buildSummary(reported, singleUse, modules);
   return {
     summary,
-    functions: functions.map(({ id, resolvedCallees, ...rest }) => ({ ...rest, callees: resolvedCallees.length, callDepth: rest.callDepth })),
+    functions: reported.functions.map(({ id, resolvedCallees, ...rest }) => ({ ...rest, callees: resolvedCallees.length, callDepth: rest.callDepth })),
     singleUse,
     spacedSubtests: [],
-    suppressions,
-    testSkips,
-    deadPrivate,
+    suppressions: reported.suppressions,
+    testSkips: reported.testSkips,
+    deadPrivate: reported.deadPrivate,
     ruleFindings,
     reference,
     elapsedMs: elapsedMs(),
@@ -1875,11 +1882,17 @@ function evalTsMethodRedundantParams(clsName, m, fields, sf, file) {
   return out;
 }
 
-function evalTsClassRedundantParams(cls, sf, file) {
+function collectClassTypedFields(cls, sf) {
   const fields = new Map();
   for (const m of cls.members) {
-    if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name) && m.type) fields.set(m.name.text, m.type.getText(sf));
+    if (!ts.isPropertyDeclaration(m)) continue;
+    if (ts.isIdentifier(m.name) && m.type) fields.set(m.name.text, m.type.getText(sf));
   }
+  return fields;
+}
+
+function evalTsClassRedundantParams(cls, sf, file) {
+  const fields = collectClassTypedFields(cls, sf);
   if (fields.size === 0) return [];
   const out = [];
   for (const m of cls.members) {
@@ -1964,12 +1977,19 @@ function collectTsFuncIdentRefs(prodMods) {
   return funcRefs;
 }
 
+function isSingleUseLiteralDecl(decl, funcRefs) {
+  if (!ts.isIdentifier(decl.name) || !decl.initializer) return false;
+  if (tsLiteralKey(decl.initializer) === null) return false;
+  const refs = funcRefs.get(decl.name.text);
+  return !!refs && refs.size === 1;
+}
+
 function collectTsFileSingleUseGlobals(sf, file, funcRefs) {
   const out = [];
   for (const stmt of sf.statements) {
     if (!ts.isVariableStatement(stmt) || tsHasExportModifier(stmt) || !(stmt.declarationList.flags & ts.NodeFlags.Let)) continue;
     for (const decl of stmt.declarationList.declarations) {
-      if (ts.isIdentifier(decl.name) && decl.initializer && tsLiteralKey(decl.initializer) !== null && (funcRefs.get(decl.name.text)?.size ?? 0) === 1) {
+      if (isSingleUseLiteralDecl(decl, funcRefs)) {
         out.push({ file, line: sf.getLineAndCharacterOfPosition(decl.getStart(sf)).line + 1, rule: "single-use-global", message: `module-level let ${decl.name.text} is used in only 1 function; scope it locally`, source: "tscheck:single-use-global", severity: "advisory" });
       }
     }
@@ -2359,25 +2379,8 @@ function parseArgs(argv) {
 }
 
 function printUsage() {
-  console.log(`tscheck ${VERSION} - deterministic TypeScript/JavaScript quality metrics
-
-Usage: tscheck [options]
-  -dir <path>             corpus root (default .)
-  -unit <relative path>   unit prefix inside -dir for reported files (default .)
-  -file <path>            report only this file
-  -reference-roots <p>... limit corpus scans to these prefixes
-  -test-skip-wrappers <name>... treat direct calls of these wrappers as test skips
-  -reference unit|package|repo  reference corpus mode (default unit)
-  -shallow                accepted for compatibility, ignored
-  -diff HEAD              limit reported files to git diff vs HEAD
-  -staged                 limit reported files to staged changes
-  -root <entry>           accepted for future reference compression
-  -underscore-private     treat leading-underscore names as private (TS opt-in)
-  -dup-interfaces <bool>  check duplicate interfaces (default true)
-  -dup-configs <bool>     check duplicate config/options structs (default false)
-  -dup-iface-exclude <p>  comma-separated dir prefixes excluded from interface dup check
-  --version               print version
-`);
+  const usage = fs.readFileSync(path.join(__dirname, "usage.txt"), "utf8");
+  console.log(`tscheck ${VERSION} ${usage}`);
 }
 
 function main() {

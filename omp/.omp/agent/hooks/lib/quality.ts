@@ -246,27 +246,34 @@ export function diffReports(before: QualityReport, after: QualityReport): Qualit
 	};
 }
 
+function exceedsLimit(current: number, previous: number | undefined, limit: number): boolean {
+	return current > limit && (previous === undefined || current > previous);
+}
+
+function recordFunctionFinding(
+	fn: FunctionMetric,
+	prev: FunctionMetric | undefined,
+	out: { complexity: string[]; params: string[]; wrappers: string[] },
+): void {
+	const cycBad = exceedsLimit(fn.cyclomatic, prev?.cyclomatic, GUARD_MAX_CYCLOMATIC);
+	const cogBad = exceedsLimit(fn.cognitive, prev?.cognitive, GUARD_MAX_COGNITIVE);
+	if (cycBad || cogBad) {
+		out.complexity.push(`${fn.file}:${fn.line} ${fn.name} (cyc=${fn.cyclomatic}/10, cog=${fn.cognitive}/15)`);
+	}
+	if (!fn.exported && exceedsLimit(fn.paramCount, prev?.paramCount, GUARD_MAX_PARAMS)) {
+		out.params.push(`${fn.file}:${fn.line} ${fn.name} (params=${fn.paramCount}, max ${GUARD_MAX_PARAMS})`);
+	}
+	if (fn.passThrough && !prev?.passThrough) {
+		out.wrappers.push(`${fn.file}:${fn.line} ${fn.name}`);
+	}
+}
+
 function collectPerFunctionFindings(functions: QualityDelta["functions"]): {
 	complexity: string[];
 	params: string[];
 	wrappers: string[];
 } {
-	const complexity: string[] = [];
-	const params: string[] = [];
-	const wrappers: string[] = [];
-	const check = (fn: FunctionMetric, prev?: FunctionMetric) => {
-		const cycBad = fn.cyclomatic > GUARD_MAX_CYCLOMATIC && (!prev || fn.cyclomatic > prev.cyclomatic);
-		const cogBad = fn.cognitive > GUARD_MAX_COGNITIVE && (!prev || fn.cognitive > prev.cognitive);
-		if (cycBad || cogBad) {
-			complexity.push(`${fn.file}:${fn.line} ${fn.name} (cyc=${fn.cyclomatic}/10, cog=${fn.cognitive}/15)`);
-		}
-		if (!fn.exported && fn.paramCount > GUARD_MAX_PARAMS && (!prev || fn.paramCount > prev.paramCount)) {
-			params.push(`${fn.file}:${fn.line} ${fn.name} (params=${fn.paramCount}, max ${GUARD_MAX_PARAMS})`);
-		}
-		if (fn.passThrough && !prev?.passThrough) {
-			wrappers.push(`${fn.file}:${fn.line} ${fn.name}`);
-		}
-	};
+	const out = { complexity: [] as string[], params: [] as string[], wrappers: [] as string[] };
 	const removedByName = new Map<string, FunctionMetric[]>();
 	for (const fn of functions.removed) {
 		const list = removedByName.get(fn.name) ?? [];
@@ -275,10 +282,10 @@ function collectPerFunctionFindings(functions: QualityDelta["functions"]): {
 	}
 	for (const fn of functions.added) {
 		const movedPrev = removedByName.get(fn.name)?.shift();
-		check(fn, movedPrev);
+		recordFunctionFinding(fn, movedPrev, out);
 	}
-	for (const change of functions.changed) check(change.after, change.before);
-	return { complexity, params, wrappers };
+	for (const change of functions.changed) recordFunctionFinding(change.after, change.before, out);
+	return out;
 }
 
 export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[] {
@@ -309,7 +316,17 @@ export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[
 		const names = diff.added_dead_private.map(s => s.name).join(", ");
 		findings.push({ pkg, severity: "universal", category: "dead-private", message: `unused private function(s): ${names}`, details: diff.added_dead_private.map(item => `${item.file}:${item.line} ${item.name}`) });
 	}
-	const redRules = diff.added_rule_findings.filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
+	findings.push(...collectRuleGateFindings(pkg, diff.added_rule_findings));
+	return findings;
+}
+
+function formatRuleDetails(items: RuleFinding[]): string[] {
+	return items.map(item => `${item.file}:${item.line} ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`);
+}
+
+function collectRuleGateFindings(pkg: string, added: RuleFinding[]): GateFinding[] {
+	const findings: GateFinding[] = [];
+	const redRules = added.filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
 	if (redRules.length > 0) {
 		const rules = [...new Set(redRules.map(f => f.rule))].sort().join(", ");
 		findings.push({
@@ -317,10 +334,10 @@ export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[
 			severity: "universal",
 			category: "rule",
 			message: `+${redRules.length} new rule finding(s) (${rules})`,
-			details: redRules.map(item => `${item.file}:${item.line} ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`),
+			details: formatRuleDetails(redRules),
 		});
 	}
-	const amberRules = diff.added_rule_findings.filter(item => item.severity === "advisory");
+	const amberRules = added.filter(item => item.severity === "advisory");
 	if (amberRules.length > 0) {
 		const rules = [...new Set(amberRules.map(f => f.rule))].sort().join(", ");
 		findings.push({
@@ -328,7 +345,7 @@ export function evaluateGateDelta(pkg: string, diff: QualityDelta): GateFinding[
 			severity: "advisory",
 			category: "rule-advisory",
 			message: `+${amberRules.length} near-limit advisory finding(s) (${rules})`,
-			details: amberRules.map(item => `${item.file}:${item.line} ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`),
+			details: formatRuleDetails(amberRules),
 		});
 	}
 	return findings;
@@ -590,6 +607,35 @@ function functionChanged(prev: FunctionMetric, fn: FunctionMetric): boolean {
 	);
 }
 
+function sameFunctionMetrics(a: FunctionMetric, b: FunctionMetric): boolean {
+	return (
+		a.cyclomatic === b.cyclomatic &&
+		a.cognitive === b.cognitive &&
+		a.paramCount === b.paramCount &&
+		a.passThrough === b.passThrough &&
+		a.exported === b.exported
+	);
+}
+
+function matchExactFunctions(
+	beforeLists: Map<string, FunctionMetric[]>,
+	after: FunctionMetric[],
+): { unmatched: FunctionMetric[]; changed: FunctionChange[] } {
+	const unmatched: FunctionMetric[] = [];
+	const changed: FunctionChange[] = [];
+	for (const fn of after) {
+		const list = beforeLists.get(functionKey(fn));
+		const exactIdx = list ? list.findIndex(prev => sameFunctionMetrics(prev, fn)) : -1;
+		if (exactIdx >= 0 && list) {
+			const [prev] = list.splice(exactIdx, 1);
+			if (prev.line !== fn.line) changed.push({ before: prev, after: fn });
+			continue;
+		}
+		unmatched.push(fn);
+	}
+	return { unmatched, changed };
+}
+
 function diffFunctions(
 	before: FunctionMetric[],
 	after: FunctionMetric[],
@@ -601,11 +647,10 @@ function diffFunctions(
 		list.push(fn);
 		beforeLists.set(key, list);
 	}
+	const { unmatched, changed } = matchExactFunctions(beforeLists, after);
 	const added: FunctionMetric[] = [];
-	const changed: FunctionChange[] = [];
-	for (const fn of after) {
-		const list = beforeLists.get(functionKey(fn));
-		const prev = list?.shift();
+	for (const fn of unmatched) {
+		const prev = beforeLists.get(functionKey(fn))?.shift();
 		if (!prev) {
 			added.push(fn);
 			continue;

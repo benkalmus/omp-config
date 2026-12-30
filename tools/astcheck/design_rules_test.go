@@ -111,7 +111,6 @@ func formatMsg(label string) string {
 	}
 }
 
-
 func TestDesignRules_TypeLifetime(t *testing.T) {
 	tests := []struct {
 		name     string

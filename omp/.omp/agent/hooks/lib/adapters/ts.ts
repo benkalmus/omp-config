@@ -55,22 +55,6 @@ interface RawSymbol {
 	name: string;
 }
 
-interface RawReport {
-	production_lines?: number;
-	productionLines?: number;
-	functions?: RawFuncMetric[];
-	single_use_types?: RawSingleUse[];
-	single_use_structs?: RawSingleUse[];
-	singleUse?: RawSingleUse[];
-	spaced_subtests?: RawSpacedSubtest[];
-	spacedSubtests?: RawSpacedSubtest[];
-	suppressions?: DirectiveItem[];
-	test_skips?: DirectiveItem[];
-	testSkips?: DirectiveItem[];
-	dead_private?: RawSymbol[];
-	deadPrivate?: RawSymbol[];
-}
-
 const tsAdapter: LanguageAdapter = {
 	id: "ts",
 	extensions: TS_EXTENSIONS,
@@ -171,9 +155,9 @@ const tsAdapter: LanguageAdapter = {
 		if (res.code !== 0 || !res.stdout.trim()) {
 			throw new AnalysisError("tscheck", executableDetail(res), "tscheck analyze", res.code);
 		}
-		let parsed: RawReport;
+		let parsed: Record<string, unknown>;
 		try {
-			parsed = JSON.parse(res.stdout) as RawReport;
+			parsed = JSON.parse(res.stdout) as Record<string, unknown>;
 		} catch {
 			throw new AnalysisError("tscheck", "returned invalid JSON", "tscheck analyze", res.code);
 		}
@@ -187,6 +171,7 @@ const tsAdapter: LanguageAdapter = {
 		}
 		const lintFindings = await runLocalEslint(pi, req, unitFiles, projectRoot);
 		const configNote = `tsc:${tscStatus};eslint:${lintFindings.status};underscore-private:${config.privateUnderscore}`;
+		const rawSummary = parsed.summary as (QualitySummary & { elapsedMs?: number }) | undefined;
 		return {
 			...report,
 			metadata: {
@@ -196,7 +181,7 @@ const tsAdapter: LanguageAdapter = {
 				fileScope: fullCorpus ? "unit-filtered-corpus" : "direct-files",
 				referenceCorpus: req.referenceCorpus ?? "unit",
 				diagnosticProfile: configNote,
-				durationMs: (parsed.summary as QualitySummary & { elapsedMs?: number }).elapsedMs,
+				durationMs: rawSummary?.elapsedMs,
 				filesLoaded: (parsed.summary as QualitySummary & { filesLoaded?: number }).filesLoaded,
 			},
 			ruleFindings: [...report.ruleFindings, ...tscFindings, ...lintFindings.findings],
@@ -341,6 +326,28 @@ async function execTsc(
 	}
 }
 
+function prepareTscInvocation(
+	req: AnalyzeRequest,
+	unitFiles: string[],
+	projectRoot: string,
+): { args: string[]; outputRoot: string; generated: GeneratedTsconfig | null } {
+	const tsconfig = findTsConfigFile(projectRoot);
+	const useProject = req.referenceCorpus !== undefined && req.referenceCorpus !== "unit" && Boolean(tsconfig);
+	if (useProject && tsconfig) {
+		return {
+			args: ["-p", tsconfig, "--noEmit", "--pretty", "false"],
+			outputRoot: projectRoot,
+			generated: null,
+		};
+	}
+	const generated = generateUnitTsconfig(tsconfig ? join(projectRoot, tsconfig) : undefined, unitFiles);
+	return {
+		args: ["-p", generated.path, "--noEmit", "--pretty", "false"],
+		outputRoot: dirname(unitFiles[0]),
+		generated,
+	};
+}
+
 async function runLocalTsc(
 	pi: ExtensionAPI,
 	req: AnalyzeRequest,
@@ -356,13 +363,9 @@ async function runLocalTsc(
 			undefined,
 		);
 	}
-	const tsconfig = findTsConfigFile(projectRoot);
-	const useProject = req.referenceCorpus !== undefined && req.referenceCorpus !== "unit" && tsconfig;
-	const generated = useProject ? null : generateUnitTsconfig(tsconfig ? join(projectRoot, tsconfig) : undefined, unitFiles);
-	const outputRoot = useProject ? projectRoot : dirname(unitFiles[0]);
-	const args = ["-p", useProject ? tsconfig! : generated!.path, "--noEmit", "--pretty", "false"];
+	const { args, outputRoot, generated } = prepareTscInvocation(req, unitFiles, projectRoot);
 	const res = await execTsc(pi, tsc, args, outputRoot, generated);
-	if (generated) generated.cleanup();
+	generated?.cleanup();
 	const text = `${res.stdout}\n${res.stderr ?? ""}`;
 	if (res.code !== 0 && !/error TS\d+/.test(text)) {
 		throw new AnalysisError("typescript", executableDetail(res), "node_modules/.bin/tsc --noEmit", res.code);
@@ -479,52 +482,69 @@ async function runLocalEslint(
 	return { findings: collectEslintFindings(parsed, req.unitDir, projectRoot), status: "checked" };
 }
 
-function mapReport(parsed: RawReport): QualityReport {
-	const functions: FunctionMetric[] = (parsed.functions ?? []).map(fn => ({
+function firstNum(primary?: number, fallback?: number): number {
+	return primary ?? fallback ?? 0;
+}
+
+function rawList<T>(raw: Record<string, unknown>, ...keys: string[]): T[] {
+	for (const key of keys) {
+		const value = raw[key];
+		if (Array.isArray(value)) return value as T[];
+	}
+	return [];
+}
+
+function mapRawFunction(fn: RawFuncMetric): FunctionMetric {
+	const depth = firstNum(fn.max_depth, fn.maxDepth);
+	return {
 		file: fn.file,
 		name: fn.name,
 		line: fn.line,
 		cyclomatic: fn.cyclomatic ?? 0,
 		cognitive: fn.cognitive ?? 0,
-		paramCount: fn.param_count ?? fn.paramCount ?? 0,
+		paramCount: firstNum(fn.param_count, fn.paramCount),
 		exported: Boolean(fn.exported),
 		passThrough: Boolean(fn.pass_through ?? fn.passThrough),
-		callDepth: fn.call_depth ?? fn.callDepth ?? 0,
+		callDepth: firstNum(fn.call_depth, fn.callDepth),
 		callees: fn.callees ?? 0,
 		closures: fn.closures ?? 0,
-		maxDepth: fn.max_depth ?? fn.maxDepth ?? 0,
-		maxNestingDepth: fn.max_depth ?? fn.maxDepth ?? 0,
-	}));
-	const singleUse = (parsed.single_use_types ?? parsed.single_use_structs ?? parsed.singleUse ?? []).map(item => ({
+		maxDepth: depth,
+		maxNestingDepth: depth,
+	};
+}
+
+function mapReport(raw: Record<string, unknown>): QualityReport {
+	const functions = rawList<RawFuncMetric>(raw, "functions").map(mapRawFunction);
+	const singleUse = rawList<RawSingleUse>(raw, "single_use_types", "single_use_structs", "singleUse").map(item => ({
 		file: item.file,
 		line: item.line,
 		name: item.name,
-		refs: item.refs ?? item.sig_refs ?? 0,
+		refs: firstNum(item.refs, item.sig_refs),
 	}));
-	const spacedSubtests = (parsed.spaced_subtests ?? parsed.spacedSubtests ?? []).map(hit => ({
+	const spacedSubtests = rawList<RawSpacedSubtest>(raw, "spaced_subtests", "spacedSubtests").map(hit => ({
 		file: hit.file,
 		line: hit.line,
 		name: hit.name,
 	}));
-	const suppressions = (parsed.suppressions ?? []).map(hit => ({
+	const suppressions = rawList<DirectiveItem>(raw, "suppressions").map(hit => ({
 		file: hit.file,
 		line: hit.line,
 		text: hit.text,
 		source: hit.source ?? "tscheck:suppression",
 	}));
-	const testSkips = (parsed.test_skips ?? parsed.testSkips ?? []).map(hit => ({
+	const testSkips = rawList<DirectiveItem>(raw, "test_skips", "testSkips").map(hit => ({
 		file: hit.file,
 		line: hit.line,
 		text: hit.text,
 		source: hit.source ?? "tscheck:test-skip",
 	}));
-	const deadPrivate = (parsed.dead_private ?? parsed.deadPrivate ?? []).map(hit => ({
+	const deadPrivate = rawList<RawSymbol>(raw, "dead_private", "deadPrivate").map(hit => ({
 		file: hit.file,
 		line: hit.line,
 		name: hit.name,
 	}));
 	return makeQualityReport({
-		productionLines: parsed.production_lines ?? parsed.productionLines ?? 0,
+		productionLines: firstNum(raw.production_lines as number | undefined, raw.productionLines as number | undefined),
 		functions,
 		singleUse,
 		spacedSubtests,
