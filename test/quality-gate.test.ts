@@ -94,6 +94,8 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 	assert.equal(resolveTargetDir("bash", { command: "cd worktree && git commit -m 'x'" }, "/tmp/base"), "/tmp/base/worktree");
 	assert.deepEqual(extractScopedAddPaths("bash", { command: "git add pkg/a/foo.go && git commit -m 'x'" }), ["pkg/a/foo.go"]);
 	assert.equal(extractScopedAddPaths("bash", { command: "git add -A && git commit -m 'x'" }), null);
+	assert.equal(extractScopedAddPaths("bash", { command: "P=pkg/a && git add $P/foo.go && git commit -m 'x'" }), null);
+	assert.equal(extractScopedAddPaths("bash", { command: "git add pkg/{a,b}.go && git commit -m 'x'" }), null);
 
 	const otherRepo = initRepo({ "pkg/a/a.go": "package a\n" });
 	const mainRepo = initRepo({ "pkg/a/a.go": "package a\n", "internal/sub/keep.txt": "x\n" });
@@ -112,10 +114,19 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 		calls.length = 0;
 		const cBlock = (await toolCall(
 			{ toolName: "bash", input: { command: `git -C ${otherRepo} commit -m 'x'` } },
-			{ cwd: "/tmp", ui },
+			{ cwd: "/tmp", hasUI: false, ui },
 		)) as { block?: boolean; reason?: string };
 		assert.equal(cBlock?.block, true);
 		assert.match(cBlock?.reason ?? "", /pkg\/a: \+1 new suppression directive/);
+		assert.match(cBlock?.reason ?? "", /Fix the findings above and retry git commit\./);
+		assert.doesNotMatch(cBlock?.reason ?? "", /\/gate advisory/);
+
+		const uiBlock = (await toolCall(
+			{ toolName: "bash", input: { command: `git -C ${otherRepo} commit -m 'x'` } },
+			{ cwd: "/tmp", hasUI: true, ui },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(uiBlock?.block, true);
+		assert.match(uiBlock?.reason ?? "", /\/gate advisory/);
 		assert.ok(calls.some(call => call.cmd === "git" && call.cwd === otherRepo));
 		assert.ok(calls.every(call => call.cmd !== "git" || !call.cwd.includes("quality-harness-") || call.cwd === otherRepo));
 
@@ -195,6 +206,7 @@ test("scoped git add does not fail open when ctx.cwd goes through a symlink", as
 	const linkRepo = join(linkBase, "link-repo");
 	symlinkSync(realRepo, linkRepo);
 	try {
+		writeRepoFile(realRepo, "pkg/a/foo.go", "package a\n//nolint:gocyclo\nfunc F() {}\n");
 		const { pi, handlers } = makePi({
 			astcheck(args) {
 				return baseOrCurrent(args, stagedBadReport("a.go"));
@@ -324,6 +336,42 @@ test("blocks when git diff or git status fails instead of failing open", async (
 			)) as { block?: boolean; reason?: string };
 			assert.equal(res?.block, true, tc.name);
 			assert.match(res?.reason ?? "", tc.wantMsg, tc.name);
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+		}
+	}
+});
+
+test("blocks chained git add with non-leading cd or shell variable expansion", async () => {
+	const cases = [
+		{ name: "non-leading-cd", command: "set -e; cd pkg/a && git add a.go && git commit -m 'x'" },
+		{ name: "shell-var-expansion", command: "P=pkg/a && git add $P/a.go && git commit -m 'x'" },
+	];
+	for (const tc of cases) {
+		const repo = initRepo({ "a.go": "package root\n", "pkg/a/a.go": "package a\n" });
+		try {
+			writeRepoFile(repo, "pkg/a/a.go", "package a\n//nolint:gocyclo\nfunc F() {}\n");
+			const { pi, handlers } = makePi({
+				astcheck(args) {
+					const dir = args[1] ?? "";
+					if (dir.includes("quality-rev-")) {
+						return { code: 0, stdout: JSON.stringify(astReport()), stderr: "" };
+					}
+					return {
+						code: 0,
+						stdout: JSON.stringify(astReport({ nolints: [{ file: "a.go", line: 2, text: "//nolint:gocyclo" }] })),
+						stderr: "",
+					};
+				},
+			});
+			qualityGate(pi as never);
+			const toolCall = handlers.get("tool_call")!;
+			const res = (await toolCall(
+				{ toolName: "bash", input: { command: tc.command } },
+				{ cwd: repo, hasUI: false, ui: { notify() {} } },
+			)) as { block?: boolean; reason?: string };
+			assert.equal(res?.block, true, tc.name);
+			assert.match(res?.reason ?? "", /pkg\/a: \+1 new suppression directive/, tc.name);
 		} finally {
 			rmSync(repo, { recursive: true, force: true });
 		}

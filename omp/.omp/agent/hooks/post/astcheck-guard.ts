@@ -15,6 +15,16 @@ interface BaselineResult {
 	error?: string;
 }
 
+const headFileCache = new Map<string, BaselineResult>();
+
+async function resolveHeadSha(pi: ExtensionAPI, repoRoot: string): Promise<string | null> {
+	const res = await pi
+		.exec("git", ["rev-parse", "HEAD"], { cwd: repoRoot })
+		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	if (res.code !== 0) return null;
+	return res.stdout.trim() || null;
+}
+
 function countLines(src: string): number {
 	if (src.length === 0) return 0;
 	const parts = src.split("\n");
@@ -104,12 +114,19 @@ async function loadHeadBaseline(
 	pkgDir: string,
 	targetBase: string,
 ): Promise<BaselineResult> {
+	const headSha = await resolveHeadSha(pi, repoRoot);
+	const cacheKey = headSha ? `${repoRoot}|${headSha}|${repoRel}` : null;
+	if (cacheKey && headFileCache.has(cacheKey)) {
+		return headFileCache.get(cacheKey)!;
+	}
 	const tracked = await headTracks(pi, repoRoot, repoRel);
 	if (tracked.error) {
 		return { base: null, error: tracked.error };
 	}
 	if (!tracked.found) {
-		return { base: null };
+		const res: BaselineResult = { base: null };
+		if (cacheKey) headFileCache.set(cacheKey, res);
+		return res;
 	}
 
 	const unitRel = repoRel.includes("/") ? repoRel.slice(0, repoRel.lastIndexOf("/")) : ".";
@@ -122,7 +139,9 @@ async function loadHeadBaseline(
 		return { base: null, error: errorMessage(err) };
 	}
 	try {
-		return await analyzeHeadBase(pi, adapter, snapshot.root, unitRel, targetBase, pkgDir, fullCorpus, repoRoot, referenceConfig.corpus);
+		const res = await analyzeHeadBase(pi, adapter, snapshot.root, unitRel, targetBase, pkgDir, fullCorpus, repoRoot, referenceConfig.corpus);
+		if (cacheKey && !res.error) headFileCache.set(cacheKey, res);
+		return res;
 	} finally {
 		snapshot.cleanup();
 	}
