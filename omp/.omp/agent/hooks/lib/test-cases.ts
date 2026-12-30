@@ -11,8 +11,46 @@ export interface TestCaseDiff {
 	signature: string;
 }
 
-function hashBody(text: string): string {
-	const normalized = text.replace(/\s+/g, " ").trim();
+function stripComments(src: string, isPython: boolean): string {
+	let out = "";
+	let quote: string | null = null;
+	for (let i = 0; i < src.length; i += 1) {
+		const ch = src[i];
+		if (quote) {
+			out += ch;
+			if (ch === "\\" && quote !== "`" && i + 1 < src.length) {
+				out += src[i + 1];
+				i += 1;
+				continue;
+			}
+			if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === '"' || ch === "'" || (!isPython && ch === "`")) {
+			quote = ch;
+			out += ch;
+			continue;
+		}
+		if (isPython && ch === "#") {
+			while (i < src.length && src[i] !== "\n") i += 1;
+			out += " ";
+			continue;
+		}
+		if (!isPython) {
+			const end = skipComment(src, i);
+			if (end >= 0) {
+				i = end;
+				out += " ";
+				continue;
+			}
+		}
+		out += ch;
+	}
+	return out;
+}
+
+function hashBody(text: string, isPython = false): string {
+	const normalized = stripComments(text, isPython).replace(/\s+/g, " ").trim();
 	return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
 
@@ -64,15 +102,56 @@ function sliceBalancedBlock(src: string, openIdx: number, openCh: string, closeC
 	return src.slice(openIdx);
 }
 
+function stripRanges(src: string, ranges: Array<[number, number]>): string {
+	if (ranges.length === 0) return src;
+	ranges.sort((a, b) => a[0] - b[0]);
+	const merged: Array<[number, number]> = [];
+	for (const [s, e] of ranges) {
+		const last = merged[merged.length - 1];
+		if (last && s <= last[1]) {
+			if (e > last[1]) last[1] = e;
+		} else {
+			merged.push([s, e]);
+		}
+	}
+	let out = "";
+	let cursor = 0;
+	for (const [s, e] of merged) {
+		out += src.slice(cursor, s);
+		cursor = e;
+	}
+	return out + src.slice(cursor);
+}
+
+function stripGoSubcaseBlocks(fnBody: string): string {
+	const ranges: Array<[number, number]> = [];
+	for (const m of fnBody.matchAll(/\bt\.Run\(\s*["`]([^"`]+)["`]\s*,/g)) {
+		const start = m.index ?? 0;
+		const openParen = fnBody.indexOf("(", start);
+		if (openParen < 0) continue;
+		const call = sliceBalancedBlock(fnBody, openParen, "(", ")");
+		ranges.push([start, openParen + call.length]);
+	}
+	let out = stripRanges(fnBody, ranges);
+	const rowRanges: Array<[number, number]> = [];
+	for (const m of out.matchAll(/\{\s*\n?\s*name\s*:\s*["`]([^"`]+)["`]/g)) {
+		const start = m.index ?? 0;
+		const block = sliceBalancedBlock(out, start, "{", "}");
+		let end = start + block.length;
+		if (out[end] === ",") end += 1;
+		rowRanges.push([start, end]);
+	}
+	return stripRanges(out, rowRanges);
+}
+
 function extractGoTestCases(src: string): TestCaseEntry[] {
 	const entries: TestCaseEntry[] = [];
 	const add = (name: string, body: string) => {
 		if (name) entries.push({ name, bodyHash: hashBody(body) });
 	};
-
 	for (const m of src.matchAll(/^func\s+(Test\w+)\s*\([^)]*\)\s*\{/gm)) {
 		const openIdx = (m.index ?? 0) + m[0].length - 1;
-		add(m[1], sliceBalancedBlock(src, openIdx, "{", "}"));
+		add(m[1], stripGoSubcaseBlocks(sliceBalancedBlock(src, openIdx, "{", "}")));
 	}
 	for (const m of src.matchAll(/\bt\.Run\(\s*["`]([^"`]+)["`]\s*,/g)) {
 		const braceIdx = src.indexOf("{", (m.index ?? 0) + m[0].length);
@@ -119,7 +198,7 @@ function extractPythonIndentBlock(lines: string[], startLine: number): string {
 function extractPythonTestCases(src: string): TestCaseEntry[] {
 	const entries: TestCaseEntry[] = [];
 	const add = (name: string, body: string) => {
-		if (name) entries.push({ name, bodyHash: hashBody(body) });
+		if (name) entries.push({ name, bodyHash: hashBody(body, true) });
 	};
 	const lines = src.split("\n");
 	for (let i = 0; i < lines.length; i += 1) {

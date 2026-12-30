@@ -48,8 +48,16 @@ func TestValidate(t *testing.T) {
 `;
 	const diff = diffTestCases(extractTestCases("a_test.go", before), extractTestCases("a_test.go", after));
 	assert.deepEqual(diff.removed, ["handles-nil-source"]);
-	assert.deepEqual(diff.edited, ["TestValidate", "rejects-empty-key"]);
-	assert.match(formatTestCaseDiff(diff) ?? "", /removed \(1\): handles-nil-source; edited \(2\): TestValidate, rejects-empty-key/);
+	assert.deepEqual(diff.edited, ["rejects-empty-key"]);
+	assert.match(formatTestCaseDiff(diff) ?? "", /removed \(1\): handles-nil-source; edited \(1\): rejects-empty-key/);
+
+	// Quote-aware comment stripping preserves URLs inside string literals.
+	const urlBefore = `package a\nimport "testing"\nfunc TestURL(t *testing.T) { got := "https://a.com/x"; _ = got }\n`;
+	const urlAfter = `package a\nimport "testing"\nfunc TestURL(t *testing.T) { got := "https://a.com/y"; _ = got }\n`;
+	assert.deepEqual(
+		diffTestCases(extractTestCases("u_test.go", urlBefore), extractTestCases("u_test.go", urlAfter)).edited,
+		["TestURL"],
+	);
 });
 
 test("detects removed and edited Python tests and parametrize ids", () => {

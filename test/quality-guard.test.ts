@@ -227,7 +227,7 @@ test("emits advisory NOTE when a table-driven Go test case is dropped or edited"
 			{ isError: false, toolName: "write", input: { path: "pkg/a/foo_test.go" } },
 			{ cwd: repo },
 		)) as { additionalContext?: string };
-		assert.match(res?.additionalContext ?? "", /NOTE pkg\/a\/foo_test\.go: test cases changed vs HEAD \(removed \(1\): drop-row; edited \(2\): TestF, keep-row\)/);
+		assert.match(res?.additionalContext ?? "", /NOTE pkg\/a\/foo_test\.go: test cases changed vs HEAD \(removed \(1\): drop-row; edited \(1\): keep-row\)/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

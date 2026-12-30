@@ -85,6 +85,7 @@ type Report struct {
 	Nolints              []DirectiveHit      `json:"nolints,omitempty"`
 	TestSkips            []DirectiveHit      `json:"test_skips,omitempty"`
 	DeadUnexported       []DeadSymbol        `json:"dead_unexported,omitempty"`
+	RuleFindings         []RuleFinding       `json:"rule_findings,omitempty"`
 	PackageImports       map[string][]string `json:"package_imports,omitempty"`
 	Functions            []FuncMetric        `json:"functions"`
 }
@@ -117,6 +118,8 @@ type packageData struct {
 	directParamTypeRefs map[string]int
 	imports             map[string]struct{}
 	identRefs           map[string]bool
+	prodFiles           []parsedFile
+	testFiles           []parsedFile
 }
 
 type packageIndex struct {
@@ -179,25 +182,28 @@ func analyzeDir(root, fileFilter, rootFunc string, shallow bool) (Report, error)
 		return st.report, fmt.Errorf("file filter %q matched no Go files", fileFilter)
 	}
 
-	functions, singleUse, deadSyms, rootMatches := st.collectPackages(rootFunc)
+	functions, singleUse, deadSyms, ruleFindings, rootMatches := st.collectPackages(rootFunc)
 	if rootFunc != "" && rootMatches == 0 {
 		return st.report, fmt.Errorf("root function %q not found", rootFunc)
 	}
-	st.finalizeReport(functions, singleUse, deadSyms, normFilter)
+	st.finalizeReport(functions, singleUse, deadSyms, ruleFindings, normFilter)
 	return st.report, nil
 }
 
-func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUseStruct, []DeadSymbol, int) {
+func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUseStruct, []DeadSymbol, []RuleFinding, int) {
 	functions := make([]FuncMetric, 0)
 	singleUse := make([]SingleUseStruct, 0)
 	deadSyms := make([]DeadSymbol, 0)
+	ruleFindings := make([]RuleFinding, 0)
 	pkgImports := make(map[string][]string)
 	rootMatches := 0
 	for dir, pkg := range st.packages {
 		metrics, dead, depth, matched := analyzePackage(pkg, rootFunc)
+		pkgSingleUse := findSingleUseStructs(pkg)
 		functions = append(functions, metrics...)
-		singleUse = append(singleUse, findSingleUseStructs(pkg)...)
+		singleUse = append(singleUse, pkgSingleUse...)
 		deadSyms = append(deadSyms, dead...)
+		ruleFindings = append(ruleFindings, collectDesignRuleFindings(st.fset, pkg, pkgSingleUse)...)
 		rootMatches += matched
 		if depth > st.report.MaxEntryCallDepth {
 			st.report.MaxEntryCallDepth = depth
@@ -209,13 +215,14 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	if len(pkgImports) > 0 {
 		st.report.PackageImports = pkgImports
 	}
-	return functions, singleUse, deadSyms, rootMatches
+	return functions, singleUse, deadSyms, ruleFindings, rootMatches
 }
 
-func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUseStruct, deadSyms []DeadSymbol, normFilter string) {
+func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUseStruct, deadSyms []DeadSymbol, ruleFindings []RuleFinding, normFilter string) {
 	targetFuncs := filterFunctionsByFile(functions, normFilter)
 	targetSingleUse := filterSingleUseStructsByFile(singleUse, normFilter)
 	targetDead := filterDeadSymbolsByFile(deadSyms, normFilter)
+	targetRules := filterRuleFindingsByFile(ruleFindings, normFilter)
 	aggregateReport(&st.report, targetFuncs)
 	sort.Slice(targetFuncs, func(i, j int) bool {
 		if targetFuncs[i].File != targetFuncs[j].File {
@@ -236,6 +243,7 @@ func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUs
 	st.report.NolintCount = len(st.report.Nolints)
 	st.report.TestSkips = filterDirectivesByFile(st.report.TestSkips, normFilter)
 	st.report.TestSkipCount = len(st.report.TestSkips)
+	st.report.RuleFindings = targetRules
 }
 
 func normalizeFileFilter(root, filter string) string {
@@ -363,6 +371,7 @@ func (st *walkState) parseGoFile(path string) error {
 	if strings.HasSuffix(path, "_test.go") {
 		st.report.TestFiles++
 		st.report.TestLines += lineCount
+		pkg.testFiles = append(pkg.testFiles, parsedFile{rel: rel, file: file})
 		st.report.SpacedSubtests = append(st.report.SpacedSubtests, findSpacedSubtests(st.fset, rel, file)...)
 		st.report.TestSkips = append(st.report.TestSkips, findTestSkips(st.fset, rel, file)...)
 		recordIdentRefs(file, "", pkg.identRefs)
@@ -371,6 +380,7 @@ func (st *walkState) parseGoFile(path string) error {
 
 	st.report.ProductionFiles++
 	st.report.ProductionLines += lineCount
+	pkg.prodFiles = append(pkg.prodFiles, parsedFile{rel: rel, file: file})
 	collectPackageImports(file, pkg.imports)
 	st.inspectDecls(pkg, rel, file)
 	return nil

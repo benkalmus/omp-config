@@ -1,0 +1,1068 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"sort"
+	"strings"
+)
+
+const (
+	privateStructAmberFields = 9
+	privateStructRedFields   = 10
+	publicStructAmberFields  = 13
+	publicStructRedFields    = 15
+	privateIfaceMaxMethods   = 4
+	publicIfaceMaxMethods    = 7
+	singleCallerLeafMaxLines = 6
+	singleCallerLeafMaxCyc   = 2
+)
+
+type RuleFinding struct {
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	Rule     string `json:"rule"`
+	Message  string `json:"message"`
+	Source   string `json:"source,omitempty"`
+	Severity string `json:"severity,omitempty"`
+	Symbol   string `json:"symbol,omitempty"`
+	Value    int    `json:"value,omitempty"`
+}
+
+type parsedFile struct {
+	rel  string
+	file *ast.File
+}
+
+type funcParamSpec struct {
+	index int
+	name  string
+	kind  string
+}
+
+type unexportedFuncInfo struct {
+	file       string
+	line       int
+	name       string
+	params     []funcParamSpec
+	branchVars map[string]bool
+}
+
+type paramEvidence struct {
+	literals     map[string]bool
+	localBoolArg bool
+}
+
+type prodFuncDecl struct {
+	rel string
+	fn  *ast.FuncDecl
+}
+
+type prodTypeDecl struct {
+	rel  string
+	spec *ast.TypeSpec
+}
+
+func collectDesignRuleFindings(fset *token.FileSet, pkg *packageData, singleUse []SingleUseStruct) []RuleFinding {
+	findings := make([]RuleFinding, 0)
+	findings = append(findings, findModeParamFindings(fset, pkg)...)
+	findings = append(findings, findEagerErrorArgFindings(fset, pkg)...)
+	findings = append(findings, findTypeLifetimeFindings(fset, pkg, singleUse)...)
+	findings = append(findings, findRedundantReceiverParamFindings(fset, pkg)...)
+	findings = append(findings, findSingleCallerLeafFindings(fset, pkg)...)
+	findings = append(findings, findSingleUseGlobalFindings(fset, pkg)...)
+	sort.Slice(findings, func(i, j int) bool {
+		if findings[i].File != findings[j].File {
+			return findings[i].File < findings[j].File
+		}
+		if findings[i].Line != findings[j].Line {
+			return findings[i].Line < findings[j].Line
+		}
+		return findings[i].Rule < findings[j].Rule
+	})
+	return findings
+}
+
+func filterRuleFindingsByFile(items []RuleFinding, filter string) []RuleFinding {
+	if filter == "" {
+		return items
+	}
+	out := make([]RuleFinding, 0, len(items))
+	for _, item := range items {
+		if item.File == filter {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func prodFuncDecls(pkg *packageData) []prodFuncDecl {
+	var out []prodFuncDecl
+	for _, pf := range pkg.prodFiles {
+		for _, decl := range pf.file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+				out = append(out, prodFuncDecl{rel: pf.rel, fn: fn})
+			}
+		}
+	}
+	return out
+}
+
+func prodTypeDecls(pkg *packageData) []prodTypeDecl {
+	var out []prodTypeDecl
+	for _, pf := range pkg.prodFiles {
+		for _, decl := range pf.file.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				if ts, ok := spec.(*ast.TypeSpec); ok {
+					out = append(out, prodTypeDecl{rel: pf.rel, spec: ts})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// --- Rule 1: mode-param ---
+
+func findModeParamFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
+	targets := indexModeTargets(fset, pkg)
+	if len(targets) == 0 {
+		return nil
+	}
+	evidence := make(map[string]map[int]*paramEvidence)
+	for _, item := range prodFuncDecls(pkg) {
+		recordModeCallsInFunc(item.fn, targets, evidence)
+	}
+	var findings []RuleFinding
+	for _, info := range targets {
+		findings = append(findings, evalModeTarget(info, evidence[info.name])...)
+	}
+	return findings
+}
+
+func indexModeTargets(fset *token.FileSet, pkg *packageData) map[string]*unexportedFuncInfo {
+	targets := make(map[string]*unexportedFuncInfo)
+	for _, item := range prodFuncDecls(pkg) {
+		if ast.IsExported(item.fn.Name.Name) {
+			continue
+		}
+		params := extractModeCandidateParams(item.fn)
+		if len(params) == 0 {
+			continue
+		}
+		targets[item.fn.Name.Name] = &unexportedFuncInfo{
+			file:       item.rel,
+			line:       fset.Position(item.fn.Pos()).Line,
+			name:       item.fn.Name.Name,
+			params:     params,
+			branchVars: collectBranchConditionIdents(item.fn.Body),
+		}
+	}
+	return targets
+}
+
+func recordModeCallsInFunc(
+	fn *ast.FuncDecl,
+	targets map[string]*unexportedFuncInfo,
+	evidence map[string]map[int]*paramEvidence,
+) {
+	callerParams := funcParamNames(fn)
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		info, exists := targets[calleeName(call.Fun)]
+		if exists {
+			recordModeCallArgs(call, info, callerParams, evidence)
+		}
+		return true
+	})
+}
+
+func recordModeCallArgs(
+	call *ast.CallExpr,
+	info *unexportedFuncInfo,
+	callerParams map[string]bool,
+	evidence map[string]map[int]*paramEvidence,
+) {
+	for _, p := range info.params {
+		if p.index >= len(call.Args) {
+			continue
+		}
+		ev := ensureParamEvidence(evidence, info.name, p.index)
+		arg := call.Args[p.index]
+		if lit, isLit := literalKey(arg); isLit {
+			ev.literals[lit] = true
+			if p.kind == "bool" {
+				ev.localBoolArg = true
+			}
+			continue
+		}
+		if p.kind == "bool" && !isForwardedParam(arg, callerParams) {
+			ev.localBoolArg = true
+		}
+	}
+}
+
+func evalModeTarget(info *unexportedFuncInfo, byParam map[int]*paramEvidence) []RuleFinding {
+	var out []RuleFinding
+	for _, p := range info.params {
+		ev := byParam[p.index]
+		if ev == nil || !info.branchVars[p.name] {
+			continue
+		}
+		if len(ev.literals) >= 2 {
+			out = append(out, RuleFinding{
+				File:     info.file,
+				Line:     info.line,
+				Rule:     "mode-param",
+				Message:  fmt.Sprintf("%s branches on %s param %q called with split literals; split into focused helpers", info.name, p.kind, p.name),
+				Source:   "astcheck:mode-param",
+				Severity: "error",
+			})
+			continue
+		}
+		if p.kind == "bool" && ev.localBoolArg {
+			out = append(out, RuleFinding{
+				File:     info.file,
+				Line:     info.line,
+				Rule:     "mode-param",
+				Message:  fmt.Sprintf("%s branches on bool mode param %q (caller-computed or literal); split into two focused helpers", info.name, p.name),
+				Source:   "astcheck:mode-param",
+				Severity: "error",
+			})
+		}
+	}
+	return out
+}
+
+func ensureParamEvidence(m map[string]map[int]*paramEvidence, name string, idx int) *paramEvidence {
+	inner, ok := m[name]
+	if !ok {
+		inner = make(map[int]*paramEvidence)
+		m[name] = inner
+	}
+	if inner[idx] == nil {
+		inner[idx] = &paramEvidence{literals: make(map[string]bool)}
+	}
+	return inner[idx]
+}
+
+func funcParamNames(fn *ast.FuncDecl) map[string]bool {
+	out := make(map[string]bool)
+	if fn.Type.Params == nil {
+		return out
+	}
+	for _, field := range fn.Type.Params.List {
+		for _, name := range field.Names {
+			out[name.Name] = true
+		}
+	}
+	return out
+}
+
+func isForwardedParam(arg ast.Expr, callerParams map[string]bool) bool {
+	ident, ok := arg.(*ast.Ident)
+	return ok && callerParams[ident.Name]
+}
+
+func extractModeCandidateParams(fn *ast.FuncDecl) []funcParamSpec {
+	if fn.Type.Params == nil {
+		return nil
+	}
+	var out []funcParamSpec
+	idx := 0
+	for _, field := range fn.Type.Params.List {
+		kind := modeParamKind(field.Type)
+		if len(field.Names) == 0 {
+			idx++
+			continue
+		}
+		for _, name := range field.Names {
+			if kind != "" && name.Name != "_" {
+				out = append(out, funcParamSpec{index: idx, name: name.Name, kind: kind})
+			}
+			idx++
+		}
+	}
+	return out
+}
+
+func modeParamKind(expr ast.Expr) string {
+	ident, ok := expr.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	if ident.Name == "bool" || ident.Name == "string" || ident.Name == "int" {
+		return ident.Name
+	}
+	return ""
+}
+
+func collectBranchConditionIdents(body *ast.BlockStmt) map[string]bool {
+	used := make(map[string]bool)
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch stmt := n.(type) {
+		case *ast.IfStmt:
+			recordExprIdents(stmt.Cond, used)
+		case *ast.SwitchStmt:
+			recordExprIdents(stmt.Tag, used)
+		}
+		return true
+	})
+	return used
+}
+
+func recordExprIdents(expr ast.Expr, out map[string]bool) {
+	if expr == nil {
+		return
+	}
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			out[id.Name] = true
+		}
+		return true
+	})
+}
+
+func literalKey(expr ast.Expr) (string, bool) {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		if e.Name == "true" || e.Name == "false" {
+			return "bool:" + e.Name, true
+		}
+	case *ast.BasicLit:
+		if e.Kind == token.STRING || e.Kind == token.INT {
+			return e.Kind.String() + ":" + e.Value, true
+		}
+	}
+	return "", false
+}
+
+func calleeName(fun ast.Expr) string {
+	switch f := fun.(type) {
+	case *ast.Ident:
+		return f.Name
+	case *ast.SelectorExpr:
+		return f.Sel.Name
+	}
+	return ""
+}
+
+// --- Rule 2: eager-error-arg (surrounding-code aware, commit-hint) ---
+
+type eagerErrorWalker struct {
+	fset            *token.FileSet
+	rel             string
+	localUnexported map[string]bool
+	happyPathCallee map[string]bool
+	out             *[]RuleFinding
+}
+
+func hasHappyPathEarlyReturn(body *ast.BlockStmt) bool {
+	if body == nil || len(body.List) == 0 {
+		return false
+	}
+	ifStmt, ok := body.List[0].(*ast.IfStmt)
+	if !ok || ifStmt.Body == nil || len(ifStmt.Body.List) == 0 {
+		return false
+	}
+	ret, ok := ifStmt.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	id, ok := ret.Results[0].(*ast.Ident)
+	return ok && id.Name == "nil"
+}
+
+func isErrorBranchCond(cond ast.Expr) bool {
+	text := types.ExprString(cond)
+	return strings.Contains(text, "err != nil") || strings.Contains(text, "!ok")
+}
+
+func findEagerErrorArgFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
+	localUnexported := make(map[string]bool)
+	happyPathCallee := make(map[string]bool)
+	decls := prodFuncDecls(pkg)
+	for _, item := range decls {
+		if ast.IsExported(item.fn.Name.Name) {
+			continue
+		}
+		localUnexported[item.fn.Name.Name] = true
+		if hasHappyPathEarlyReturn(item.fn.Body) {
+			happyPathCallee[item.fn.Name.Name] = true
+		}
+	}
+	var findings []RuleFinding
+	for _, item := range decls {
+		w := eagerErrorWalker{
+			fset:            fset,
+			rel:             item.rel,
+			localUnexported: localUnexported,
+			happyPathCallee: happyPathCallee,
+			out:             &findings,
+		}
+		w.walk(item.fn.Body, false, false)
+	}
+	return findings
+}
+
+func (w eagerErrorWalker) walk(node ast.Node, inLoop, inErrBranch bool) {
+	if node == nil {
+		return
+	}
+	switch n := node.(type) {
+	case *ast.ForStmt:
+		w.walk(n.Body, true, inErrBranch)
+		return
+	case *ast.RangeStmt:
+		w.walk(n.Body, true, inErrBranch)
+		return
+	case *ast.IfStmt:
+		w.walkIf(n, inLoop, inErrBranch)
+		return
+	case *ast.ReturnStmt:
+		w.walkReturn(n, inLoop, inErrBranch)
+		return
+	case *ast.CallExpr:
+		w.checkCall(n, inLoop, inErrBranch)
+	}
+	ast.Inspect(node, func(child ast.Node) bool {
+		if child == nil || child == node {
+			return true
+		}
+		w.walk(child, inLoop, inErrBranch)
+		return false
+	})
+}
+
+func (w eagerErrorWalker) walkIf(n *ast.IfStmt, inLoop, inErrBranch bool) {
+	errBranch := inErrBranch || isErrorBranchCond(n.Cond)
+	w.walk(n.Init, inLoop, inErrBranch)
+	w.walk(n.Cond, inLoop, inErrBranch)
+	w.walk(n.Body, inLoop, errBranch)
+	w.walk(n.Else, inLoop, inErrBranch)
+}
+
+func (w eagerErrorWalker) walkReturn(n *ast.ReturnStmt, inLoop, inErrBranch bool) {
+	for _, res := range n.Results {
+		if call, ok := res.(*ast.CallExpr); ok && !w.happyPathCallee[calleeName(call.Fun)] {
+			continue
+		}
+		w.walk(res, inLoop, inErrBranch)
+	}
+}
+
+func (w eagerErrorWalker) checkCall(call *ast.CallExpr, inLoop, inErrBranch bool) {
+	callee := calleeName(call.Fun)
+	if inErrBranch || !w.localUnexported[callee] || (!inLoop && !w.happyPathCallee[callee]) {
+		return
+	}
+	for _, arg := range call.Args {
+		eager := eagerErrorCallName(arg)
+		if eager == "" {
+			continue
+		}
+		*w.out = append(*w.out, RuleFinding{
+			File:     w.rel,
+			Line:     w.fset.Position(call.Pos()).Line,
+			Rule:     "eager-error-arg",
+			Message:  fmt.Sprintf("call to %s eagerly allocates via %s on happy path; pass structured context (e.g. role/index) instead of pre-formatted strings or printf varargs", callee, eager),
+			Source:   "astcheck:eager-error-arg",
+			Severity: "commit-hint",
+		})
+		return
+	}
+}
+
+func eagerErrorCallName(expr ast.Expr) string {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return ""
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	full := pkg.Name + "." + sel.Sel.Name
+	if full == "fmt.Sprintf" || full == "fmt.Errorf" || full == "errors.New" {
+		return full
+	}
+	return ""
+}
+
+// --- Rule 3: type-lifetime ---
+
+func findTypeLifetimeFindings(fset *token.FileSet, pkg *packageData, singleUse []SingleUseStruct) []RuleFinding {
+	singleUseSet := make(map[string]bool, len(singleUse))
+	for _, s := range singleUse {
+		singleUseSet[s.Name] = true
+	}
+	var findings []RuleFinding
+	findings = append(findings, findStructLifetimeFindings(fset, pkg, singleUseSet)...)
+	findings = append(findings, findOneShotNamedTypes(fset, pkg)...)
+	findings = append(findings, findInterfaceLifetimeFindings(fset, pkg)...)
+	return findings
+}
+
+func isExemptStructName(name string) bool {
+	return strings.HasSuffix(name, "Options") || strings.HasSuffix(name, "Config")
+}
+
+func countStructFields(st *ast.StructType) (int, bool) {
+	if st.Fields == nil {
+		return 0, false
+	}
+	count := 0
+	hasTag := false
+	for _, f := range st.Fields.List {
+		if f.Tag != nil && strings.Trim(f.Tag.Value, "`") != "" {
+			hasTag = true
+		}
+		if len(f.Names) == 0 {
+			count++
+		} else {
+			count += len(f.Names)
+		}
+	}
+	return count, hasTag
+}
+
+func findStructLifetimeFindings(fset *token.FileSet, pkg *packageData, singleUseSet map[string]bool) []RuleFinding {
+	constructions := countCompositeLitOwners(pkg)
+	callers := buildCallerSets(pkg)
+	var findings []RuleFinding
+	for _, item := range prodTypeDecls(pkg) {
+		st, ok := item.spec.Type.(*ast.StructType)
+		if !ok {
+			continue
+		}
+		if f, hit := evalStructLifetime(fset, item, st, pkg, singleUseSet, constructions, callers); hit {
+			findings = append(findings, f)
+		}
+	}
+	return findings
+}
+
+func evalStructLifetime(
+	fset *token.FileSet,
+	item prodTypeDecl,
+	st *ast.StructType,
+	pkg *packageData,
+	singleUseSet map[string]bool,
+	constructions map[string]map[string]bool,
+	callers map[string]map[string]bool,
+) (RuleFinding, bool) {
+	name := item.spec.Name.Name
+	fields, hasTag := countStructFields(st)
+	if hasTag || isExemptStructName(name) {
+		return RuleFinding{}, false
+	}
+	exported := ast.IsExported(name)
+	amber, red, scope := privateStructAmberFields, privateStructRedFields, "unexported"
+	if exported {
+		amber, red, scope = publicStructAmberFields, publicStructRedFields, "exported"
+	}
+	line := fset.Position(item.spec.Pos()).Line
+	if fields > red {
+		return RuleFinding{File: item.rel, Line: line, Rule: "type-lifetime", Message: fmt.Sprintf("%s struct %s has %d fields (max %d); split cohesive concerns", scope, name, fields, red), Source: "astcheck:type-lifetime", Severity: "error", Symbol: name, Value: fields}, true
+	}
+	if fields >= amber {
+		return RuleFinding{File: item.rel, Line: line, Rule: "type-lifetime", Message: fmt.Sprintf("%s struct %s has %d fields (approaching limit %d)", scope, name, fields, red), Source: "astcheck:type-lifetime", Severity: "advisory", Symbol: name, Value: fields}, true
+	}
+	if !exported && pkg.methodReceivers[name] == 0 && !singleUseSet[name] && isBreadthOneChain(name, pkg, constructions, callers) {
+		return RuleFinding{File: item.rel, Line: line, Rule: "type-lifetime", Message: fmt.Sprintf("unexported 0-method struct %s has breadth-1 lifetime (constructed in 1 func and only forwarded down a single-caller chain); pass values directly or add cohesive methods", name), Source: "astcheck:type-lifetime", Severity: "error", Symbol: name}, true
+	}
+	return RuleFinding{}, false
+}
+
+func countCompositeLitOwners(pkg *packageData) map[string]map[string]bool {
+	owners := make(map[string]map[string]bool)
+	for _, item := range prodFuncDecls(pkg) {
+		fnName := item.fn.Name.Name
+		ast.Inspect(item.fn.Body, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.CompositeLit); ok {
+				if id, ok := lit.Type.(*ast.Ident); ok {
+					addSetEntry(owners, id.Name, fnName)
+				}
+			}
+			return true
+		})
+	}
+	return owners
+}
+
+func buildCallerSets(pkg *packageData) map[string]map[string]bool {
+	callers := make(map[string]map[string]bool)
+	for _, item := range prodFuncDecls(pkg) {
+		fnName := item.fn.Name.Name
+		ast.Inspect(item.fn.Body, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if callee := calleeName(call.Fun); callee != "" && callee != fnName {
+					addSetEntry(callers, callee, fnName)
+				}
+			}
+			return true
+		})
+	}
+	return callers
+}
+
+func addSetEntry(m map[string]map[string]bool, key, val string) {
+	if m[key] == nil {
+		m[key] = make(map[string]bool)
+	}
+	m[key][val] = true
+}
+
+func isBreadthOneChain(
+	typeName string,
+	pkg *packageData,
+	constructions map[string]map[string]bool,
+	callers map[string]map[string]bool,
+) bool {
+	if pkg.varTypeRefs[typeName] > 0 || pkg.fieldTypeRefs[typeName] > 0 || len(constructions[typeName]) != 1 {
+		return false
+	}
+	consumers := funcsTakingParamType(pkg, typeName)
+	if len(consumers) < 2 {
+		return false
+	}
+	for _, fnName := range consumers {
+		if len(callers[fnName]) > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func funcsTakingParamType(pkg *packageData, typeName string) []string {
+	var out []string
+	for _, item := range prodFuncDecls(pkg) {
+		if item.fn.Type.Params != nil && paramListMentions(item.fn.Type.Params, typeName) {
+			out = append(out, item.fn.Name.Name)
+		}
+	}
+	return out
+}
+
+func paramListMentions(fields *ast.FieldList, typeName string) bool {
+	found := false
+	for _, f := range fields.List {
+		ast.Inspect(f.Type, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == typeName {
+				found = true
+				return false
+			}
+			return true
+		})
+	}
+	return found
+}
+
+func findOneShotNamedTypes(fset *token.FileSet, pkg *packageData) []RuleFinding {
+	enumTypes := collectConstTypedNames(pkg)
+	var findings []RuleFinding
+	for _, item := range prodTypeDecls(pkg) {
+		if !isOneShotNamedCandidate(item.spec, pkg, enumTypes) {
+			continue
+		}
+		name := item.spec.Name.Name
+		if countFuncsReferencingIdent(pkg, name) <= 1 {
+			findings = append(findings, RuleFinding{
+				File:     item.rel,
+				Line:     fset.Position(item.spec.Pos()).Line,
+				Rule:     "type-lifetime",
+				Message:  fmt.Sprintf("unexported 0-method named type %s is used in <= 1 function; use the underlying type directly or add cohesive methods", name),
+				Source:   "astcheck:type-lifetime",
+				Severity: "error",
+				Symbol:   name,
+			})
+		}
+	}
+	return findings
+}
+
+func isOneShotNamedCandidate(ts *ast.TypeSpec, pkg *packageData, enumTypes map[string]bool) bool {
+	name := ts.Name.Name
+	if ast.IsExported(name) || ts.Assign.IsValid() || pkg.methodReceivers[name] > 0 || enumTypes[name] {
+		return false
+	}
+	if _, isStruct := ts.Type.(*ast.StructType); isStruct {
+		return false
+	}
+	if _, isIface := ts.Type.(*ast.InterfaceType); isIface {
+		return false
+	}
+	return pkg.fieldTypeRefs[name] == 0 && pkg.varTypeRefs[name] == 0
+}
+
+func collectConstTypedNames(pkg *packageData) map[string]bool {
+	out := make(map[string]bool)
+	for _, pf := range pkg.prodFiles {
+		recordConstTypedInFile(pf.file, out)
+	}
+	return out
+}
+
+func recordConstTypedInFile(file *ast.File, out map[string]bool) {
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if ok && vs.Type != nil {
+				if id, ok := vs.Type.(*ast.Ident); ok {
+					out[id.Name] = true
+				}
+			}
+		}
+	}
+}
+
+func countFuncsReferencingIdent(pkg *packageData, name string) int {
+	count := 0
+	for _, item := range prodFuncDecls(pkg) {
+		if nodeMentionsIdent(item.fn, name) {
+			count++
+		}
+	}
+	return count
+}
+
+func nodeMentionsIdent(root ast.Node, name string) bool {
+	hit := false
+	ast.Inspect(root, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Name == name {
+			hit = true
+			return false
+		}
+		return true
+	})
+	return hit
+}
+
+func findInterfaceLifetimeFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
+	methodsByType := collectTypeMethodSets(pkg)
+	var findings []RuleFinding
+	for _, item := range prodTypeDecls(pkg) {
+		iface, ok := item.spec.Type.(*ast.InterfaceType)
+		if !ok || iface.Methods == nil || len(iface.Methods.List) == 0 {
+			continue
+		}
+		findings = append(findings, evalInterfaceLifetime(fset, item, iface, methodsByType)...)
+	}
+	return findings
+}
+
+func evalInterfaceLifetime(
+	fset *token.FileSet,
+	item prodTypeDecl,
+	iface *ast.InterfaceType,
+	methodsByType map[string]map[string]bool,
+) []RuleFinding {
+	req := interfaceMethodNames(iface)
+	if len(req) == 0 {
+		return nil
+	}
+	name := item.spec.Name.Name
+	exported := ast.IsExported(name)
+	maxMethods, scope := privateIfaceMaxMethods, "unexported"
+	if exported {
+		maxMethods, scope = publicIfaceMaxMethods, "exported"
+	}
+	line := fset.Position(item.spec.Pos()).Line
+	var out []RuleFinding
+	if len(req) > maxMethods {
+		out = append(out, RuleFinding{
+			File:     item.rel,
+			Line:     line,
+			Rule:     "type-lifetime",
+			Message:  fmt.Sprintf("%s interface %s has %d methods (target <= %d); prefer smaller composable interfaces", scope, name, len(req), maxMethods),
+			Source:   "astcheck:type-lifetime",
+			Severity: "advisory",
+			Symbol:   name + ":methods",
+			Value:    len(req),
+		})
+	}
+	if !exported {
+		if impls := countImplementingTypes(req, methodsByType); impls < 2 {
+			out = append(out, RuleFinding{
+				File:     item.rel,
+				Line:     line,
+				Rule:     "type-lifetime",
+				Message:  fmt.Sprintf("unexported interface %s has %d in-package implementation(s) (prod+tests); verify external impls or use the concrete type directly", name, impls),
+				Source:   "astcheck:type-lifetime",
+				Severity: "advisory",
+				Symbol:   name,
+			})
+		}
+	}
+	return out
+}
+
+func collectTypeMethodSets(pkg *packageData) map[string]map[string]bool {
+	out := make(map[string]map[string]bool)
+	allFiles := append([]parsedFile{}, pkg.prodFiles...)
+	allFiles = append(allFiles, pkg.testFiles...)
+	for _, pf := range allFiles {
+		recordMethodSetsInFile(pf.file, out)
+	}
+	return out
+}
+
+func recordMethodSetsInFile(file *ast.File, out map[string]map[string]bool) {
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+			continue
+		}
+		if recv := receiverBaseName(fn.Recv.List[0].Type); recv != "" {
+			addSetEntry(out, recv, fn.Name.Name)
+		}
+	}
+}
+
+func interfaceMethodNames(iface *ast.InterfaceType) []string {
+	var names []string
+	for _, field := range iface.Methods.List {
+		if len(field.Names) == 0 {
+			return nil
+		}
+		for _, n := range field.Names {
+			names = append(names, n.Name)
+		}
+	}
+	return names
+}
+
+func receiverBaseName(expr ast.Expr) string {
+	switch t := expr.(type) {
+	case *ast.StarExpr:
+		return receiverBaseName(t.X)
+	case *ast.Ident:
+		return t.Name
+	case *ast.IndexExpr:
+		return receiverBaseName(t.X)
+	case *ast.IndexListExpr:
+		return receiverBaseName(t.X)
+	}
+	return ""
+}
+
+func countImplementingTypes(required []string, methodsByType map[string]map[string]bool) int {
+	impls := 0
+	for _, methods := range methodsByType {
+		if implementsAll(required, methods) {
+			impls++
+		}
+	}
+	return impls
+}
+
+func implementsAll(required []string, methods map[string]bool) bool {
+	for _, req := range required {
+		if !methods[req] {
+			return false
+		}
+	}
+	return true
+}
+
+// --- Rule 4: redundant-receiver-param ---
+
+func findRedundantReceiverParamFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
+	fieldsByStruct := collectStructFieldTypes(pkg)
+	var findings []RuleFinding
+	for _, item := range prodFuncDecls(pkg) {
+		findings = append(findings, evalRedundantReceiverParams(fset, item, fieldsByStruct)...)
+	}
+	return findings
+}
+
+func evalRedundantReceiverParams(
+	fset *token.FileSet,
+	item prodFuncDecl,
+	fieldsByStruct map[string]map[string]string,
+) []RuleFinding {
+	fn := item.fn
+	if fn.Recv == nil || len(fn.Recv.List) == 0 || fn.Type.Params == nil || ast.IsExported(fn.Name.Name) {
+		return nil
+	}
+	recvField := fn.Recv.List[0]
+	recvType := receiverBaseName(recvField.Type)
+	structFields := fieldsByStruct[recvType]
+	if len(structFields) == 0 {
+		return nil
+	}
+	recvVar := ""
+	if len(recvField.Names) > 0 {
+		recvVar = recvField.Names[0].Name
+	}
+	assigned := collectAssignedRecvFields(fn.Body, recvVar)
+	var out []RuleFinding
+	for _, field := range fn.Type.Params.List {
+		ptype := types.ExprString(field.Type)
+		for _, pname := range field.Names {
+			if ftype, ok := structFields[pname.Name]; ok && ftype == ptype && !assigned[pname.Name] {
+				out = append(out, RuleFinding{
+					File:     item.rel,
+					Line:     fset.Position(fn.Pos()).Line,
+					Rule:     "redundant-receiver-param",
+					Message:  fmt.Sprintf("method (%s).%s takes param %q (%s) which already exists on %s", recvType, fn.Name.Name, pname.Name, ptype, recvType),
+					Source:   "astcheck:redundant-receiver-param",
+					Severity: "error",
+					Symbol:   recvType + "." + fn.Name.Name + ":" + pname.Name,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func collectStructFieldTypes(pkg *packageData) map[string]map[string]string {
+	out := make(map[string]map[string]string)
+	for _, item := range prodTypeDecls(pkg) {
+		st, ok := item.spec.Type.(*ast.StructType)
+		if !ok || st.Fields == nil {
+			continue
+		}
+		ftypes := make(map[string]string)
+		for _, f := range st.Fields.List {
+			tstr := types.ExprString(f.Type)
+			for _, name := range f.Names {
+				ftypes[name.Name] = tstr
+			}
+		}
+		out[item.spec.Name.Name] = ftypes
+	}
+	return out
+}
+
+func collectAssignedRecvFields(body *ast.BlockStmt, recvVar string) map[string]bool {
+	out := make(map[string]bool)
+	if recvVar == "" {
+		return out
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		recordRecvAssignments(assign.Lhs, recvVar, out)
+		return true
+	})
+	return out
+}
+
+func recordRecvAssignments(lhs []ast.Expr, recvVar string, out map[string]bool) {
+	for _, expr := range lhs {
+		sel, ok := expr.(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && id.Name == recvVar {
+			out[sel.Sel.Name] = true
+		}
+	}
+}
+
+// --- Rule 5: single-caller-leaf (commit-hint) ---
+
+func findSingleCallerLeafFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
+	callers := buildCallerSets(pkg)
+	var findings []RuleFinding
+	for _, item := range prodFuncDecls(pkg) {
+		fn := item.fn
+		if ast.IsExported(fn.Name.Name) || fn.Name.Name == "init" || len(callers[fn.Name.Name]) != 1 {
+			continue
+		}
+		startLine := fset.Position(fn.Pos()).Line
+		lines := fset.Position(fn.End()).Line - startLine + 1
+		if lines <= singleCallerLeafMaxLines && calcCyclomatic(fn.Body) <= singleCallerLeafMaxCyc {
+			findings = append(findings, RuleFinding{
+				File:     item.rel,
+				Line:     startLine,
+				Rule:     "single-caller-leaf",
+				Message:  fmt.Sprintf("unexported %s has 1 caller, %d lines, cyc <= %d; consider inlining instead of micro-slicing", fn.Name.Name, lines, singleCallerLeafMaxCyc),
+				Source:   "astcheck:single-caller-leaf",
+				Severity: "commit-hint",
+			})
+		}
+	}
+	return findings
+}
+
+// --- Rule 6: single-use-global (advisory, cheap literals only) ---
+
+func findSingleUseGlobalFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
+	var findings []RuleFinding
+	for _, pf := range pkg.prodFiles {
+		findings = append(findings, findSingleUseGlobalsInFile(fset, pf, pkg)...)
+	}
+	return findings
+}
+
+func findSingleUseGlobalsInFile(fset *token.FileSet, pf parsedFile, pkg *packageData) []RuleFinding {
+	var out []RuleFinding
+	for _, decl := range pf.file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			continue
+		}
+		out = append(out, evalGlobalVarSpecs(fset, pf.rel, gd.Specs, pkg)...)
+	}
+	return out
+}
+
+func evalGlobalVarSpecs(fset *token.FileSet, rel string, specs []ast.Spec, pkg *packageData) []RuleFinding {
+	var out []RuleFinding
+	for _, spec := range specs {
+		vs, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for idx, name := range vs.Names {
+			if ast.IsExported(name.Name) || name.Name == "_" || strings.HasPrefix(name.Name, "err") || !isCheapLiteralGlobal(vs, idx) {
+				continue
+			}
+			if countFuncsReferencingIdent(pkg, name.Name) == 1 {
+				out = append(out, RuleFinding{
+					File:     rel,
+					Line:     fset.Position(name.Pos()).Line,
+					Rule:     "single-use-global",
+					Message:  fmt.Sprintf("unexported package var %s is used in only 1 function; scope it locally", name.Name),
+					Source:   "astcheck:single-use-global",
+					Severity: "advisory",
+				})
+			}
+		}
+	}
+	return out
+}
+
+func isCheapLiteralGlobal(vs *ast.ValueSpec, idx int) bool {
+	if idx >= len(vs.Values) {
+		return false
+	}
+	switch v := vs.Values[idx].(type) {
+	case *ast.BasicLit:
+		return true
+	case *ast.Ident:
+		return v.Name == "true" || v.Name == "false"
+	}
+	return false
+}

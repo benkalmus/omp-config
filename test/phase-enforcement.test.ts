@@ -70,10 +70,12 @@ test("default config blocks Python wrapper findings", async () => {
 	}
 });
 
-test("explicit advisory config suppresses blocking findings", async () => {
-	const repo = initRepo({ "pkg/a/foo.py": "def helper(value):\n    return value\n" });
+test("explicit advisory config in HEAD suppresses blocking findings while uncommitted working-tree downgrade does not", async () => {
+	const repo = initRepo({
+		"pkg/a/foo.py": "def helper(value):\n    return value\n",
+		".omp-quality.json": JSON.stringify({ enforcement: "advisory", blockingCategories: [] }),
+	});
 	try {
-		writeRepoFile(repo, ".omp-quality.json", JSON.stringify({ enforcement: "advisory", blockingCategories: [] }));
 		stageRepoFile(repo, "pkg/a/foo.py", PASS_THROUGH_MODULE);
 		const { ctx, toolCall } = makeContext(repo);
 		const result = await toolCall(
@@ -83,5 +85,20 @@ test("explicit advisory config suppresses blocking findings", async () => {
 		assert.equal(result, undefined);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
+	}
+
+	// Uncommitted working-tree .omp-quality.json cannot self-downgrade enforcement.
+	const tamperRepo = initRepo({ "pkg/a/foo.py": "def helper(value):\n    return value\n" });
+	try {
+		writeRepoFile(tamperRepo, ".omp-quality.json", JSON.stringify({ enforcement: "advisory", blockingCategories: [] }));
+		stageRepoFile(tamperRepo, "pkg/a/foo.py", PASS_THROUGH_MODULE);
+		const { ctx, toolCall } = makeContext(tamperRepo);
+		const blocked = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'x'" } },
+			ctx,
+		)) as { block?: boolean };
+		assert.equal(blocked?.block, true);
+	} finally {
+		rmSync(tamperRepo, { recursive: true, force: true });
 	}
 });
