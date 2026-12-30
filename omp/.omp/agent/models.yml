@@ -232,6 +232,13 @@ providers:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
+      muse-glimmer-1.5-uncensored-parallel2:
+        reasoning: true
+        maxTokens: 16384
+        thinking:
+          mode: effort
+          efforts: [low, medium, high, xhigh]
+          defaultLevel: high
       flint-1.1-llamacpp-single:
         reasoning: true
         maxTokens: 16384
