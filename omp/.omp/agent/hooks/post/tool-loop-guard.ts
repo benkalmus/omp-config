@@ -5,10 +5,20 @@ export const IDENTICAL_CALL_LIMIT = 4;
 export const UNCHANGED_RESULT_LIMIT = 6;
 export const MAX_LOOP_RECOVERIES = 3;
 export const OBSERVATION_WINDOW = 20;
+export const READ_STREAK_DISCOVERY_LIMIT = 18;
+export const READ_STREAK_IMPL_LIMIT = 12;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
 const MUTATING_FILE_TOOLS: Record<string, boolean> = { edit: true, write: true };
+const READONLY_TOOLS = new Set(["read", "grep", "glob", "find", "lsp", "ast_grep"]);
+const READONLY_BASH_CMDS = new Set([
+	"find", "fd", "rg", "grep", "ls", "ag", "ack",
+	"cat", "sed", "head", "tail", "awk", "wc", "nl", "bat", "less", "more", "stat", "file", "tree", "cut",
+]);
+const READONLY_GIT_SUBCMDS = new Set([
+	"status", "diff", "log", "show", "blame", "grep", "branch", "rev-parse", "ls-files", "ls-tree",
+]);
 const RECOVERY_POLL_MS = 200;
 const RECOVERY_MAX_POLLS = 75;
 
@@ -28,6 +38,8 @@ interface GuardState {
 	blockedShapes: Set<string>;
 	recoveries: number;
 	pendingRecovery: string | null;
+	readStreak: number;
+	hasEdited: boolean;
 }
 
 interface ToolObservation {
@@ -40,6 +52,7 @@ interface ToolObservation {
 interface GuardDecision {
 	stop: boolean;
 	notice?: string;
+	nudge?: string;
 }
 
 interface SessionMessageLike {
@@ -61,6 +74,8 @@ export function createGuardState(): GuardState {
 		blockedShapes: new Set(),
 		recoveries: 0,
 		pendingRecovery: null,
+		readStreak: 0,
+		hasEdited: false,
 	};
 }
 
@@ -70,6 +85,8 @@ function resetRunState(state: GuardState): void {
 	state.blockedShapes.clear();
 	state.recoveries = 0;
 	state.pendingRecovery = null;
+	state.readStreak = 0;
+	state.hasEdited = false;
 }
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
@@ -123,18 +140,62 @@ function resultText(content: unknown): string {
 
 const SILENT_SUCCESS_OUTPUT = new Set(["", "(no output, exit code 0)"]);
 const READONLY_SEARCH_CMDS = new Set(["find", "fd", "rg", "grep", "ls", "ag", "ack"]);
+const BASH_MUTATION_RE = /(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete|-i|--in-place)(?:\s|$)|>/;
+
+function bashCommandOf(input: unknown): string {
+	return input && typeof input === "object" && "command" in input
+		? String((input as { command?: unknown }).command ?? "").trim()
+		: "";
+}
+
+function gitSubcommandOf(tokens: string[]): string {
+	for (let i = 1; i < tokens.length; i += 1) {
+		const tok = tokens[i];
+		if (tok === "-C" || tok === "--git-dir" || tok === "--work-tree") {
+			i += 1;
+			continue;
+		}
+		if (!tok.startsWith("-")) return tok;
+	}
+	return "";
+}
+
+export function isReadOnlyToolCall(toolName: string, input: unknown): boolean {
+	if (READONLY_TOOLS.has(toolName)) return true;
+	if (toolName !== "bash") return false;
+	const cmd = bashCommandOf(input);
+	if (!cmd || BASH_MUTATION_RE.test(cmd)) return false;
+	const firstSegment = cmd.replace(/^(?:cd\s+\S+\s*&&\s*)+/, "").trim();
+	const tokens = firstSegment.split(/\s+/);
+	const head = tokens[0] ?? "";
+	if (READONLY_BASH_CMDS.has(head)) return true;
+	return head === "git" && READONLY_GIT_SUBCMDS.has(gitSubcommandOf(tokens));
+}
+
+function updateReadStreak(state: GuardState, observation: ToolObservation): string | undefined {
+	if (MUTATING_FILE_TOOLS[observation.toolName]) {
+		state.hasEdited = true;
+		state.readStreak = 0;
+		return undefined;
+	}
+	if (!isReadOnlyToolCall(observation.toolName, observation.input)) {
+		state.readStreak = 0;
+		return undefined;
+	}
+	state.readStreak += 1;
+	const limit = state.hasEdited ? READ_STREAK_IMPL_LIMIT : READ_STREAK_DISCOVERY_LIMIT;
+	if (state.readStreak % limit !== 0) return undefined;
+	return `${GUARD_TAG} You have run ${state.readStreak} consecutive read-only calls. Pause and reason about your plan: choose your next concrete edit or verification step, or keep exploring if you still need specific context.`;
+}
 
 function isSilentBashSuccess(observation: ToolObservation, normalized: string): boolean {
 	if (observation.isError || observation.toolName !== "bash" || !SILENT_SUCCESS_OUTPUT.has(normalized)) {
 		return false;
 	}
-	const cmd =
-		observation.input && typeof observation.input === "object" && "command" in observation.input
-			? String(observation.input.command ?? "").trim()
-			: "";
+	const cmd = bashCommandOf(observation.input);
 	const firstToken = cmd.split(/\s+/, 1)[0] ?? "";
 	if (!READONLY_SEARCH_CMDS.has(firstToken)) return true;
-	return /(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete)(?:\s|$)|>/.test(cmd);
+	return BASH_MUTATION_RE.test(cmd);
 }
 
 function resultFingerprint(normalized: string, isError: boolean): string {
@@ -221,7 +282,13 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 		resultHash,
 		countsResult,
 	});
-	return detectLoop(state, observation.toolName, identicalKey, resultHash);
+	const loop = detectLoop(state, observation.toolName, identicalKey, resultHash);
+	if (loop.stop) {
+		state.readStreak = 0;
+		return loop;
+	}
+	const nudge = updateReadStreak(state, observation);
+	return nudge ? { stop: false, nudge } : loop;
 }
 
 function isBlockedCall(state: GuardState, toolName: string, input: unknown): boolean {
@@ -380,7 +447,10 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 			content: event.content,
 			isError: event.isError,
 		});
-		if (!decision.stop || !decision.notice) return;
+		if (!decision.stop) {
+			return decision.nudge ? { additionalContext: decision.nudge } : undefined;
+		}
+		if (!decision.notice) return;
 		const notice = stopLoop(ctx, decision.notice);
 		const noteBlock = { type: "text", text: `\n${notice}` };
 		const content = Array.isArray(event.content) ? [...event.content, noteBlock] : [noteBlock];
