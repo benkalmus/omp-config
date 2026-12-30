@@ -35,7 +35,7 @@ const GIT_COMMIT_ALL_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b[^\n]*(?:\s-[a
 const GIT_ADD_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*add\b/;
 const EVAL_COMMIT_RE = /\.commit\s*\(/;
 const LEADING_CD_RE = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*(?:&&|;|\n)/;
-const GIT_C_DIR_RE = /\bgit\s+-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))/;
+const GIT_C_DIR_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:-[A-Za-z]\s+\S+\s+)*commit\b/;
 const GIT_ADD_SEGMENT_RE = /\bgit\s+(?:-[A-Za-z]\s+\S+\s+)*add\s+([^&|;\n]+)/g;
 
 interface TouchedUnit {
