@@ -721,6 +721,7 @@ function buildUnitRequest(
 		repoRoot: fullCorpus ? snapshotRoot : repoRoot,
 		referenceRoot: fullCorpus ? snapshotRoot : undefined,
 		referenceCorpus: referenceConfig.corpus,
+		referenceConfig,
 	};
 }
 

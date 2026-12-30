@@ -441,10 +441,21 @@ function shrunkCallerNames(changed: FunctionChange[]): Set<string> {
 	return names;
 }
 
-function isPromotedMicroSlice(item: RuleFinding, shrunkCallers: Set<string>): boolean {
+function isNewlyAddedLeaf(item: RuleFinding, addedFunctions: FunctionMetric[]): boolean {
+	if (!item.symbol) return false;
+	const suffix = `.${item.symbol}`;
+	return addedFunctions.some(fn => fn.file === item.file && (fn.name === item.symbol || fn.name.endsWith(suffix)));
+}
+
+function isPromotedMicroSlice(
+	item: RuleFinding,
+	shrunkCallers: Set<string>,
+	addedFunctions: FunctionMetric[],
+): boolean {
 	if (item.rule !== "single-caller-leaf") return false;
 	if (!item.symbol || PURE_PREDICATE_RE.test(item.symbol)) return false;
-	return Boolean(item.caller && shrunkCallers.has(item.caller));
+	if (!item.caller || !shrunkCallers.has(item.caller)) return false;
+	return isNewlyAddedLeaf(item, addedFunctions);
 }
 
 function collectRuleGateFindings(
@@ -460,7 +471,7 @@ function collectRuleGateFindings(
 		added.filter(
 			item =>
 				(item.severity !== "advisory" && item.severity !== "commit-hint") ||
-				isPromotedMicroSlice(item, shrunkCallers),
+				isPromotedMicroSlice(item, shrunkCallers, diff.functions.added),
 		),
 	);
 	if (redRules.length > 0) {

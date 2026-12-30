@@ -713,3 +713,36 @@ test("quality-gate.ts real commit-hook blocks staged dup-code error in Go, Pytho
 		}
 	}
 });
+
+test("quality-gate.ts forwards HEAD .omp-quality.json dupInterfaces=false to per-package Go analysis", async () => {
+	const root = initRepo({
+		"go.mod": "module example.com/cfg\n\ngo 1.22\n",
+		".omp-quality.json": JSON.stringify({ dupInterfaces: false }),
+		"pkg/a.go": "package pkg\ntype storeA interface { Get(id string) error; Put(id string) error }\nfunc useA(s storeA) error { _ = s.Get(\"x\"); return s.Put(\"x\") }\n",
+		"pkg/a_test.go": "package pkg\nimport \"testing\"\nfunc TestStore(t *testing.T) { _ = useA }\n",
+	});
+	try {
+		stageRepoFile(
+			root,
+			"pkg/a.go",
+			"package pkg\ntype storeA interface { Get(id string) error; Put(id string) error }\ntype storeB interface { Get(id string) error; Put(id string) error }\nfunc useA(s storeA) error { _ = s.Get(\"x\"); return s.Put(\"x\") }\nfunc useB(s storeB) error { _ = s.Put(\"y\"); return s.Get(\"y\") }\n",
+		);
+		stageRepoFile(
+			root,
+			"pkg/a_test.go",
+			"package pkg\nimport \"testing\"\nfunc TestStore(t *testing.T) { _ = useA }\nfunc TestStoreB(t *testing.T) { _ = useB }\n",
+		);
+		const { pi, handlers } = makePi({ astcheck: (args, cwd) => runCommand(cwd || root, "astcheck", args) });
+		qualityGate(pi as never);
+		const onToolCall = handlers.get("tool_call");
+		assert.ok(onToolCall, "tool_call handler registered");
+		const res = (await onToolCall(
+			{ toolName: "bash", input: { command: `git -C "${root}" commit -m "feat: add second store interface"` } },
+			{ cwd: root, hasUI: false },
+		)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(res?.block ?? false, false, `expected dupInterfaces=false to allow duplicate interface, got=${JSON.stringify(res)}`);
+		assert.doesNotMatch(res?.reason ?? "", /duplicate-interface|dup-code/);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
