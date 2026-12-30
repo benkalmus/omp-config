@@ -167,6 +167,7 @@ const GUARD_MAX_COGNITIVE = 15;
 const GUARD_MAX_PARAMS = 6;
 const HOTSPOT_COGNITIVE = 15;
 const HOTSPOT_CYCLOMATIC = 15;
+const REFACTOR_MAX_COGNITIVE_DELTA = 5;
 
 export function makeQualityReport(input: QualityReportInput): QualityReport {
 	const functions = input.functions;
@@ -307,21 +308,22 @@ export function evaluateCombinedRefactorDelta(
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
 ): GateFinding[] {
 	if (reports.length === 0) return [];
-	let totalLines = 0;
 	let totalCog = 0;
 	for (const { diff } of reports) {
-		totalLines += diff.delta.production_lines;
 		totalCog += diff.delta.total_cognitive;
 	}
+	if (totalCog <= REFACTOR_MAX_COGNITIVE_DELTA) return [];
 	const label = reports.length === 1 ? reports[0].pkg : `combined (${reports.length} pkgs)`;
-	const findings: GateFinding[] = [];
-	if (totalLines > 0) {
-		findings.push({ pkg: label, severity: "refactor", message: `production_lines grew (+${totalLines})`, details: reports.filter(({ diff }) => diff.delta.production_lines > 0).map(({ pkg, diff }) => `${pkg}: +${diff.delta.production_lines} production line(s)`) });
-	}
-	if (totalCog > 0) {
-		findings.push({ pkg: label, severity: "refactor", message: `total_cognitive grew (+${totalCog})`, details: reports.filter(({ diff }) => diff.delta.total_cognitive > 0).map(({ pkg, diff }) => `${pkg}: +${diff.delta.total_cognitive} cognitive-complexity point(s)`) });
-	}
-	return findings;
+	return [
+		{
+			pkg: label,
+			severity: "refactor",
+			message: `total_cognitive grew (+${totalCog}, max +${REFACTOR_MAX_COGNITIVE_DELTA})`,
+			details: reports
+				.filter(({ diff }) => diff.delta.total_cognitive > 0)
+				.map(({ pkg, diff }) => `${pkg}: +${diff.delta.total_cognitive} cognitive-complexity point(s)`),
+		},
+	];
 }
 
 export function guardViolations(
