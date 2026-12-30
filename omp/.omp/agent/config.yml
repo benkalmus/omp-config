@@ -121,7 +121,8 @@ compaction:
     "openrouter/~deepseek/deepseek-v4*": "50%"
     "deepseek/deepseek-v4*": "50%"
   idleEnabled: false
-  asyncEnabled: true
+  # Local models struggle in parallel; serial compaction is faster.
+  asyncEnabled: false
   autoContinue: true
 display:
   collapseCompacted: false
