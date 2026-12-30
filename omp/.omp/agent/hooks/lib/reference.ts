@@ -12,6 +12,9 @@ export interface QualityReferenceConfig {
 	blockingCategories: string[];
 	testSkipWrappers: string[];
 	analysisTimeoutMs: number;
+	dupInterfaces: boolean;
+	dupConfigs: boolean;
+	dupInterfaceExcludeDirs: string[];
 }
 
 const CONFIG_FILES = [".omp-quality.json"];
@@ -58,6 +61,9 @@ export function defaultReferenceConfig(): QualityReferenceConfig {
 		],
 		testSkipWrappers: [],
 		analysisTimeoutMs: 30_000,
+		dupInterfaces: true,
+		dupConfigs: false,
+		dupInterfaceExcludeDirs: [],
 	};
 }
 
@@ -87,6 +93,9 @@ export function parseReferenceConfig(raw: Record<string, unknown>): QualityRefer
 	config.testSkipWrappers = stringList(raw.testSkipWrappers);
 	const timeout = analysisTimeout(raw.analysisTimeoutMs);
 	if (timeout !== undefined) config.analysisTimeoutMs = timeout;
+	if (typeof raw.dupInterfaces === "boolean") config.dupInterfaces = raw.dupInterfaces;
+	if (typeof raw.dupConfigs === "boolean") config.dupConfigs = raw.dupConfigs;
+	if (raw.dupInterfaceExcludeDirs !== undefined) config.dupInterfaceExcludeDirs = stringList(raw.dupInterfaceExcludeDirs);
 	return config;
 }
 

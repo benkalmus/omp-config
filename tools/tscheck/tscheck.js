@@ -1560,7 +1560,7 @@ function buildReport(options) {
   checkAnalysisTimeout(options.timeoutMs || 0);
   const singleUse = collectSingleUse(modules, productionModules).map((hit) => ({ ...hit, file: stripUnit(hit.file) }));
 
-  const ruleFindings = collectDesignRuleFindings(modules, productionModules, reportedModules, stripUnit);
+  const ruleFindings = collectDesignRuleFindings(modules, productionModules, reportedModules, stripUnit, options);
   const summary = buildSummary(functions, singleUse, productionLines, suppressions, testSkips, deadPrivate, modules);
   return {
     summary,
@@ -2040,7 +2040,225 @@ function collectTsLargeStringLiterals(modules, reportedMods, stripUnit) {
   return findings;
 }
 
-function collectDesignRuleFindings(modules, productionModules, reportedModules, stripUnit) {
+const TS_DUP_NOISE = new Set(["log", "warn", "error", "push", "map", "filter", "join", "trim", "slice", "includes", "startsWith", "endsWith", "toLowerCase", "toUpperCase", "keys", "values", "entries", "from"]);
+const TS_META_FIELDS = new Set(["name", "file", "line", "id"]);
+
+function tsDupTokenize(body) {
+  const toks = [];
+  const callees = new Set();
+  const walk = (n) => {
+    if (ts.isIfStatement(n)) toks.push("IF");
+    else if (isTsLoopNode(n)) toks.push("LOOP");
+    else if (ts.isReturnStatement(n)) toks.push("RET");
+    else if (ts.isCallExpression(n)) {
+      const c = tsCalleeName(n.expression);
+      if (c && !TS_DUP_NOISE.has(c)) {
+        toks.push("CALL:" + c);
+        callees.add(c);
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(body);
+  return { toks, callees };
+}
+
+function tsNgrams(toks, n) {
+  const out = new Set();
+  if (toks.length < n) {
+    if (toks.length > 0) out.add(toks.join("|"));
+    return out;
+  }
+  for (let i = 0; i <= toks.length - n; i++) out.add(toks.slice(i, i + n).join("|"));
+  return out;
+}
+
+function tsSetStats(a, b) {
+  if (a.size === 0 || b.size === 0) return { jaccard: 0, overlap: 0, inter: 0 };
+  let inter = 0;
+  for (const k of a) if (b.has(k)) inter++;
+  return { jaccard: inter / (a.size + b.size - inter), overlap: inter / Math.min(a.size, b.size), inter };
+}
+
+const TS_BODY_PRINTER = ts.createPrinter({ removeComments: true });
+
+function makeTsDupFinding(file, line, sevSig, symA, symB, message) {
+  const [severity, signal] = sevSig.split(":");
+  const pair = [symA, symB].sort();
+  return { file, line, rule: "dup-code", message, source: `tscheck:dup-code:${signal}`, severity, symbol: `pair:${pair[0]}|${pair[1]}`, value: severity === "error" ? 2 : 1 };
+}
+
+function tsExactBody(body, sf) {
+  const stmts = body.statements;
+  if (!stmts || stmts.length === 0) return "";
+  const printed = TS_BODY_PRINTER.printNode(ts.EmitHint.Unspecified, body, sf);
+  const norm = printed.replace(/\s+/g, " ").trim();
+  const nonWs = norm.replace(/ /g, "").length;
+  if (stmts.length < 2 && nonWs < 40) return "";
+  return norm;
+}
+
+function buildTsDupFuncProfile(stmt, sf, file) {
+  if (!ts.isFunctionDeclaration(stmt) || !stmt.name || !stmt.body) return null;
+  const { toks, callees } = tsDupTokenize(stmt.body);
+  const exactBody = tsExactBody(stmt.body, sf);
+  if (toks.length < 4 && !exactBody) return null;
+  const grams = toks.length >= 4 ? tsNgrams(toks, 3) : new Set();
+  const line = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
+  return { file, line, name: stmt.name.text, grams, callees, exactBody };
+}
+
+function indexTsDupFuncs(prodMods, stripUnit) {
+  const profiles = [];
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    const sf = mod.sourceFile;
+    for (const stmt of sf.statements) {
+      const profile = buildTsDupFuncProfile(stmt, sf, file);
+      if (profile) profiles.push(profile);
+    }
+  }
+  return profiles;
+}
+
+function evalTsFuncPair(a, b) {
+  if (a.exactBody && a.exactBody === b.exactBody) {
+    return makeTsDupFinding(a.file, a.line, "error:A-exact", a.name, b.name, `exact duplicate function body: ${a.name} (${a.file}) and ${b.name} (${b.file})`);
+  }
+  if (a.grams.size === 0 || b.grams.size === 0) return null;
+  const tStat = tsSetStats(a.grams, b.grams);
+  if (tStat.jaccard >= 0.45 && tsSetStats(a.callees, b.callees).inter >= 1) {
+    return makeTsDupFinding(a.file, a.line, "advisory:A-whole", a.name, b.name, `duplicated function logic: ${a.name} (${a.file}) and ${b.name} (${b.file}) share 3-gram jaccard=${tStat.jaccard.toFixed(2)}`);
+  }
+  return null;
+}
+
+function collectTsDupFuncs(prodMods, reportedAll, stripUnit) {
+  const profiles = indexTsDupFuncs(prodMods, stripUnit);
+  const out = [];
+  for (let i = 0; i < profiles.length; i++) {
+    for (let j = i + 1; j < profiles.length; j++) {
+      const a = profiles[i], b = profiles[j];
+      if (!reportedAll.has(a.file) && !reportedAll.has(b.file)) continue;
+      const hit = evalTsFuncPair(a, b);
+      if (hit) out.push(hit);
+    }
+  }
+  return out;
+}
+
+function classifyTsInterfaceEntry(stmt, sf, file, line) {
+  const methods = new Set(), fields = new Set();
+  for (const m of stmt.members) {
+    if (ts.isMethodSignature(m) && ts.isIdentifier(m.name)) methods.add(m.name.text);
+    else if (ts.isPropertySignature(m) && ts.isIdentifier(m.name)) fields.add(m.name.text);
+  }
+  const kind = methods.size >= 2 ? "iface" : /(Config|Options|Request|Response)$/.test(stmt.name.text) ? "config" : "struct";
+  return { file, line, name: stmt.name.text, kind, fields, methods };
+}
+
+function collectTsClassMembers(members) {
+  const fields = new Set(), methods = new Set();
+  for (const m of members) {
+    if (!m.name || !ts.isIdentifier(m.name)) continue;
+    if (ts.isPropertyDeclaration(m)) fields.add(m.name.text);
+    else if (ts.isMethodDeclaration(m)) methods.add(m.name.text);
+  }
+  return { fields, methods };
+}
+
+function classifyTsClassEntry(stmt, file, line, isTest, isTd) {
+  const isMock = isTd && /(mock|fake|stub)/i.test(stmt.name.text);
+  if (isTest && !isMock) return null;
+  const { fields, methods } = collectTsClassMembers(stmt.members);
+  const kind = isMock ? "mock" : stmt.name.text.endsWith("Error") ? "error" : "struct";
+  return { file, line, name: stmt.name.text, kind, fields, methods };
+}
+
+function classifyTsTypeEntry(stmt, sf, file, isTest, isTd) {
+  const line = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
+  if (ts.isEnumDeclaration(stmt) && !isTest) {
+    const vals = new Set(stmt.members.map((m) => (m.initializer && ts.isStringLiteral(m.initializer) ? m.initializer.text.toLowerCase() : m.name.getText(sf).toLowerCase())));
+    return { file, line, name: stmt.name.text, kind: "enum", fields: vals, methods: new Set() };
+  }
+  if (ts.isInterfaceDeclaration(stmt) && !isTest) return classifyTsInterfaceEntry(stmt, sf, file, line);
+  if (ts.isClassDeclaration(stmt) && stmt.name) return classifyTsClassEntry(stmt, file, line, isTest, isTd);
+  return null;
+}
+
+function evalTsFieldPair(a, b) {
+  const nonMeta = [...a.fields].filter((k) => b.fields.has(k) && !TS_META_FIELDS.has(k)).length;
+  const st = tsSetStats(a.fields, b.fields);
+  if (nonMeta < 2 || st.jaccard < 0.60) return null;
+  const sig = a.kind === "error" ? "error:C-error" : "error:C-struct";
+  return makeTsDupFinding(a.file, a.line, sig, a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share field jaccard=${st.jaccard.toFixed(2)}`);
+}
+
+function isTsIfaceExcluded(file, relFile, prefixes) {
+  for (const p of prefixes) {
+    if (file === p || file.startsWith(`${p}/`) || relFile === p || relFile.startsWith(`${p}/`)) return true;
+  }
+  return false;
+}
+
+function filterTsDupTypeEntries(entries, dupOpts) {
+  const out = [];
+  for (const e of entries) {
+    if (e.kind === "config" && !dupOpts.dupConfigs) continue;
+    if (e.kind === "iface" && (!dupOpts.dupInterfaces || isTsIfaceExcluded(e.file, e.relFile, dupOpts.dupIfaceExclude))) continue;
+    out.push(e.kind === "config" ? { ...e, kind: "struct" } : e);
+  }
+  return out;
+}
+
+function evalTsTypePair(a, b) {
+  if (a.kind !== b.kind) return null;
+  if (a.kind === "iface" || a.kind === "mock") {
+    const st = tsSetStats(a.methods, b.methods);
+    if (st.overlap < 0.70 || st.inter < 2) return null;
+    return makeTsDupFinding(a.file, a.line, a.kind === "iface" ? "error:C-iface" : "error:C-mock", a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} methods`);
+  }
+  if (a.kind === "enum") {
+    const st = tsSetStats(a.fields, b.fields);
+    if (st.overlap < 0.70 || st.inter < 2) return null;
+    return makeTsDupFinding(a.file, a.line, "error:C-enum", a.name, b.name, `duplicated enum: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} values`);
+  }
+  return evalTsFieldPair(a, b);
+}
+
+function indexTsDupTypes(modules, stripUnit) {
+  const entries = [];
+  for (const mod of modules) {
+    const file = stripUnit(mod.relFile);
+    const isTest = isTestFile(mod.relFile);
+    const isTd = isTest || file.includes("testutils") || file.includes("testhelpers");
+    for (const stmt of mod.sourceFile.statements) {
+      const entry = classifyTsTypeEntry(stmt, mod.sourceFile, file, isTest, isTd);
+      if (entry) entries.push({ ...entry, relFile: mod.relFile });
+    }
+  }
+  return entries;
+}
+
+function collectTsDupTypes(modules, reportedAll, stripUnit, dupOpts) {
+  const entries = filterTsDupTypeEntries(indexTsDupTypes(modules, stripUnit), dupOpts);
+  const out = [];
+  for (let i = 0; i < entries.length; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      if (!reportedAll.has(entries[i].file) && !reportedAll.has(entries[j].file)) continue;
+      const hit = evalTsTypePair(entries[i], entries[j]);
+      if (hit) out.push(hit);
+    }
+  }
+  return out;
+}
+
+function collectTsDupCodeFindings(modules, prodMods, reportedMods, stripUnit, dupOpts) {
+  const reportedAll = new Set(reportedMods.map((m) => stripUnit(m.relFile)));
+  return [...collectTsDupFuncs(prodMods, reportedAll, stripUnit), ...collectTsDupTypes(modules, reportedAll, stripUnit, dupOpts)];
+}
+
+function collectDesignRuleFindings(modules, productionModules, reportedModules, stripUnit, dupOpts) {
   const reportedSet = new Set(productionModules.map((m) => stripUnit(m.relFile)));
   const prodMods = modules.filter((m) => !isTestFile(m.relFile));
   const findings = [
@@ -2051,6 +2269,7 @@ function collectDesignRuleFindings(modules, productionModules, reportedModules, 
     ...collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit),
     ...collectTsSingleUseGlobals(prodMods, reportedSet, stripUnit),
     ...collectTsLargeStringLiterals(modules, reportedModules, stripUnit),
+    ...collectTsDupCodeFindings(modules, prodMods, reportedModules, stripUnit, dupOpts),
   ];
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
   return findings;
@@ -2075,26 +2294,62 @@ function parseTimeoutOption(args, opts) {
   opts.timeoutMs = value;
 }
 
+function parseBoolFlag(name, raw) {
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  throw new Error(`${name} must be true or false, got "${raw}"`);
+}
+
+function splitExcludePrefixes(raw) {
+  return String(raw || "")
+    .split(",")
+    .map((s) => s.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, ""))
+    .filter(Boolean);
+}
+
+function readFlagValue(arg, args, prefix) {
+  return arg.startsWith(`${prefix}=`) ? arg.slice(prefix.length + 1) : args.shift();
+}
+
+function applyDupArg(arg, args, opts) {
+  if (arg === "-dup-interfaces" || arg.startsWith("-dup-interfaces=")) {
+    opts.dupInterfaces = parseBoolFlag("-dup-interfaces", readFlagValue(arg, args, "-dup-interfaces"));
+    return true;
+  }
+  if (arg === "-dup-configs" || arg.startsWith("-dup-configs=")) {
+    opts.dupConfigs = parseBoolFlag("-dup-configs", readFlagValue(arg, args, "-dup-configs"));
+    return true;
+  }
+  if (arg === "-dup-iface-exclude" || arg.startsWith("-dup-iface-exclude=")) {
+    opts.dupIfaceExclude.push(...splitExcludePrefixes(readFlagValue(arg, args, "-dup-iface-exclude")));
+    return true;
+  }
+  return false;
+}
+
+const SPECIAL_ARG_HANDLERS = {
+  "-reference-roots": (args, opts) => parseListOption(args, opts, "referenceRoots"),
+  "-test-skip-wrappers": (args, opts) => parseListOption(args, opts, "testSkipWrappers"),
+  "-diff": (args, opts) => parseDiffOption(args, opts),
+  "-timeout-ms": (args, opts) => parseTimeoutOption(args, opts),
+  "--version": () => { console.log(`tscheck ${VERSION}`); process.exit(0); },
+  "-version": () => { console.log(`tscheck ${VERSION}`); process.exit(0); },
+  "-h": () => { printUsage(); process.exit(0); },
+  "-help": () => { printUsage(); process.exit(0); },
+  "--help": () => { printUsage(); process.exit(0); },
+};
+
 function applyArg(arg, args, opts) {
   if (VALUE_FLAGS[arg]) { opts[VALUE_FLAGS[arg]] = args.shift(); return; }
   if (SIMPLE_FLAGS[arg]) { opts[SIMPLE_FLAGS[arg]] = true; return; }
-  if (arg === "-reference-roots") { parseListOption(args, opts, "referenceRoots"); return; }
-  if (arg === "-test-skip-wrappers") { parseListOption(args, opts, "testSkipWrappers"); return; }
-  if (arg === "-diff") { parseDiffOption(args, opts); return; }
-  if (arg === "-timeout-ms") { parseTimeoutOption(args, opts); return; }
-  if (arg === "--version" || arg === "-version") {
-    console.log(`tscheck ${VERSION}`);
-    process.exit(0);
-  }
-  if (arg === "-h" || arg === "-help" || arg === "--help") {
-    printUsage();
-    process.exit(0);
-  }
+  if (applyDupArg(arg, args, opts)) return;
+  const handler = SPECIAL_ARG_HANDLERS[arg];
+  if (handler) { handler(args, opts); return; }
   throw new Error(`unknown option: ${arg}`);
 }
 
 function parseArgs(argv) {
-  const opts = { dir: ".", unit: ".", file: "", referenceRoots: [], testSkipWrappers: [], reference: "unit", shallow: false, diff: false, staged: false, root: null, underscorePrivate: false, timeoutMs: 0 };
+  const opts = { dir: ".", unit: ".", file: "", referenceRoots: [], testSkipWrappers: [], reference: "unit", shallow: false, diff: false, staged: false, root: null, underscorePrivate: false, timeoutMs: 0, dupInterfaces: true, dupConfigs: false, dupIfaceExclude: [] };
   const args = [...argv];
   while (args.length) applyArg(args.shift(), args, opts);
   if (!["unit", "package", "repo"].includes(opts.reference)) {
@@ -2118,6 +2373,9 @@ Usage: tscheck [options]
   -staged                 limit reported files to staged changes
   -root <entry>           accepted for future reference compression
   -underscore-private     treat leading-underscore names as private (TS opt-in)
+  -dup-interfaces <bool>  check duplicate interfaces (default true)
+  -dup-configs <bool>     check duplicate config/options structs (default false)
+  -dup-iface-exclude <p>  comma-separated dir prefixes excluded from interface dup check
   --version               print version
 `);
 }

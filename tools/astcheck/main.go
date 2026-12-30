@@ -142,7 +142,15 @@ func main() {
 	shallow := flag.Bool("shallow", false, "analyze only Go files directly in -dir without recursing into subdirectories")
 	diffBase := flag.String("diff", "", "optional git revision (e.g. HEAD) to diff current metrics against")
 	staged := flag.Bool("staged", false, "when used with -diff, compare the git index (staged tree) instead of the working tree")
+	dupInterfaces := flag.Bool("dup-interfaces", true, "detect overlapping interfaces across analyzed packages")
+	dupConfigs := flag.Bool("dup-configs", false, "detect overlapping *Config/*Options/*Request/*Response structs")
+	dupIfaceExclude := flag.String("dup-iface-exclude", "", "comma-separated relative path prefixes excluded from interface duplication checks")
 	flag.Parse()
+	activeDupOptions = dupOptions{
+		checkInterfaces:  *dupInterfaces,
+		checkConfigs:     *dupConfigs,
+		ifaceExcludeDirs: splitNonEmpty(*dupIfaceExclude),
+	}
 
 	var payload any
 	var err error
@@ -212,10 +220,26 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 			pkgImports[dir] = imps
 		}
 	}
+	ruleFindings = append(ruleFindings, collectDupRuleFindings(st.fset, st.packages, activeDupOptions)...)
 	if len(pkgImports) > 0 {
 		st.report.PackageImports = pkgImports
 	}
 	return functions, singleUse, deadSyms, ruleFindings, rootMatches
+}
+
+var activeDupOptions = dupOptions{checkInterfaces: true}
+
+func splitNonEmpty(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUseStruct, deadSyms []DeadSymbol, ruleFindings []RuleFinding, normFilter string) {

@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { posix } from "node:path";
-import type { LanguageAdapter, AnalyzeRequest, SnapshotSettings } from "../adapters.ts";
+import { normalizePath, type LanguageAdapter, type AnalyzeRequest, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
 import {
 	AnalysisError,
 	makeQualityReport,
@@ -15,21 +15,6 @@ import {
 
 const IGNORE_SEGMENTS = [".git", "vendor", "node_modules", "testdata"];
 
-interface RawFuncMetric {
-	file: string;
-	name: string;
-	line: number;
-	cyclomatic?: number;
-	cognitive?: number;
-	param_count?: number;
-	exported?: boolean;
-	pass_through?: boolean;
-	max_depth?: number;
-	callees?: number;
-	call_depth?: number;
-	closures?: number;
-}
-
 interface RawSingleUse {
 	file: string;
 	line: number;
@@ -43,27 +28,10 @@ interface RawSpacedSubtest {
 	name: string;
 }
 
-interface RawDirective {
-	file: string;
-	line: number;
-	text: string;
-}
-
 interface RawSymbol {
 	file: string;
 	line: number;
 	name: string;
-}
-
-interface RawRuleFinding {
-	file: string;
-	line: number;
-	rule: string;
-	message: string;
-	source?: string;
-	severity?: "error" | "advisory" | "commit-hint";
-	symbol?: string;
-	value?: number;
 }
 
 interface RawReport {
@@ -71,14 +39,10 @@ interface RawReport {
 	functions?: RawFuncMetric[];
 	single_use_structs?: RawSingleUse[];
 	spaced_subtests?: RawSpacedSubtest[];
-	nolints?: RawDirective[];
-	test_skips?: RawDirective[];
+	nolints?: DirectiveItem[];
+	test_skips?: DirectiveItem[];
 	dead_unexported?: RawSymbol[];
-	rule_findings?: RawRuleFinding[];
-}
-
-function normalizePath(path: string): string {
-	return path.replace(/\\/g, "/").replace(/^\.\//, "");
+	rule_findings?: RuleFinding[];
 }
 
 const goAdapter: LanguageAdapter = {
@@ -119,6 +83,13 @@ const goAdapter: LanguageAdapter = {
 
 	async analyze(pi: ExtensionAPI, req: AnalyzeRequest): Promise<QualityReport> {
 		const args = ["-dir", req.unitDir, "-shallow"];
+		if (req.referenceConfig) {
+			args.push(`-dup-interfaces=${req.referenceConfig.dupInterfaces}`);
+			args.push(`-dup-configs=${req.referenceConfig.dupConfigs}`);
+			if (req.referenceConfig.dupInterfaceExcludeDirs.length > 0) {
+				args.push("-dup-iface-exclude", req.referenceConfig.dupInterfaceExcludeDirs.join(","));
+			}
+		}
 		if (req.fileFilter) args.push("-file", req.fileFilter);
 		let res: { code: number; stdout: string; stderr?: string };
 		try {

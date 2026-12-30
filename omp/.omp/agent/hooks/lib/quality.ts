@@ -120,17 +120,10 @@ export interface QualityReport {
 	ruleFindings: RuleFinding[];
 }
 
-export interface QualityReportInput {
+export type QualityReportInput = Omit<QualityReport, "summary" | "ruleFindings"> & {
 	productionLines: number;
-	metadata?: AnalyzerMetadata;
-	functions: FunctionMetric[];
-	singleUse: SingleUseItem[];
-	spacedSubtests: SubtestItem[];
-	suppressions: DirectiveItem[];
-	testSkips: DirectiveItem[];
-	deadPrivate: SymbolItem[];
 	ruleFindings?: RuleFinding[];
-}
+};
 
 export interface DeltaSummary {
 	production_lines: number;
@@ -245,8 +238,8 @@ export function diffReports(before: QualityReport, after: QualityReport): Qualit
 		},
 		added_suppressions: diffDirectives(before.suppressions, after.suppressions),
 		added_test_skips: diffDirectives(before.testSkips, after.testSkips),
-		added_dead_private: diffDeadPrivate(before.deadPrivate, after.deadPrivate),
-		added_single_use: diffSingleUse(before.singleUse, after.singleUse),
+		added_dead_private: diffFileNamedItems(before.deadPrivate, after.deadPrivate),
+		added_single_use: diffFileNamedItems(before.singleUse, after.singleUse),
 		added_spaced_subtests: diffSubtests(before.spacedSubtests, after.spacedSubtests),
 		added_rule_findings: diffRuleFindings(before.ruleFindings, after.ruleFindings),
 		functions: diffFunctions(before.functions, after.functions),
@@ -532,17 +525,13 @@ function diffDirectives(before: DirectiveItem[], after: DirectiveItem[]): Direct
 	return added;
 }
 
-function diffDeadPrivate(before: SymbolItem[], after: SymbolItem[]): SymbolItem[] {
-	const prev = new Set(before.map(item => `${item.file}:${item.name}`));
-	return after.filter(item => !prev.has(`${item.file}:${item.name}`));
-}
-
-function diffSingleUse(before: SingleUseItem[], after: SingleUseItem[]): SingleUseItem[] {
+function diffFileNamedItems<T extends { file: string; name: string }>(before: T[], after: T[]): T[] {
 	const prev = new Set(before.map(item => `${item.file}:${item.name}`));
 	return after.filter(item => !prev.has(`${item.file}:${item.name}`));
 }
 
 function ruleFindingKey(item: RuleFinding): string {
+	if (item.rule === "dup-code" && item.symbol) return `${item.rule}|${item.symbol}`;
 	if (item.symbol) return `${item.file}|${item.rule}|${item.symbol}`;
 	return `${item.file}|${item.rule}|${item.message}`;
 }
@@ -590,32 +579,41 @@ function diffSubtests(before: SubtestItem[], after: SubtestItem[]): SubtestItem[
 	return added;
 }
 
+function functionChanged(prev: FunctionMetric, fn: FunctionMetric): boolean {
+	return (
+		prev.cyclomatic !== fn.cyclomatic ||
+		prev.cognitive !== fn.cognitive ||
+		prev.paramCount !== fn.paramCount ||
+		prev.passThrough !== fn.passThrough ||
+		prev.exported !== fn.exported ||
+		prev.line !== fn.line
+	);
+}
+
 function diffFunctions(
 	before: FunctionMetric[],
 	after: FunctionMetric[],
 ): QualityDelta["functions"] {
-	const beforeMap = new Map(before.map(fn => [functionKey(fn), fn]));
-	const afterKeys = new Set(after.map(functionKey));
+	const beforeLists = new Map<string, FunctionMetric[]>();
+	for (const fn of before) {
+		const key = functionKey(fn);
+		const list = beforeLists.get(key) ?? [];
+		list.push(fn);
+		beforeLists.set(key, list);
+	}
 	const added: FunctionMetric[] = [];
 	const changed: FunctionChange[] = [];
 	for (const fn of after) {
-		const prev = beforeMap.get(functionKey(fn));
+		const list = beforeLists.get(functionKey(fn));
+		const prev = list?.shift();
 		if (!prev) {
 			added.push(fn);
 			continue;
 		}
-		if (
-			prev.cyclomatic !== fn.cyclomatic ||
-			prev.cognitive !== fn.cognitive ||
-			prev.paramCount !== fn.paramCount ||
-			prev.passThrough !== fn.passThrough ||
-			prev.exported !== fn.exported ||
-			prev.line !== fn.line
-		) {
-			changed.push({ before: prev, after: fn });
-		}
+		if (functionChanged(prev, fn)) changed.push({ before: prev, after: fn });
 	}
-	const removed = before.filter(fn => !afterKeys.has(functionKey(fn)));
+	const removed: FunctionMetric[] = [];
+	for (const list of beforeLists.values()) removed.push(...list);
 	return { added, removed, changed };
 }
 

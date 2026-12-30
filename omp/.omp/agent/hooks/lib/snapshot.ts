@@ -2,20 +2,16 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { SnapshotSettings } from "./adapters.ts";
 
 export type SnapshotSource =
 	| { kind: "rev"; rev: string }
 	| { kind: "index" }
 	| { kind: "worktree" };
 
-export interface UnitSnapshotSpec {
+export type UnitSnapshotSpec = SnapshotSettings & {
 	relDir: string;
-	extensions: string[];
-	shallow: boolean;
-	ignoreSegments: string[];
-	includeBasenames?: string[];
-	linkDirs?: string[];
-}
+};
 
 export interface SnapshotResult {
 	root: string;

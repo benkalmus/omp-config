@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { adapterForPath, type LanguageAdapter } from "../lib/adapters.ts";
+import { adapterForPath, adapterReferenceSpecs, type LanguageAdapter } from "../lib/adapters.ts";
 import { 	guardAdvisories,
 	guardViolations,
 	type QualityReport, type ReferenceCorpus } from "../lib/quality.ts";
@@ -161,10 +161,6 @@ async function loadHeadBaseline(
 	return res;
 }
 
-function adapterReferenceSpecs(adapter: LanguageAdapter, repoRoot: string, unitRel: string): UnitSnapshotSpec[] {
-	const fallback = { relDir: unitRel, ...adapter.snapshotSpec() };
-	return (adapter.referenceSpecs?.(repoRoot, unitRel) ?? [fallback]).map(spec => ({ ...spec }));
-}
 
 async function gitRootOf(pi: ExtensionAPI, pkgDir: string): Promise<string | null> {
 	const gitRoot = await resolveGitRoot(pi, pkgDir);

@@ -3,10 +3,11 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import type { AnalyzeRequest, LanguageAdapter, SnapshotSettings } from "../adapters.ts";
+import { executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
 import {
 	AnalysisError,
 	makeQualityReport,
+	type DirectiveItem,
 	type FunctionMetric,
 	type QualityReport,
 	type QualitySummary,
@@ -34,25 +35,6 @@ const TS_IGNORE_SEGMENTS = [
 
 const TS_ANALYZER_VERSION = "1";
 
-interface RawFuncMetric {
-	file: string;
-	name: string;
-	line: number;
-	cyclomatic?: number;
-	cognitive?: number;
-	param_count?: number;
-	paramCount?: number;
-	exported?: boolean;
-	pass_through?: boolean;
-	passThrough?: boolean;
-	max_depth?: number;
-	maxDepth?: number;
-	callees?: number;
-	call_depth?: number;
-	callDepth?: number;
-	closures?: number;
-}
-
 interface RawSingleUse {
 	file: string;
 	line: number;
@@ -65,13 +47,6 @@ interface RawSpacedSubtest {
 	file: string;
 	line: number;
 	name: string;
-}
-
-interface RawDirective {
-	file: string;
-	line: number;
-	text: string;
-	source?: string;
 }
 
 interface RawSymbol {
@@ -89,9 +64,9 @@ interface RawReport {
 	singleUse?: RawSingleUse[];
 	spaced_subtests?: RawSpacedSubtest[];
 	spacedSubtests?: RawSpacedSubtest[];
-	suppressions?: RawDirective[];
-	test_skips?: RawDirective[];
-	testSkips?: RawDirective[];
+	suppressions?: DirectiveItem[];
+	test_skips?: DirectiveItem[];
+	testSkips?: DirectiveItem[];
 	dead_private?: RawSymbol[];
 	deadPrivate?: RawSymbol[];
 }
@@ -165,7 +140,7 @@ const tsAdapter: LanguageAdapter = {
 		const fullCorpus = req.referenceCorpus !== undefined && req.referenceCorpus !== "unit";
 		const referenceRoot = req.referenceRoot ?? req.unitDir;
 		const unit = relative(referenceRoot, req.unitDir).replace(/\\/g, "/") || ".";
-		const config = loadReferenceConfig(req.cwd);
+		const config = req.referenceConfig ?? loadReferenceConfig(req.cwd);
 		const analyzerPath = findTscheck();
 		const args = [
 			"-dir",
@@ -178,6 +153,11 @@ const tsAdapter: LanguageAdapter = {
 		if (config.privateUnderscore) args.push("-underscore-private");
 		if (config.testSkipWrappers.length > 0) args.push("-test-skip-wrappers", ...config.testSkipWrappers);
 		args.push("-timeout-ms", String(config.analysisTimeoutMs));
+		args.push(`-dup-interfaces=${config.dupInterfaces}`);
+		args.push(`-dup-configs=${config.dupConfigs}`);
+		if (config.dupInterfaceExcludeDirs.length > 0) {
+			args.push("-dup-iface-exclude", config.dupInterfaceExcludeDirs.join(","));
+		}
 		if (config.corpus === "repo" && config.roots.length > 0) {
 			args.push("-reference-roots", ...config.roots);
 		}
@@ -189,7 +169,7 @@ const tsAdapter: LanguageAdapter = {
 			throw new AnalysisError("tscheck", err instanceof Error ? err.message : String(err), "tscheck analyze");
 		}
 		if (res.code !== 0 || !res.stdout.trim()) {
-			throw new AnalysisError("tscheck", executableDetail(res, "tscheck"), "tscheck analyze", res.code);
+			throw new AnalysisError("tscheck", executableDetail(res), "tscheck analyze", res.code);
 		}
 		let parsed: RawReport;
 		try {
@@ -231,10 +211,6 @@ function hasTsExtension(name: string): boolean {
 	return false;
 }
 
-function normalizePath(path: string): string {
-	return path.replace(/\\/g, "/").replace(/^\.\//, "");
-}
-
 function listTsFiles(unitDir: string, fileFilter?: string): string[] {
 	let entries;
 	try {
@@ -268,10 +244,6 @@ function emptyReport(): QualityReport {
 	});
 }
 
-function executableDetail(res: { code: number; stdout: string; stderr?: string }, tool: string): string {
-	const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
-	return stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
-}
 
 function findTscheck(): string {
 	let dir: string;
@@ -393,7 +365,7 @@ async function runLocalTsc(
 	if (generated) generated.cleanup();
 	const text = `${res.stdout}\n${res.stderr ?? ""}`;
 	if (res.code !== 0 && !/error TS\d+/.test(text)) {
-		throw new AnalysisError("typescript", executableDetail(res, "typescript"), "node_modules/.bin/tsc --noEmit", res.code);
+		throw new AnalysisError("typescript", executableDetail(res), "node_modules/.bin/tsc --noEmit", res.code);
 	}
 	return { findings: parseTscFindings(text, req.unitDir, outputRoot), status: "checked" };
 }

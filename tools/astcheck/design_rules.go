@@ -101,7 +101,7 @@ func filterRuleFindingsByFile(items []RuleFinding, filter string) []RuleFinding 
 	}
 	out := make([]RuleFinding, 0, len(items))
 	for _, item := range items {
-		if item.File == filter {
+		if item.File == filter || (item.Rule == "dup-code" && strings.Contains(item.Message, "("+filter+")")) {
 			out = append(out, item)
 		}
 	}

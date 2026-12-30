@@ -256,3 +256,22 @@ test("evaluates function and directive regressions against baseline", () => {
 		"a_test.go:8 spaced subtest \"two words\"",
 	]);
 });
+
+test("diffReports pairs same-named anonymous functions by occurrence without false hotspot", () => {
+	const base = report({
+		functions: [
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 10, cyclomatic: 13, cognitive: 12 }),
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 50, cyclomatic: 2, cognitive: 1 }),
+		],
+	});
+	const current = report({
+		functions: [
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 10, cyclomatic: 13, cognitive: 12 }),
+			fn({ file: "hook.ts", name: "hook.<anonymous>", line: 50, cyclomatic: 2, cognitive: 1 }),
+		],
+	});
+	const diff = diffReports(base, current);
+	assert.deepEqual(diff.functions.added, []);
+	assert.deepEqual(diff.functions.changed, []);
+	assert.deepEqual(evaluateGateDelta("pkg", diff), []);
+});
