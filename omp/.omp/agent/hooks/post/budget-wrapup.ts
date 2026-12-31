@@ -1,9 +1,11 @@
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 const WRAPUP_TAG = "[budget-wrapup]";
 const CHECKPOINTS = [25, 50, 75, 90] as const;
 const TIME_CHECKPOINTS = [40, 62, 76] as const;
 export const LATE_COMMIT_FREEZE_PCT = 82;
+export const MAX_PREMATURE_STOP_CONTINUATIONS = 3;
+export const STOP_CONTINUE_MAX_PCT = 88;
 
 export interface WrapupState {
 	sessionId: string;
@@ -15,6 +17,7 @@ export interface WrapupState {
 	firedTime?: Set<number>;
 	pendingNotice: string | null;
 	baseHeadSha?: string | null;
+	stopContinuations?: number;
 }
 
 function parsePositiveSec(raw: string | undefined): number {
@@ -144,12 +147,16 @@ async function readGitStdout(pi: ExtensionAPI, args: string[], cwd: string | und
 	}
 }
 
-async function hasCleanCommitSince(pi: ExtensionAPI, baseSha: string, cwd: string | undefined): Promise<boolean> {
+async function readGitRepoState(
+	pi: ExtensionAPI,
+	cwd: string | undefined,
+): Promise<{ curSha: string; dirty: string } | null> {
 	const curOut = await readGitStdout(pi, ["rev-parse", "--verify", "HEAD"], cwd);
 	const curSha = curOut ? curOut.trim() : "";
-	if (!curSha || curSha === baseSha) return false;
+	if (!curSha) return null;
 	const status = await readGitStdout(pi, ["status", "--porcelain"], cwd);
-	return status !== null && status.trim() === "";
+	if (status === null) return null;
+	return { curSha, dirty: status.trim() };
 }
 
 async function checkLateCommitFreeze(
@@ -166,12 +173,61 @@ async function checkLateCommitFreeze(
 	const elapsedSec = Math.max(0, (nowMs - state.startedAtMs) / 1000);
 	const timePct = (elapsedSec / budgetTimeSec) * 100;
 	if (timePct < LATE_COMMIT_FREEZE_PCT) return undefined;
-	if (!(await hasCleanCommitSince(pi, state.baseHeadSha, cwd))) return undefined;
+	const repo = await readGitRepoState(pi, cwd);
+	if (!repo || repo.curSha === state.baseHeadSha || repo.dirty !== "") return undefined;
 
 	return {
 		block: true,
 		reason: `${WRAPUP_TAG} ${Math.round(timePct)}% of wall-time budget elapsed (${Math.round(elapsedSec)}s/${budgetTimeSec}s) and HEAD already has a clean commit. Stop all further tool calls and finish your turn immediately so the session exits cleanly before the hard deadline.`,
 	};
+}
+
+function buildPrematureStopNotice(
+	state: WrapupState,
+	curSha: string,
+	dirty: string,
+	elapsedSec: number,
+	budgetTimeSec: number,
+): { continue: true; additionalContext: string } | undefined {
+	const timePct = (elapsedSec / budgetTimeSec) * 100;
+	const nextCount = (state.stopContinuations ?? 0) + 1;
+	const remSec = Math.max(0, Math.round(budgetTimeSec - elapsedSec));
+	const prefix = `${WRAPUP_TAG} Premature stop prevented (${nextCount}/${MAX_PREMATURE_STOP_CONTINUATIONS}, ${remSec}s of ${budgetTimeSec}s remaining):`;
+	if (curSha === state.baseHeadSha) {
+		state.stopContinuations = nextCount;
+		return {
+			continue: true,
+			additionalContext: `${prefix} 0 commits exist on HEAD yet. Do NOT stop with narration or leave changes uncommitted — continue executing tool calls, run fast scoped tests, and commit via git commit / commit.draft() now ([quality-gate] evaluates diff vs HEAD and allows reduced legacy functions).`,
+		};
+	}
+	if (dirty !== "" && timePct < LATE_COMMIT_FREEZE_PCT) {
+		state.stopContinuations = nextCount;
+		return {
+			continue: true,
+			additionalContext: `${prefix} uncommitted changes remain in git status after your commit. Re-verify and amend (git commit --amend --no-edit) or restore unintended edits so git status is clean before finishing.`,
+		};
+	}
+	return undefined;
+}
+
+async function checkPrematureStop(
+	pi: ExtensionAPI,
+	state: WrapupState,
+	ctx: ExtensionContext,
+	nowMs: number,
+): Promise<{ continue: true; additionalContext: string } | undefined> {
+	const budgetTimeSec = state.budgetTimeSec ?? 0;
+	if (ctx.hasUI || ctx.agent?.kind === "sub" || budgetTimeSec <= 0 || !state.baseHeadSha) return undefined;
+
+	const used = state.stopContinuations ?? 0;
+	const elapsedSec = Math.max(0, (nowMs - state.startedAtMs) / 1000);
+	if (used >= MAX_PREMATURE_STOP_CONTINUATIONS || (elapsedSec / budgetTimeSec) * 100 >= STOP_CONTINUE_MAX_PCT) {
+		return undefined;
+	}
+
+	const repo = await readGitRepoState(pi, ctx.cwd);
+	if (!repo) return undefined;
+	return buildPrematureStopNotice(state, repo.curSha, repo.dirty, elapsedSec, budgetTimeSec);
 }
 
 function formatWrapupStatus(state: WrapupState, nowMs: number): string {
@@ -202,6 +258,7 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 		firedTime: new Set<number>(),
 		pendingNotice: null,
 		baseHeadSha: null,
+		stopContinuations: 0,
 	};
 
 	const reset = (sessionId = "") => {
@@ -212,6 +269,7 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 		state.firedTime?.clear();
 		state.pendingNotice = null;
 		state.baseHeadSha = null;
+		state.stopContinuations = 0;
 	};
 
 	pi.registerCommand("wrapup", {
@@ -284,5 +342,9 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 		state.pendingNotice = null;
 		if (!combined) return;
 		return { additionalContext: combined };
+	});
+
+	pi.on("session_stop", async (_event, ctx) => {
+		return checkPrematureStop(pi, state, ctx, Date.now());
 	});
 }

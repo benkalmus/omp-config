@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import budgetWrapup, {
 	LATE_COMMIT_FREEZE_PCT,
+	MAX_PREMATURE_STOP_CONTINUATIONS,
+	STOP_CONTINUE_MAX_PCT,
 	checkMilestones,
 	extractBillableTokens,
 	parseTokenBudget,
@@ -269,6 +271,90 @@ test("late-commit freeze at >= 82% blocks all non-todo tools on clean committed 
 		assert.equal(await onToolCall({ toolName: "bash" }, ctx), undefined);
 		assert.equal(await onToolCall({ toolName: "edit" }, ctx), undefined);
 		assert.equal(await onToolCall({ toolName: "write" }, ctx), undefined);
+	} finally {
+		Date.now = realNow;
+		if (prevEnv === undefined) delete process.env.OMP_WRAPUP_MAX_TIME_SEC;
+		else process.env.OMP_WRAPUP_MAX_TIME_SEC = prevEnv;
+	}
+});
+
+test("session_stop prevents premature 0-commit and dirty-tree stops up to cap and allows clean/interactive/late stops", async () => {
+	assert.equal(MAX_PREMATURE_STOP_CONTINUATIONS, 3);
+	assert.equal(STOP_CONTINUE_MAX_PCT, 88);
+	const prevEnv = process.env.OMP_WRAPUP_MAX_TIME_SEC;
+	const realNow = Date.now;
+	let fakeNow = 10_000;
+	let currentHead = "sha-base";
+	let currentStatus = "";
+	Date.now = () => fakeNow;
+	process.env.OMP_WRAPUP_MAX_TIME_SEC = "100";
+	try {
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown> | unknown>();
+		const pi = {
+			registerCommand() {},
+			on(event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) {
+				handlers.set(event, handler);
+			},
+			async exec(cmd: string, args: string[]) {
+				assert.equal(cmd, "git");
+				if (args[0] === "rev-parse") return { code: 0, stdout: `${currentHead}\n`, stderr: "" };
+				if (args[0] === "status") return { code: 0, stdout: currentStatus, stderr: "" };
+				return { code: 1, stdout: "", stderr: "unexpected" };
+			},
+		} as unknown as ExtensionAPI;
+
+		budgetWrapup(pi);
+		const onSessionStart = handlers.get("session_start")!;
+		const onSessionStop = handlers.get("session_stop")!;
+		assert.ok(onSessionStop);
+		const headlessCtx = {
+			agent: { kind: "main" },
+			cwd: "/tmp/fake-repo",
+			hasUI: false,
+			sessionManager: { getSessionId: () => "sess-stop-1" },
+		};
+
+		await onSessionStart({}, headlessCtx);
+
+		// Interactive sessions and subagents are never blocked.
+		fakeNow = 50_000;
+		assert.equal(await onSessionStop({}, { ...headlessCtx, hasUI: true }), undefined);
+		assert.equal(await onSessionStop({}, { ...headlessCtx, agent: { kind: "sub" } }), undefined);
+
+		// At >= 88% wall-time, allow exit even with 0 commits.
+		fakeNow = 98_000;
+		assert.equal(await onSessionStop({}, headlessCtx), undefined);
+
+		// Below 88% with 0 commits: returns continue:true up to 3 times, then undefined on 4th.
+		fakeNow = 50_000;
+		for (let i = 1; i <= 3; i += 1) {
+			const res = (await onSessionStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string } | undefined;
+			assert.equal(res?.continue, true);
+			assert.match(res?.additionalContext ?? "", new RegExp(`Premature stop prevented \\(${i}/3, 60s of 100s remaining\\): 0 commits exist on HEAD yet`));
+		}
+		assert.equal(await onSessionStop({}, headlessCtx), undefined);
+
+		// Fresh session resets stopContinuations counter.
+		fakeNow = 10_000;
+		currentHead = "sha-base";
+		await onSessionStart({}, { ...headlessCtx, sessionManager: { getSessionId: () => "sess-stop-2" } });
+
+		// Committed + dirty worktree below 82%: prevents premature stop.
+		currentHead = "sha-commit-1";
+		currentStatus = " M foo.go\n";
+		fakeNow = 60_000;
+		const dirtyRes = (await onSessionStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string } | undefined;
+		assert.equal(dirtyRes?.continue, true);
+		assert.match(dirtyRes?.additionalContext ?? "", /Premature stop prevented \(1\/3, 50s of 100s remaining\): uncommitted changes remain in git status/);
+
+		// Committed + dirty worktree at >= 82%: allows stop.
+		fakeNow = 92_000;
+		assert.equal(await onSessionStop({}, headlessCtx), undefined);
+
+		// Committed + clean worktree: returns undefined immediately.
+		fakeNow = 60_000;
+		currentStatus = "";
+		assert.equal(await onSessionStop({}, headlessCtx), undefined);
 	} finally {
 		Date.now = realNow;
 		if (prevEnv === undefined) delete process.env.OMP_WRAPUP_MAX_TIME_SEC;
