@@ -10,6 +10,7 @@ export interface AnalyzerMetadata {
 	diagnosticProfile?: string;
 	durationMs?: number;
 	filesLoaded?: number;
+	skippedChecks?: string[];
 }
 export type Severity = "universal" | "refactor" | "advisory";
 
@@ -212,8 +213,10 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"duplicate-mock": 95,
 	"fragment-file": 90,
 	"no-hardcoded-path": 90,
+	"redundant-helper-fanin": 89,
 	"redundant-layer-test": 88,
 	"duplicate-test-matrix": 88,
+	"redundant-helper-test": 87,
 	"weak-test-assertion": 86,
 	"untested-caller-package": 86,
 	"branching-table-test": 85,
@@ -222,11 +225,12 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"redundant-receiver-param": 85,
 	"tautological-mock-matrix": 84,
 	"e2e-error-matrix": 84,
+	"low-yield-test-bloat": 84,
 	"dropped-rationale-comment": 83,
 	"uncovered-diff-blocks": 83,
 	"intra-table-duplicate-row": 82,
 	"duplicate-standalone-test": 82,
-	"subsumed-subtest-row": 82,
+	"subsumed-subtest-row": 68,
 	"similar-function": 78,
 	"repeated-literal": 78,
 	"file-complexity-growth": 76,

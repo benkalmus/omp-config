@@ -878,3 +878,205 @@ func Inner(x int) (int, error) { return x + 1, nil }`,
 		})
 	}
 }
+
+func TestDuplicateTestMatrix_SharedPrivateHelperSiblings(t *testing.T) {
+	prodSrc := strings.Join([]string{
+		`package store`,
+		`import ("errors"; "strings")`,
+		`func buildSharedKey(tenant, raw string) (string, error) {`,
+		`	if strings.TrimSpace(tenant) == "" { return "", errors.New("empty tenant") }`,
+		`	if strings.TrimSpace(raw) == "" { return "", errors.New("empty key") }`,
+		`	if strings.Contains(raw, "/") { return "", errors.New("invalid slash") }`,
+		`	return strings.ToLower(tenant) + ":" + strings.TrimSpace(raw), nil`,
+		`}`,
+		`func GetItem(items map[string]string, tenant, raw string) (string, error) {`,
+		`	key, err := buildSharedKey(tenant, raw)`,
+		`	if err != nil { return "", err }`,
+		`	return items[key], nil`,
+		`}`,
+		`func DeleteItem(items map[string]string, tenant, raw string) error {`,
+		`	key, err := buildSharedKey(tenant, raw)`,
+		`	if err != nil { return err }`,
+		`	delete(items, key)`,
+		`	return nil`,
+		`}`,
+	}, "\n")
+
+	matrixFunc := func(name, setup, call string) string {
+		return strings.Join([]string{
+			"func " + name + "(t *testing.T) {",
+			setup,
+			"	cases := []struct{ name, tenant, raw string; wantErr bool }{",
+			`		{name: "empty-tenant", tenant: "", raw: "alpha", wantErr: true},`,
+			`		{name: "empty-raw", tenant: "acme", raw: "", wantErr: true},`,
+			`		{name: "slash-raw", tenant: "acme", raw: "a/b", wantErr: true},`,
+			`		{name: "valid-key", tenant: "acme", raw: "alpha", wantErr: false},`,
+			"	}",
+			"	for _, tc := range cases {",
+			"		t.Run(tc.name, func(t *testing.T) {",
+			"			" + call,
+			`			if (err != nil) != tc.wantErr { t.Fatalf("err=%v, wantErr=%v", err, tc.wantErr) }`,
+			"		})",
+			"	}",
+			"}",
+		}, "\n")
+	}
+
+	keyMatrix := matrixFunc("TestBuildSharedKey", "", "_, err := buildSharedKey(tc.tenant, tc.raw)")
+	itemsSetup := `	items := map[string]string{"acme:alpha": "v1"}`
+	replayedTestsSrc := strings.Join([]string{
+		`package store`,
+		`import "testing"`,
+		keyMatrix,
+		matrixFunc("TestGetItem", itemsSetup, "_, err := GetItem(items, tc.tenant, tc.raw)"),
+		matrixFunc("TestDeleteItem", itemsSetup, "err := DeleteItem(items, tc.tenant, tc.raw)"),
+	}, "\n")
+
+	leanTestsSrc := strings.Join([]string{
+		`package store`,
+		`import "testing"`,
+		keyMatrix,
+		`func TestGetItem(t *testing.T) {`,
+		itemsSetup,
+		`	got, err := GetItem(items, "acme", "alpha")`,
+		`	if err != nil || got != "v1" { t.Fatalf("GetItem() = %q, %v", got, err) }`,
+		`}`,
+		`func TestDeleteItem(t *testing.T) {`,
+		itemsSetup,
+		`	if err := DeleteItem(items, "acme", "alpha"); err != nil { t.Fatalf("err=%v", err) }`,
+		`	if _, ok := items["acme:alpha"]; ok { t.Fatalf("expected deleted") }`,
+		`}`,
+	}, "\n")
+
+	tests := []struct {
+		name        string
+		testSrc     string
+		wantSymbols []string
+	}{
+		{
+			name:    "flags-all-three-pairs-when-siblings-replay-shared-helper-matrix",
+			testSrc: replayedTestsSrc,
+			wantSymbols: []string{
+				"test-matrix:store_test.go:TestBuildSharedKey|store_test.go:TestDeleteItem",
+				"test-matrix:store_test.go:TestBuildSharedKey|store_test.go:TestGetItem",
+				"test-matrix:store_test.go:TestDeleteItem|store_test.go:TestGetItem",
+			},
+		},
+		{
+			name:        "passes-when-callers-keep-lean-wiring-tests",
+			testSrc:     leanTestsSrc,
+			wantSymbols: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := analyzeMultiPkgFixture(t, map[string]string{
+				"store.go":      prodSrc,
+				"store_test.go": tt.testSrc,
+			}, dupOptions{checkInterfaces: true})
+			hits := countRuleFindings(rep.RuleFindings, "duplicate-test-matrix")
+			if len(hits) != len(tt.wantSymbols) {
+				t.Fatalf("duplicate-test-matrix count=%d, want=%d; hits=%+v", len(hits), len(tt.wantSymbols), hits)
+			}
+			gotSymbols := make(map[string]RuleFinding, len(hits))
+			for _, h := range hits {
+				if h.Severity != "advisory" {
+					t.Fatalf("expected advisory severity, got %+v", h)
+				}
+				gotSymbols[h.Symbol] = h
+			}
+			for _, sym := range tt.wantSymbols {
+				if _, ok := gotSymbols[sym]; !ok {
+					t.Fatalf("missing expected symbol %q in hits=%+v", sym, hits)
+				}
+			}
+		})
+	}
+}
+
+func TestRedundantLayerTest_ZeroMethodBagConstructorNotExempt(t *testing.T) {
+	tests := []struct {
+		name       string
+		files      map[string]string
+		wantCount  int
+		wantSymbol string
+	}{
+		{
+			name: "flags-direct-test-of-unexported-zero-method-bag-constructor",
+			files: map[string]string{
+				"scope.go": `package sample
+type searchScope struct {
+	setting   string
+	indexName string
+	tag       string
+	limit     int
+}
+func newSearchScope(cfg string) searchScope {
+	return searchScope{setting: cfg, indexName: "idx", tag: "t", limit: 10}
+}
+func NewMainSearch(cfg string) string {
+	scope := newSearchScope(cfg)
+	return scope.setting + scope.indexName
+}
+`,
+				"scope_test.go": `package sample
+import "testing"
+func TestNewMainSearch(t *testing.T) {
+	if NewMainSearch("a") == "" { t.Fatal("empty") }
+}
+func TestNewSearchScope(t *testing.T) {
+	s := newSearchScope("a")
+	if s.setting != "a" { t.Fatal("bad") }
+}
+`,
+			},
+			wantCount:  1,
+			wantSymbol: "layer-test:scope_test.go:TestNewSearchScope|scope_test.go:TestNewMainSearch",
+		},
+		{
+			name: "exempts-constructor-returning-struct-with-methods",
+			files: map[string]string{
+				"builder.go": `package sample
+type sourceBuilder struct {
+	setting   string
+	indexName string
+	tag       string
+	limit     int
+}
+func (b *sourceBuilder) Build() string { return b.setting + b.indexName }
+func newSourceBuilder(cfg string) *sourceBuilder {
+	return &sourceBuilder{setting: cfg, indexName: "idx", tag: "t", limit: 10}
+}
+func NewMainSearch(cfg string) string {
+	return newSourceBuilder(cfg).Build()
+}
+`,
+				"builder_test.go": `package sample
+import "testing"
+func TestNewMainSearch(t *testing.T) {
+	if NewMainSearch("a") == "" { t.Fatal("empty") }
+}
+func TestNewSourceBuilder(t *testing.T) {
+	b := newSourceBuilder("a")
+	if b.Build() == "" { t.Fatal("bad") }
+}
+`,
+			},
+			wantCount: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := analyzeMultiPkgFixture(t, tt.files, dupOptions{checkInterfaces: true})
+			hits := countRuleFindings(rep.RuleFindings, "redundant-layer-test")
+			if len(hits) != tt.wantCount {
+				t.Fatalf("redundant-layer-test count=%d, want=%d; hits=%+v", len(hits), tt.wantCount, hits)
+			}
+			if tt.wantSymbol != "" && hits[0].Symbol != tt.wantSymbol {
+				t.Fatalf("symbol=%q, want %q", hits[0].Symbol, tt.wantSymbol)
+			}
+		})
+	}
+}

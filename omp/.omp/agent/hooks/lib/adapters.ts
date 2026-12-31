@@ -17,6 +17,8 @@ export interface AnalyzeRequest {
 	referenceCorpus?: ReferenceCorpus;
 	referenceConfig?: QualityReferenceConfig;
 	analyzerMetadata?: AnalyzerMetadata;
+	deadlineMs?: number;
+	externalDiagnosticSources?: ReadonlySet<string>;
 }
 
 export interface SnapshotSettings {
@@ -104,6 +106,37 @@ export function resolveExecutable(name: string): string | null {
 	const onPath = findExecutableIn((process.env.PATH ?? "").split(delimiter), name);
 	if (onPath) return name;
 	return findExecutableIn(goInstallDirs(), name);
+}
+
+export function remainingDeadlineMs(deadlineMs?: number): number | undefined {
+	return deadlineMs === undefined ? undefined : deadlineMs - Date.now();
+}
+
+export function boundedDeadlineTimeout(deadlineMs: number | undefined, capMs: number, minMs = 1_000): number {
+	return deadlineMs === undefined ? capMs : Math.min(Math.max(deadlineMs - Date.now() - 250, minMs), capMs);
+}
+
+export function shouldRunExternalSource(req: AnalyzeRequest, source: string): boolean {
+	return !req.externalDiagnosticSources || req.externalDiagnosticSources.has(source);
+}
+
+export function isDeadlineBelow(deadlineMs: number | undefined, minMs: number): boolean {
+	const remaining = remainingDeadlineMs(deadlineMs);
+	return remaining !== undefined && remaining < minMs;
+}
+
+export async function execExternalTool(
+	pi: ExtensionAPI,
+	cmd: string,
+	args: string[],
+	cwd: string,
+	timeout: number,
+): Promise<{ code: number; stdout: string; stderr?: string; threw?: boolean }> {
+	try {
+		return await pi.exec(cmd, args, { cwd, timeout });
+	} catch (err) {
+		return { code: -1, stdout: "", stderr: err instanceof Error ? err.message : String(err), threw: true };
+	}
 }
 
 export function executableDetail(res: { code: number; stdout: string; stderr?: string }): string {

@@ -2,7 +2,10 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { SnapshotSettings } from "./adapters.ts";
+import { boundedDeadlineTimeout, remainingDeadlineMs, type SnapshotSettings } from "./adapters.ts";
+
+const SNAPSHOT_CONCURRENCY = 16;
+const SNAPSHOT_GIT_CAP_MS = 10_000;
 
 export type SnapshotSource =
 	| { kind: "rev"; rev: string }
@@ -38,9 +41,10 @@ export async function snapshotUnits(
 	repoRoot: string,
 	source: SnapshotSource,
 	specs: UnitSnapshotSpec[],
+	deadlineMs?: number,
 ): Promise<SnapshotResult> {
 	if (source.kind === "rev") {
-		await verifyRev(pi, repoRoot, source.rev);
+		await verifyRev(pi, repoRoot, source.rev, deadlineMs);
 	}
 
 	const root = mkdtempSync(join(tmpdir(), `quality-${source.kind}-`));
@@ -48,8 +52,10 @@ export async function snapshotUnits(
 		rmSync(root, { recursive: true, force: true });
 	}
 	try {
+		const repoRels = await collectSnapshotPaths(pi, repoRoot, source, specs, root, deadlineMs);
+		await writeSnapshotFiles(pi, repoRoot, source, root, repoRels, deadlineMs);
 		for (const spec of specs) {
-			await snapshotSpec(pi, repoRoot, source, spec, root);
+			linkSpecDirs(repoRoot, spec, join(root, ...spec.relDir.split("/")));
 		}
 		return { root, cleanup };
 	} catch (err) {
@@ -68,37 +74,74 @@ function execError(err: unknown): ExecResult {
 	return { code: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
 }
 
-async function verifyRev(pi: ExtensionAPI, repoRoot: string, rev: string): Promise<void> {
-	const verified = await pi
-		.exec("git", ["rev-parse", "--verify", `${rev}^{commit}`], { cwd: repoRoot })
-		.catch(execError);
+async function execSnapshotGit(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	args: string[],
+	deadlineMs?: number,
+): Promise<ExecResult> {
+	const remaining = remainingDeadlineMs(deadlineMs);
+	if (remaining !== undefined && remaining <= 250) {
+		throw new Error("snapshot timed out (commit gate deadline reached)");
+	}
+	const opts =
+		deadlineMs === undefined
+			? { cwd: repoRoot }
+			: { cwd: repoRoot, timeout: boundedDeadlineTimeout(deadlineMs, SNAPSHOT_GIT_CAP_MS) };
+	return pi.exec("git", args, opts).catch(execError);
+}
+
+async function verifyRev(pi: ExtensionAPI, repoRoot: string, rev: string, deadlineMs?: number): Promise<void> {
+	const verified = await execSnapshotGit(pi, repoRoot, ["rev-parse", "--verify", `${rev}^{commit}`], deadlineMs);
 	if (verified.code !== 0) {
 		throw new Error(`invalid base revision "${rev}"`);
 	}
 }
 
-async function snapshotSpec(
+async function collectSnapshotPaths(
 	pi: ExtensionAPI,
 	repoRoot: string,
 	source: SnapshotSource,
-	spec: UnitSnapshotSpec,
+	specs: UnitSnapshotSpec[],
 	root: string,
-): Promise<void> {
-	const unitDir = join(root, ...spec.relDir.split("/"));
-	mkdirSync(unitDir, { recursive: true });
-	const files =
-		source.kind === "rev"
-			? await listRevFiles(pi, repoRoot, source.rev, spec)
-			: await listFiles(
-					pi,
-					repoRoot,
-					source.kind === "index" ? ["--cached"] : ["--cached", "--others", "--exclude-standard"],
-					spec,
-				);
-	for (const file of files) {
-		await writeSnapshotFile(pi, repoRoot, source, root, file.repoRel);
+	deadlineMs?: number,
+): Promise<string[]> {
+	const seen = new Set<string>();
+	for (const spec of specs) {
+		mkdirSync(join(root, ...spec.relDir.split("/")), { recursive: true });
+		const files =
+			source.kind === "rev"
+				? await listRevFiles(pi, repoRoot, source.rev, spec, deadlineMs)
+				: await listFiles(
+						pi,
+						repoRoot,
+						source.kind === "index" ? ["--cached"] : ["--cached", "--others", "--exclude-standard"],
+						spec,
+						deadlineMs,
+					);
+		for (const file of files) seen.add(file.repoRel);
 	}
-	linkSpecDirs(repoRoot, spec, unitDir);
+	return [...seen];
+}
+
+async function writeSnapshotFiles(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	source: SnapshotSource,
+	root: string,
+	repoRels: string[],
+	deadlineMs?: number,
+): Promise<void> {
+	if (repoRels.length === 0) return;
+	let nextIndex = 0;
+	const workers = Math.min(SNAPSHOT_CONCURRENCY, repoRels.length);
+	async function worker(): Promise<void> {
+		while (nextIndex < repoRels.length) {
+			const repoRel = repoRels[nextIndex++];
+			await writeSnapshotFile(pi, repoRoot, source, root, repoRel, deadlineMs);
+		}
+	}
+	await Promise.all(Array.from({ length: workers }, () => worker()));
 }
 
 async function writeSnapshotFile(
@@ -107,6 +150,7 @@ async function writeSnapshotFile(
 	source: SnapshotSource,
 	root: string,
 	repoRel: string,
+	deadlineMs?: number,
 ): Promise<void> {
 	let content: string;
 	if (source.kind === "worktree") {
@@ -114,7 +158,7 @@ async function writeSnapshotFile(
 		if (!existsSync(src)) return;
 		content = readFileSync(src, "utf8");
 	} else {
-		content = await readGitFile(pi, repoRoot, source, repoRel);
+		content = await readGitFile(pi, repoRoot, source, repoRel, deadlineMs);
 	}
 	const dst = join(root, ...repoRel.split("/"));
 	mkdirSync(join(dst, ".."), { recursive: true });
@@ -127,6 +171,7 @@ function linkSpecDirs(repoRoot: string, spec: UnitSnapshotSpec, unitDir: string)
 		const src = join(repoRoot, ...specPrefix, ...linkDir.split("/"));
 		if (!existsSync(src)) continue;
 		const dst = join(unitDir, ...linkDir.split("/"));
+		if (existsSync(dst)) continue;
 		mkdirSync(dirname(dst), { recursive: true });
 		symlinkSync(src, dst, "dir");
 	}
@@ -141,14 +186,13 @@ async function listRevFiles(
 	repoRoot: string,
 	rev: string,
 	spec: UnitSnapshotSpec,
+	deadlineMs?: number,
 ): Promise<SnapshotFile[]> {
 	const treeSpec = spec.relDir === "." ? rev : `${rev}:${spec.relDir}`;
 	const args = ["ls-tree", "--name-only"];
 	if (!spec.shallow) args.push("-r");
 	args.push(treeSpec);
-	const res = await pi
-		.exec("git", args, { cwd: repoRoot })
-		.catch(execError);
+	const res = await execSnapshotGit(pi, repoRoot, args, deadlineMs);
 	if (res.code !== 0) return [];
 	return parseRevFiles(res.stdout, spec);
 }
@@ -170,12 +214,11 @@ async function listFiles(
 	repoRoot: string,
 	selectors: string[],
 	spec: UnitSnapshotSpec,
+	deadlineMs?: number,
 ): Promise<SnapshotFile[]> {
 	const args = ["ls-files", ...selectors];
 	if (spec.relDir !== ".") args.push("--", spec.relDir);
-	const res = await pi
-		.exec("git", args, { cwd: repoRoot })
-		.catch(execError);
+	const res = await execSnapshotGit(pi, repoRoot, args, deadlineMs);
 	if (res.code !== 0) {
 		throw new Error(`git ls-files failed: ${res.stderr?.trim() || res.stdout.trim() || `exit code ${res.code}`}`);
 	}
@@ -225,11 +268,10 @@ async function readGitFile(
 	repoRoot: string,
 	source: Extract<SnapshotSource, { kind: "rev" } | { kind: "index" }>,
 	repoRel: string,
+	deadlineMs?: number,
 ): Promise<string> {
 	const objectSpec = source.kind === "rev" ? `${source.rev}:${repoRel}` : `:${repoRel}`;
-	const res = await pi
-		.exec("git", ["show", objectSpec], { cwd: repoRoot })
-		.catch(execError);
+	const res = await execSnapshotGit(pi, repoRoot, ["show", objectSpec], deadlineMs);
 	if (res.code !== 0) {
 		throw new Error(`git show ${objectSpec} failed: ${res.stderr?.trim() || `exit code ${res.code}`}`);
 	}

@@ -631,3 +631,90 @@ func TestDesignRules_LargeStringLiteral(t *testing.T) {
 		t.Fatalf("expected edit-stable symbol=Render value=%d, got before=%+v after=%+v", len(prodBad), before.RuleFindings[0], after.RuleFindings[0])
 	}
 }
+
+func TestDesignRules_UnpackOnlyReturnBag(t *testing.T) {
+	tests := []struct {
+		name         string
+		files        map[string]string
+		wantCount    int
+		wantSymbol   string
+		wantValue    int
+		wantSeverity string
+	}{
+		{
+			name: "flags-multi-caller-unpack-only-zero-method-return-bag",
+			files: map[string]string{
+				"scope.go": `package p
+type searchScope struct {
+	setting   string
+	indexName string
+	tag       string
+	limit     int
+}
+func newSearchScope(cfg string) searchScope {
+	return searchScope{setting: cfg, indexName: "idx", tag: "t", limit: 10}
+}
+`,
+				"mainsearch.go": `package p
+func NewMainSearch(cfg string) string {
+	scope := newSearchScope(cfg)
+	return scope.setting + scope.indexName
+}
+`,
+				"injecteditemsearch.go": `package p
+func NewInjectedItemSearch(cfg string) string {
+	scope := newSearchScope(cfg)
+	return scope.setting + scope.tag
+}
+`,
+			},
+			wantCount:    1,
+			wantSymbol:   "searchScope",
+			wantValue:    3,
+			wantSeverity: "error",
+		},
+		{
+			name: "allows-slice-element-return-and-multi-method-receiver",
+			files: map[string]string{
+				"items.go": `package p
+type parsedItem struct { id, name, kind string; score int }
+func parseItems(raw string) ([]parsedItem, error) {
+	return []parsedItem{{id: raw, name: "a", kind: "k", score: 1}}, nil
+}`,
+				"builder.go": `package p
+type sourceBuilder struct { id, name, kind string; score int }
+func (b *sourceBuilder) Build() string { return b.id + b.name + b.kind }
+func (b *sourceBuilder) Score() int    { return b.score }
+func newBuilder(id string) *sourceBuilder {
+	return &sourceBuilder{id: id, name: "b", kind: "k", score: 2}
+}
+func Run(raw string) string {
+	items, _ := parseItems(raw)
+	return items[0].id + newBuilder(raw).Build()
+}`,
+			},
+			wantCount: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := analyzeFixture(t, tt.files)
+			var hits []RuleFinding
+			for _, f := range rep.RuleFindings {
+				if f.Rule == "type-lifetime" {
+					hits = append(hits, f)
+				}
+			}
+			if len(hits) != tt.wantCount {
+				t.Fatalf("type-lifetime count=%d, want=%d; hits=%+v", len(hits), tt.wantCount, hits)
+			}
+			if tt.wantCount > 0 {
+				got := hits[0]
+				if got.Severity != tt.wantSeverity || got.Symbol != tt.wantSymbol || got.Value != tt.wantValue {
+					t.Fatalf("type-lifetime got=%+v, want severity=%q symbol=%q value=%d", got, tt.wantSeverity, tt.wantSymbol, tt.wantValue)
+				}
+			}
+		})
+	}
+}

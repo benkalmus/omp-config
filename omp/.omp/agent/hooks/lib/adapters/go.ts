@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { posix } from "node:path";
-import { normalizePath, resolveExecutable, type LanguageAdapter, type AnalyzeRequest, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
+import { boundedDeadlineTimeout, normalizePath, resolveExecutable, type LanguageAdapter, type AnalyzeRequest, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
 import {
 	AnalysisError,
 	makeQualityReport,
@@ -97,9 +97,10 @@ const goAdapter: LanguageAdapter = {
 			}
 		}
 		if (req.fileFilter) args.push("-file", req.fileFilter);
+		const timeout = boundedDeadlineTimeout(req.deadlineMs, req.referenceConfig?.analysisTimeoutMs ?? 30_000);
 		let res: { code: number; stdout: string; stderr?: string };
 		try {
-		res = await pi.exec(resolveExecutable("astcheck") ?? "astcheck", args, { cwd: req.cwd });
+		res = await pi.exec(resolveExecutable("astcheck") ?? "astcheck", args, { cwd: req.cwd, timeout });
 	} catch (err) {
 		throw new AnalysisError("astcheck", err instanceof Error ? err.message : String(err), "astcheck analyze");
 	}

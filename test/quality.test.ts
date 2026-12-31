@@ -1075,12 +1075,15 @@ test("scoreRuleFinding returns expected scores for iter2/iter3 and coverage-gate
 		["weak-test-assertion", 86],
 		["tautological-mock-matrix", 84],
 		["e2e-error-matrix", 84],
+		["redundant-helper-fanin", 89],
+		["redundant-helper-test", 87],
+		["low-yield-test-bloat", 84],
 		["uncovered-diff-blocks", 83],
 		["intra-table-duplicate-row", 82],
 		["duplicate-standalone-test", 82],
 		["untested-caller-package", 86],
 		["branching-table-test", 85],
-		["subsumed-subtest-row", 82],
+		["subsumed-subtest-row", 68],
 	];
 	for (const [rule, wantScore] of expected) {
 		const score = scoreRuleFinding({ file: "a.go", line: 1, rule, message: "msg", severity: "advisory" });

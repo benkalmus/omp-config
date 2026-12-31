@@ -155,3 +155,37 @@ test("fails loudly when git cannot list the index", async () => {
 		/git ls-files failed/,
 	);
 });
+
+test("deduplicates overlapping specs and aborts when deadline is reached", async () => {
+	const repo = initRepo({
+		"pkg/a/one.go": "package a\n",
+		"pkg/b/two.go": "package b\n",
+	});
+	try {
+		const { pi, calls } = makePi();
+		const snapshot = await snapshotUnits(
+			pi as never,
+			repo,
+			{ kind: "rev", rev: "HEAD" },
+			[
+				{ ...GO_SPEC, shallow: false },
+				{ ...GO_SPEC, relDir: ".", shallow: false },
+			],
+		);
+		try {
+			assert.equal(readFileSync(join(snapshot.root, "pkg/a/one.go"), "utf8"), "package a\n");
+			assert.equal(readFileSync(join(snapshot.root, "pkg/b/two.go"), "utf8"), "package b\n");
+			const showOneCalls = calls.filter(c => c.cmd === "git" && c.args[0] === "show" && c.args[1] === "HEAD:pkg/a/one.go");
+			assert.equal(showOneCalls.length, 1);
+		} finally {
+			snapshot.cleanup();
+		}
+
+		await assert.rejects(
+			() => snapshotUnits(pi as never, repo, { kind: "rev", rev: "HEAD" }, [GO_SPEC], Date.now() - 10),
+			/snapshot timed out \(commit gate deadline reached\)/,
+		);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

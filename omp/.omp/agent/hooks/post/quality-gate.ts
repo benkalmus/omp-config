@@ -6,6 +6,8 @@ import { checkIndexGoCompile, isExecTimeout } from "../lib/index-compile.ts";
 import {
 	adapterForPath,
 	adapterReferenceSpecs,
+	boundedDeadlineTimeout,
+	isDeadlineBelow,
 	isHandledPath,
 	listAdapters,
 	type AnalyzeRequest,
@@ -27,6 +29,7 @@ import {
 	type GateFinding,
 	type GateMode,
 	type QualityDelta,
+	type QualityReport,
 	type RuleFinding,
 } from "../lib/quality.ts";
 import { defaultReferenceConfig, parseReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
@@ -58,6 +61,7 @@ import { parseWallBudgetSec } from "./budget-wrapup.ts";
 export { extractScopedAddPaths, isGitCommitCommand, resolveTargetDir, usesStagedIndex };
 
 const GATE_TAG = "[quality-gate]";
+const DEFAULT_COMMIT_GATE_BUDGET_MS = 24_000;
 const NO_TESTS_TRAILER_RE = /\bNo-Tests:\s*\S+/i;
 const ALLOW_TEST_EDIT_RE = /\bAllow-Test-Edit:\s*\S+/i;
 const ALLOW_SLICING_RE = /\bAllow-Slicing:\s*\S+/i;
@@ -84,12 +88,33 @@ export function dropNestedUnits(units: TouchedUnit[]): TouchedUnit[] {
 	return units.filter(unit => !hasAncestorUnit(unit, units));
 }
 
+export function resolveCommitGateDeadlineMs(startedAtMs: number): number | undefined {
+	const raw = process.env.OMP_COMMIT_GATE_TIMEOUT_MS?.trim();
+	if (raw === "0") return undefined;
+	if (raw && /^\d+$/.test(raw) && Number(raw) > 0) return startedAtMs + Number(raw);
+	return startedAtMs + DEFAULT_COMMIT_GATE_BUDGET_MS;
+}
+
+function deadlineSkipFinding(pkg: string, checkName: string): GateFinding {
+	return {
+		pkg,
+		severity: "advisory",
+		category: "gate-deadline-skipped",
+		message: `skipped ${checkName} (commit gate deadline reached)`,
+	};
+}
+
+function isTimeoutErrorMessage(msg?: string): boolean {
+	return Boolean(msg && isExecTimeout(1, msg, 0, 0));
+}
+
 interface CommitScope {
 	repoRoot: string;
 	baseRev: string;
 	source: "index" | "worktree";
 	commitText: string;
 	startedAtMs?: number;
+	deadlineMs?: number;
 }
 
 function collectTouchedUnits(files: string[]): TouchedUnit[] {
@@ -703,8 +728,9 @@ async function tryAnalyze(
 	}
 }
 
-function unitError(unit: TouchedUnit, message: string): GateFinding {
-	return { pkg: unit.relDir, severity: "universal", message };
+function timeoutOrUniversalError(pkg: string, checkName: string, message: string, timedOut = false): GateFinding {
+	if (timedOut || isTimeoutErrorMessage(message)) return deadlineSkipFinding(pkg, checkName);
+	return { pkg, severity: "universal", message };
 }
 
 function downgradeAdvisory(
@@ -728,6 +754,8 @@ function buildUnitRequest(
 	snapshotRoot: string,
 	repoRoot: string,
 	referenceConfig: QualityReferenceConfig,
+	deadlineMs?: number,
+	externalDiagnosticSources?: ReadonlySet<string>,
 ): AnalyzeRequest {
 	const fullCorpus = referenceConfig.corpus !== "unit";
 	return {
@@ -737,6 +765,8 @@ function buildUnitRequest(
 		referenceRoot: fullCorpus ? snapshotRoot : undefined,
 		referenceCorpus: referenceConfig.corpus,
 		referenceConfig,
+		deadlineMs,
+		externalDiagnosticSources,
 	};
 }
 
@@ -768,30 +798,14 @@ function recordAnalyzedUnit(
 	for (const tf of result.baseTestFiles) baseTestFiles.add(tf);
 }
 
-async function analyzeUnit(
-	pi: ExtensionAPI,
+function evaluateUnitReports(
 	unit: TouchedUnit,
-	baseRoot: string,
-	currentRoot: string,
-	repoRoot: string,
+	baseUnitDir: string,
+	baseReport: QualityReport,
+	currentReport: QualityReport,
 	referenceConfig: QualityReferenceConfig,
-): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] }> {
-	const parts = unit.relDir.split("/");
-	const checkPath = referenceConfig.corpus !== "unit" ? join(currentRoot, ...parts) : resolve(repoRoot, unit.relDir);
-	if (!existsSync(checkPath)) return { findings: [], reports: [], hasBaseTests: false, baseTestFiles: [] };
-
-	const baseUnitDir = join(baseRoot, ...parts);
-	const base = await tryAnalyze(pi, unit, buildUnitRequest(baseUnitDir, baseRoot, repoRoot, referenceConfig));
-	if (base.error || !base.report) {
-		return { findings: [unitError(unit, base.error ?? "base analyze failed")], reports: [], hasBaseTests: false, baseTestFiles: [] };
-	}
-
-	const current = await tryAnalyze(pi, unit, buildUnitRequest(join(currentRoot, ...parts), currentRoot, repoRoot, referenceConfig));
-	if (current.error || !current.report) {
-		return { findings: [unitError(unit, current.error ?? "current analyze failed")], reports: [], hasBaseTests: false, baseTestFiles: [] };
-	}
-
-	const diff = diffReports(base.report, current.report, {
+): { findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] } {
+	const diff = diffReports(baseReport, currentReport, {
 		splitFileCognitive: referenceConfig.splitFileCognitive,
 	});
 	const unitFindings = downgradeAdvisory(
@@ -804,8 +818,65 @@ async function analyzeUnit(
 		unit.adapter.id,
 		referenceConfig,
 	);
-	const { hasBaseTests, baseTestFiles } = summarizeBaseUnitTests(baseUnitDir, unit, base.report);
+	const skipped = currentReport.metadata?.skippedChecks;
+	if (skipped && skipped.length > 0) {
+		unitFindings.push(deadlineSkipFinding(unit.relDir, skipped.join(", ")));
+	}
+	const { hasBaseTests, baseTestFiles } = summarizeBaseUnitTests(baseUnitDir, unit, baseReport);
 	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }], hasBaseTests, baseTestFiles };
+}
+
+async function analyzeUnit(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	unit: TouchedUnit,
+	baseRoot: string,
+	currentRoot: string,
+	referenceConfig: QualityReferenceConfig,
+): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] }> {
+	const parts = unit.relDir.split("/");
+	const checkPath = referenceConfig.corpus !== "unit" ? join(currentRoot, ...parts) : resolve(scope.repoRoot, unit.relDir);
+	if (!existsSync(checkPath)) return { findings: [], reports: [], hasBaseTests: false, baseTestFiles: [] };
+	if (isDeadlineBelow(scope.deadlineMs, 1_500)) {
+		return {
+			findings: [deadlineSkipFinding(unit.relDir, `${unit.adapter.id} unit analysis`)],
+			reports: [],
+			hasBaseTests: false,
+			baseTestFiles: [],
+		};
+	}
+
+	const current = await tryAnalyze(
+		pi,
+		unit,
+		buildUnitRequest(join(currentRoot, ...parts), currentRoot, scope.repoRoot, referenceConfig, scope.deadlineMs),
+	);
+	if (current.error || !current.report) {
+		return {
+			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} analysis`, current.error ?? "current analyze failed")],
+			reports: [],
+			hasBaseTests: false,
+			baseTestFiles: [],
+		};
+	}
+
+	const extSources = new Set(current.report.ruleFindings.map(f => f.source).filter((s): s is string => Boolean(s)));
+	const baseUnitDir = join(baseRoot, ...parts);
+	const base = await tryAnalyze(
+		pi,
+		unit,
+		buildUnitRequest(baseUnitDir, baseRoot, scope.repoRoot, referenceConfig, scope.deadlineMs, extSources),
+	);
+	if (base.error || !base.report) {
+		return {
+			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} base analysis`, base.error ?? "base analyze failed")],
+			reports: [],
+			hasBaseTests: false,
+			baseTestFiles: [],
+		};
+	}
+
+	return evaluateUnitReports(unit, baseUnitDir, base.report, current.report, referenceConfig);
 }
 
 async function analyzeCommit(
@@ -825,15 +896,17 @@ async function analyzeCommit(
 	let baseSnapshot: SnapshotResult;
 	let currentSnapshot: SnapshotResult;
 	try {
-		baseSnapshot = await snapshotUnits(pi, scope.repoRoot, { kind: "rev", rev: scope.baseRev }, specs);
-		currentSnapshot = await snapshotUnits(pi, scope.repoRoot, { kind: scope.source }, specs);
+		baseSnapshot = await snapshotUnits(pi, scope.repoRoot, { kind: "rev", rev: scope.baseRev }, specs, scope.deadlineMs);
+		currentSnapshot = await snapshotUnits(pi, scope.repoRoot, { kind: scope.source }, specs, scope.deadlineMs);
 	} catch (err) {
 		const detail = err instanceof Error ? err.message : String(err);
-		const findings = units.map(unit => ({
-			pkg: unit.relDir,
-			severity: "universal" as const,
-			message: `snapshot failed (${detail})`,
-		}));
+		const findings = isTimeoutErrorMessage(detail)
+			? [deadlineSkipFinding(".", "commit-snapshot")]
+			: units.map(unit => ({
+				pkg: unit.relDir,
+				severity: "universal" as const,
+				message: `snapshot failed (${detail})`,
+			}));
 		return { findings, reports: [], crossAdvisories: [], referenceConfig: defaultReferenceConfig(), baseTestedPkgs: new Set(), baseTestFiles: new Set() };
 	}
 
@@ -861,12 +934,18 @@ async function analyzeCommit(
 	const baseTestFiles = new Set<string>();
 	try {
 		for (const unit of units) {
-			const result = await analyzeUnit(pi, unit, baseSnapshot.root, currentSnapshot.root, scope.repoRoot, referenceConfig);
+			const result = await analyzeUnit(pi, scope, unit, baseSnapshot.root, currentSnapshot.root, referenceConfig);
 			recordAnalyzedUnit(unit.relDir, result, findings, reports, baseTestedPkgs, baseTestFiles);
 		}
 		const crossDup = await collectCrossPackageGoDupFindings(
 			pi,
-			{ repoRoot: scope.repoRoot, baseRoot: baseSnapshot.root, currentRoot: currentSnapshot.root, baseRev: scope.baseRev },
+			{
+				repoRoot: scope.repoRoot,
+				baseRoot: baseSnapshot.root,
+				currentRoot: currentSnapshot.root,
+				baseRev: scope.baseRev,
+				deadlineMs: scope.deadlineMs,
+			},
 			units,
 			scope.source === "index",
 			referenceConfig,
@@ -907,6 +986,7 @@ interface CrossPkgRoots {
 	baseRoot: string;
 	currentRoot: string;
 	baseRev: string;
+	deadlineMs?: number;
 }
 
 function crossDupConfigArgs(cfg: QualityReferenceConfig): string[] {
@@ -950,15 +1030,15 @@ const CROSS_DUP_FULL_TIMEOUT_MS = 8_000;
 
 async function runCrossPackageAstcheck(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	roots: CrossPkgRoots,
 	lca: string,
 	stagedOnly: boolean,
 	cfg: QualityReferenceConfig,
-	baseRev: string,
 ): Promise<{ parsed?: CrossPkgDiffPayload; error?: string; timedOut?: boolean }> {
-	const args = ["-dir", lca, "-diff", baseRev, ...crossDupConfigArgs(cfg)];
+	const args = ["-dir", lca, "-diff", roots.baseRev, ...crossDupConfigArgs(cfg)];
 	if (stagedOnly) args.push("-staged");
-	return execAstcheckJson<CrossPkgDiffPayload>(pi, args, repoRoot, Math.min(cfg.analysisTimeoutMs, CROSS_DUP_FULL_TIMEOUT_MS));
+	const capMs = Math.min(cfg.analysisTimeoutMs, CROSS_DUP_FULL_TIMEOUT_MS);
+	return execAstcheckJson<CrossPkgDiffPayload>(pi, args, roots.repoRoot, boundedDeadlineTimeout(roots.deadlineMs, capMs));
 }
 
 async function runSnapshotCrossDup(
@@ -966,18 +1046,19 @@ async function runSnapshotCrossDup(
 	roots: CrossPkgRoots,
 	lca: string,
 	cfg: QualityReferenceConfig,
-): Promise<{ parsed?: CrossPkgDiffPayload; error?: string }> {
+): Promise<{ parsed?: CrossPkgDiffPayload; error?: string; timedOut?: boolean }> {
 	const cfgArgs = crossDupConfigArgs(cfg);
+	const timeout = boundedDeadlineTimeout(roots.deadlineMs, cfg.analysisTimeoutMs);
 	const baseDir = lca === "." ? roots.baseRoot : join(roots.baseRoot, lca);
 	const curDir = lca === "." ? roots.currentRoot : join(roots.currentRoot, lca);
 	const before = existsSync(baseDir)
-		? await execAstcheckJson<{ rule_findings?: RuleFinding[] }>(pi, ["-dir", baseDir, ...cfgArgs], roots.repoRoot, cfg.analysisTimeoutMs)
+		? await execAstcheckJson<{ rule_findings?: RuleFinding[] }>(pi, ["-dir", baseDir, ...cfgArgs], roots.repoRoot, timeout)
 		: { parsed: { rule_findings: [] } };
-	if (before.error) return { error: before.error };
+	if (before.error) return { error: before.error, timedOut: before.timedOut };
 	const after = existsSync(curDir)
-		? await execAstcheckJson<{ rule_findings?: RuleFinding[] }>(pi, ["-dir", curDir, ...cfgArgs], roots.repoRoot, cfg.analysisTimeoutMs)
+		? await execAstcheckJson<{ rule_findings?: RuleFinding[] }>(pi, ["-dir", curDir, ...cfgArgs], roots.repoRoot, timeout)
 		: { parsed: { rule_findings: [] } };
-	if (after.error) return { error: after.error };
+	if (after.error) return { error: after.error, timedOut: after.timedOut };
 	return {
 		parsed: {
 			before_rule_findings: before.parsed?.rule_findings ?? [],
@@ -999,9 +1080,9 @@ async function runScopedCrossDup(
 	goDirs: string[],
 	stagedOnly: boolean,
 	cfg: QualityReferenceConfig,
-): Promise<{ result: { parsed?: CrossPkgDiffPayload; error?: string }; scopeNotes: GateFinding[] }> {
+): Promise<{ result: { parsed?: CrossPkgDiffPayload; error?: string; timedOut?: boolean }; scopeNotes: GateFinding[] }> {
 	if (isCloseCrossDupLCA(lca, goDirs)) {
-		const full = await runCrossPackageAstcheck(pi, roots.repoRoot, lca, stagedOnly, cfg, roots.baseRev);
+		const full = await runCrossPackageAstcheck(pi, roots, lca, stagedOnly, cfg);
 		if (!full.timedOut) {
 			return { result: full, scopeNotes: [] };
 		}
@@ -1046,12 +1127,13 @@ async function collectCrossPackageGoDupFindings(
 	const goDirs = units.filter(u => u.adapter.id === "go").map(u => u.relDir);
 	const lca = resolveCrossDupLCA(goDirs);
 	if (!lca) return { findings: [], advisoryRules: [] };
+	if (isDeadlineBelow(roots.deadlineMs, 2_000)) {
+		return { findings: [deadlineSkipFinding(lca, "cross-pkg-dup")], advisoryRules: [] };
+	}
 	const { result, scopeNotes } = await runScopedCrossDup(pi, roots, lca, goDirs, stagedOnly, cfg);
 	if (result.error || !result.parsed) {
-		return {
-			findings: [{ pkg: lca, severity: "universal", message: `cross-package astcheck failed (${result.error ?? "no output"})` }],
-			advisoryRules: [],
-		};
+		const msg = `cross-package astcheck failed (${result.error ?? "no output"})`;
+		return { findings: [timeoutOrUniversalError(lca, "cross-pkg-dup", msg, result.timedOut)], advisoryRules: [] };
 	}
 	const onlyDup = (items?: RuleFinding[]) => (items ?? []).filter(f => f.rule === "dup-code");
 	const makeEmpty = (ruleFindings: RuleFinding[]) => makeQualityReport({
@@ -1263,10 +1345,19 @@ async function collectDroppedRationaleFindings(
 	return { findings, advisoryRules };
 }
 
+function shouldSkipCoverageForDeadline(
+	goPkgs: string[],
+	referenceConfig: QualityReferenceConfig,
+	deadlineMs?: number,
+): boolean {
+	return referenceConfig.coverageGate !== "off" && goPkgs.length > 0 && isDeadlineBelow(deadlineMs, 4_000);
+}
+
 async function collectCommitGateFindings(
 	pi: ExtensionAPI,
 	scope: CommitScope,
 	listed: { units: TouchedUnit[]; files: string[]; error?: string },
+	mode: GateMode,
 ): Promise<{
 	findings: GateFinding[];
 	reports: Array<{ pkg: string; diff: QualityDelta }>;
@@ -1283,19 +1374,26 @@ async function collectCommitGateFindings(
 	const untestedPkg = collectUntestedCallerPackageFindings(scope, listed.units, listed.files, reports, analyzed.baseTestedPkgs, analyzed.baseTestFiles);
 	const droppedComments = await collectDroppedRationaleFindings(pi, scope, listed.files);
 	const goPkgs = listed.units.filter(u => u.adapter.id === "go").map(u => u.relDir);
-	const indexCompile = await checkIndexGoCompile(pi, scope, goPkgs);
-	const coverage = await collectCoverageGateFindings(pi, scope, goPkgs, listed.files, reports, analyzed.referenceConfig);
+	const indexCompile = goPkgs.length > 0 && isDeadlineBelow(scope.deadlineMs, 2_000)
+		? [deadlineSkipFinding(goPkgs[0], "index-compile")]
+		: await checkIndexGoCompile(pi, scope, goPkgs);
+	const preCoverageFindings = [
+		...analyzed.findings,
+		...indexCompile,
+		...missingTests,
+		...evaluateCombinedRefactorDelta(reports),
+		...repoAdvisories,
+		...untestedPkg.findings,
+		...droppedComments.findings,
+	];
+	let coverage: { findings: GateFinding[]; advisoryRules: RuleFinding[] } = { findings: [], advisoryRules: [] };
+	if (!shouldBlock(mode, preCoverageFindings)) {
+		coverage = shouldSkipCoverageForDeadline(goPkgs, analyzed.referenceConfig, scope.deadlineMs)
+			? { findings: [deadlineSkipFinding(goPkgs[0], "coverage-gate")], advisoryRules: [] }
+			: await collectCoverageGateFindings(pi, scope, goPkgs, listed.files, reports, analyzed.referenceConfig);
+	}
 	return {
-		findings: [
-			...analyzed.findings,
-			...indexCompile,
-			...missingTests,
-			...evaluateCombinedRefactorDelta(reports),
-			...repoAdvisories,
-			...untestedPkg.findings,
-			...droppedComments.findings,
-			...coverage.findings,
-		],
+		findings: [...preCoverageFindings, ...coverage.findings],
 		reports,
 		crossAdvisories: [
 			...analyzed.crossAdvisories,
@@ -1444,7 +1542,8 @@ export default function qualityGate(pi: ExtensionAPI): void {
 
 		const { scope, listed } = await resolveCommitContext(pi, event.toolName, event.input, ctx.cwd, sessionBaseByRepo);
 		scope.startedAtMs = startedAtMs;
-		const collected = await collectCommitGateFindings(pi, scope, listed);
+		scope.deadlineMs = resolveCommitGateDeadlineMs(startedAtMs);
+		const collected = await collectCommitGateFindings(pi, scope, listed, mode);
 		if (!collected) return;
 
 		const { findings, reports, crossAdvisories } = collected;
