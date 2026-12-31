@@ -974,7 +974,127 @@ def _py_ann_assign_fields(node: ast.ClassDef) -> list[tuple[str, ast.expr]]:
     ]
 
 
-def _py_eval_class_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict[str, set[str]]) -> dict[str, object] | None:
+_PY_PARAM_BAG_MIN_FIELDS = 7
+
+
+def _py_init_self_fields(fn: ast.FunctionDef) -> set[str]:
+    fields: set[str] = set()
+    for sub in ast.walk(fn):
+        targets = sub.targets if isinstance(sub, ast.Assign) else ([sub.target] if isinstance(sub, ast.AnnAssign) else [])
+        for tgt in targets:
+            if attr := _py_self_attr_name(tgt):
+                fields.add(attr)
+    return fields
+
+
+def _py_class_all_fields(node: ast.ClassDef) -> set[str]:
+    fields = {name for name, _ in _py_ann_assign_fields(node)}
+    for item in node.body:
+        if isinstance(item, ast.FunctionDef) and item.name == "__init__":
+            fields.update(_py_init_self_fields(item))
+    return fields
+
+
+def _py_class_non_dunder_methods(node: ast.ClassDef) -> set[str]:
+    return {
+        item.name
+        for item in node.body
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not (item.name.startswith("__") and item.name.endswith("__"))
+    }
+
+
+def _py_fn_sig_type_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    names: set[str] = set()
+    args = node.args
+    all_args = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+    for extra in (args.vararg, args.kwarg):
+        if extra is not None:
+            all_args.append(extra)
+    for arg in all_args:
+        if arg.annotation is not None:
+            collect_annotation_names(arg.annotation, names)
+    if node.returns is not None:
+        collect_annotation_names(node.returns, names)
+    return names
+
+
+def _py_record_class_field_refs(node: ast.ClassDef, refs_by_owner: dict[str, set[str]]) -> None:
+    for _, ann in _py_ann_assign_fields(node):
+        names: set[str] = set()
+        collect_annotation_names(ann, names)
+        for name in names:
+            if name != node.name:
+                refs_by_owner.setdefault(name, set()).add(f"cls:{node.name}:{node.lineno}")
+
+
+def _py_collect_sig_type_refs(prod_trees: list[tuple[str, ast.AST]]) -> dict[str, set[str]]:
+    refs_by_owner: dict[str, set[str]] = {}
+    for _, tree in prod_trees:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for name in _py_fn_sig_type_names(node):
+                    refs_by_owner.setdefault(name, set()).add(f"fn:{node.name}:{node.lineno}")
+            elif isinstance(node, ast.ClassDef):
+                _py_record_class_field_refs(node, refs_by_owner)
+    return refs_by_owner
+
+
+def _py_walk_ext_calls(
+    node: ast.AST,
+    enclosing_cls: str,
+    classes_by_method: dict[str, list[str]],
+    out: dict[str, set[str]],
+) -> None:
+    if isinstance(node, ast.ClassDef):
+        for child in node.body:
+            _py_walk_ext_calls(child, node.name, classes_by_method, out)
+        return
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        for cname in classes_by_method.get(node.func.attr, ()):
+            if cname != enclosing_cls:
+                out.setdefault(cname, set()).add(node.func.attr)
+    for child in ast.iter_child_nodes(node):
+        _py_walk_ext_calls(child, enclosing_cls, classes_by_method, out)
+
+
+def _py_collect_ext_method_calls(
+    prod_trees: list[tuple[str, ast.AST]],
+    methods_by_class: dict[str, set[str]],
+) -> dict[str, set[str]]:
+    classes_by_method: dict[str, list[str]] = {}
+    for cname, mset in methods_by_class.items():
+        for mname in mset:
+            classes_by_method.setdefault(mname, []).append(cname)
+    out: dict[str, set[str]] = {}
+    for _, tree in prod_trees:
+        _py_walk_ext_calls(tree, "", classes_by_method, out)
+    return out
+
+
+def _py_is_one_method_param_bag(
+    node: ast.ClassDef,
+    field_count: int,
+    sig_refs: dict[str, set[str]],
+    ext_calls: dict[str, set[str]],
+) -> bool:
+    if not _py_is_private_name(node.name) or node.bases or field_count < _PY_PARAM_BAG_MIN_FIELDS:
+        return False
+    if sig_refs.get(node.name):
+        return False
+    methods = _py_class_non_dunder_methods(node)
+    if not (1 <= len(methods) <= 2):
+        return False
+    return len(ext_calls.get(node.name, set())) <= 1
+
+
+def _py_eval_class_lifetime(
+    rel: str,
+    node: ast.ClassDef,
+    methods_by_class: dict[str, set[str]],
+    sig_refs: dict[str, set[str]],
+    ext_calls: dict[str, set[str]],
+) -> dict[str, object] | None:
     if node.name.endswith(("Options", "Config")):
         return None
     is_private = _py_is_private_name(node.name)
@@ -988,6 +1108,9 @@ def _py_eval_class_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict
     )
     if fields > red:
         return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (max {red}); split cohesive concerns", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": fields}
+    all_fields = len(_py_class_all_fields(node))
+    if _py_is_one_method_param_bag(node, all_fields, sig_refs, ext_calls):
+        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"private class {node.name} has {all_fields} fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope class (>= 3 methods) or direct parameters", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": 1}
     if fields >= amber:
         return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (approaching limit {red})", "source": "pycheck:type-lifetime", "severity": "advisory", "symbol": node.name, "value": fields}
     return None
@@ -995,11 +1118,7 @@ def _py_eval_class_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict
 
 def _py_index_class_methods(all_trees: list[tuple[str, ast.AST]]) -> dict[str, set[str]]:
     return {
-        node.name: {
-            item.name
-            for item in node.body
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not item.name.startswith("__")
-        }
+        node.name: _py_class_non_dunder_methods(node)
         for _, tree in all_trees
         for node in ast.walk(tree)
         if isinstance(node, ast.ClassDef)
@@ -1012,12 +1131,15 @@ def _py_collect_type_lifetime(
     selected_rels: set[str],
 ) -> list[dict[str, object]]:
     methods_by_class = _py_index_class_methods(all_trees)
+    prod_methods = _py_index_class_methods(prod_trees)
+    sig_refs = _py_collect_sig_type_refs(prod_trees)
+    ext_calls = _py_collect_ext_method_calls(prod_trees, prod_methods)
     findings: list[dict[str, object]] = []
     for rel, tree in prod_trees:
         if rel not in selected_rels:
             continue
         for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef) and (hit := _py_eval_class_lifetime(rel, node, methods_by_class)):
+            if isinstance(node, ast.ClassDef) and (hit := _py_eval_class_lifetime(rel, node, methods_by_class, sig_refs, ext_calls)):
                 findings.append(hit)
     return findings
 

@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 const WRAPUP_TAG = "[budget-wrapup]";
 const CHECKPOINTS = [25, 50, 75, 90] as const;
 const TIME_CHECKPOINTS = [40, 62, 76] as const;
-export const LATE_COMMIT_FREEZE_PCT = 84;
+export const LATE_COMMIT_FREEZE_PCT = 82;
 
 export interface WrapupState {
 	sessionId: string;
@@ -159,7 +159,7 @@ async function checkLateCommitFreeze(
 	cwd: string | undefined,
 	nowMs: number,
 ): Promise<{ block: true; reason: string } | undefined> {
-	if (toolName !== "edit" && toolName !== "write") return undefined;
+	if (toolName === "todo") return undefined;
 	const budgetTimeSec = state.budgetTimeSec ?? 0;
 	if (budgetTimeSec <= 0 || !state.baseHeadSha) return undefined;
 
@@ -170,7 +170,7 @@ async function checkLateCommitFreeze(
 
 	return {
 		block: true,
-		reason: `${WRAPUP_TAG} ${Math.round(timePct)}% of wall-time budget elapsed (${Math.round(elapsedSec)}s/${budgetTimeSec}s) and HEAD already has a clean commit. Do not start a late post-commit edit cycle that risks timing out; deliver your final report now and note optional follow-up items.`,
+		reason: `${WRAPUP_TAG} ${Math.round(timePct)}% of wall-time budget elapsed (${Math.round(elapsedSec)}s/${budgetTimeSec}s) and HEAD already has a clean commit. Stop all further tool calls and finish your turn immediately so the session exits cleanly before the hard deadline.`,
 	};
 }
 

@@ -193,8 +193,8 @@ test("surfaces wall-time checkpoint on tool_result, merges pending and live noti
 	}
 });
 
-test("late-commit freeze at >= 84% blocks edit/write on clean committed HEAD and allows uncommitted or dirty trees", async () => {
-	assert.equal(LATE_COMMIT_FREEZE_PCT, 84);
+test("late-commit freeze at >= 82% blocks all non-todo tools on clean committed HEAD and allows uncommitted or dirty trees", async () => {
+	assert.equal(LATE_COMMIT_FREEZE_PCT, 82);
 	const prevEnv = process.env.OMP_WRAPUP_MAX_TIME_SEC;
 	const realNow = Date.now;
 	let fakeNow = 10_000;
@@ -228,32 +228,43 @@ test("late-commit freeze at >= 84% blocks edit/write on clean committed HEAD and
 
 		await onSessionStart({}, ctx);
 
-		// Below 84%: always allowed even with a clean commit.
+		// Below 82%: always allowed even with a clean commit.
 		currentHead = "sha-commit-1";
 		currentStatus = "";
-		fakeNow = 93_000;
+		fakeNow = 91_000;
 		assert.equal(await onToolCall({ toolName: "edit" }, ctx), undefined);
+		assert.equal(await onToolCall({ toolName: "read" }, ctx), undefined);
+		assert.equal(await onToolCall({ toolName: "bash" }, ctx), undefined);
 
-		// At >= 84% with clean committed HEAD: blocks edit and write, allows read/bash.
-		fakeNow = 95_000;
+		// At >= 82% with clean committed HEAD: blocks edit, write, read, bash, etc.; allows todo and subagents.
+		fakeNow = 92_000;
 		const editBlocked = (await onToolCall({ toolName: "edit" }, ctx)) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(editBlocked?.block, true);
-		assert.match(editBlocked?.reason ?? "", /85% of wall-time budget elapsed \(85s\/100s\) and HEAD already has a clean commit/);
+		assert.match(editBlocked?.reason ?? "", /82% of wall-time budget elapsed \(82s\/100s\) and HEAD already has a clean commit/);
+		assert.match(editBlocked?.reason ?? "", /Stop all further tool calls and finish your turn immediately/);
 
 		const writeBlocked = (await onToolCall({ toolName: "write" }, ctx)) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(writeBlocked?.block, true);
-		assert.equal(await onToolCall({ toolName: "bash" }, ctx), undefined);
+		const readBlocked = (await onToolCall({ toolName: "read" }, ctx)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(readBlocked?.block, true);
+		const bashBlocked = (await onToolCall({ toolName: "bash" }, ctx)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(bashBlocked?.block, true);
+		assert.equal(await onToolCall({ toolName: "todo" }, ctx), undefined);
 		assert.equal(await onToolCall({ toolName: "edit" }, { ...ctx, agent: { kind: "sub" } }), undefined);
 
-		// At >= 84% when HEAD === baseHeadSha (0 commits yet): allowed.
+		// At >= 82% when HEAD === baseHeadSha (0 commits yet): all tools allowed.
 		currentHead = "sha-base";
 		currentStatus = "";
+		assert.equal(await onToolCall({ toolName: "read" }, ctx), undefined);
+		assert.equal(await onToolCall({ toolName: "bash" }, ctx), undefined);
 		assert.equal(await onToolCall({ toolName: "edit" }, ctx), undefined);
 		assert.equal(await onToolCall({ toolName: "write" }, ctx), undefined);
 
-		// At >= 84% when HEAD !== baseHeadSha but worktree is dirty: allowed.
+		// At >= 82% when HEAD !== baseHeadSha but worktree is dirty: all tools allowed.
 		currentHead = "sha-commit-1";
 		currentStatus = " M foo.go\n";
+		assert.equal(await onToolCall({ toolName: "read" }, ctx), undefined);
+		assert.equal(await onToolCall({ toolName: "bash" }, ctx), undefined);
 		assert.equal(await onToolCall({ toolName: "edit" }, ctx), undefined);
 		assert.equal(await onToolCall({ toolName: "write" }, ctx), undefined);
 	} finally {

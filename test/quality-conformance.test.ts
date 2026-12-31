@@ -1418,3 +1418,134 @@ test("iter6 cross-language conformance: 2-caller 2-func cog=5 shared file is exe
 		}
 	}
 });
+
+test("iter7 conformance #27: 1-method >=7-field parameter-bag struct/class fires type-lifetime error while 3-method cohesive scope passes across Go, Python, and TypeScript", async () => {
+	const langs = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			badFiles: {
+				"setup.go": [
+					"package p",
+					"type algoliaRetrievalSourceSetup struct {",
+					"\tf1, f2, f3, f4, f5, f6, f7, f8, f9 int",
+					"}",
+					"func (s algoliaRetrievalSourceSetup) objectIDs() int { return s.f1 + s.f2 }",
+					"func (s algoliaRetrievalSourceSetup) build() int { return s.objectIDs() + s.f3 + s.f4 + s.f5 + s.f6 + s.f7 + s.f8 + s.f9 }",
+					"func Entry() int { return (algoliaRetrievalSourceSetup{f1: 1}).build() }",
+				].join("\n"),
+			},
+			goodFiles: {
+				"setup.go": [
+					"package p",
+					"type sourceBuilder struct {",
+					"\tf1, f2, f3, f4, f5, f6, f7, f8, f9, f10 int",
+					"}",
+					"func (b sourceBuilder) buildPrimary() int { return b.f1 + b.f2 + b.f3 }",
+					"func (b sourceBuilder) buildFallback() int { return b.f4 + b.f5 + b.f6 }",
+					"func (b sourceBuilder) buildExtra() int { return b.f7 + b.f8 + b.f9 + b.f10 }",
+					"func Entry() int {",
+					"\tb := sourceBuilder{f1: 1}",
+					"\treturn b.buildPrimary() + b.buildFallback() + b.buildExtra()",
+					"}",
+				].join("\n"),
+			},
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			badFiles: {
+				"setup.py": [
+					"class _AlgoliaSourceSetup:",
+					"    f1: int",
+					"    f2: int",
+					"    f3: int",
+					"    f4: int",
+					"    f5: int",
+					"    f6: int",
+					"    f7: int",
+					"    f8: int",
+					"    f9: int",
+					"    def _object_ids(self) -> int:",
+					"        return self.f1 + self.f2",
+					"    def build(self) -> int:",
+					"        return self._object_ids() + self.f3 + self.f4 + self.f5 + self.f6 + self.f7 + self.f8 + self.f9",
+					"def entry() -> int:",
+					"    return _AlgoliaSourceSetup().build()",
+				].join("\n"),
+			},
+			goodFiles: {
+				"setup.py": [
+					"class _SourceBuilder:",
+					"    f1: int",
+					"    f2: int",
+					"    f3: int",
+					"    f4: int",
+					"    f5: int",
+					"    f6: int",
+					"    f7: int",
+					"    f8: int",
+					"    f9: int",
+					"    f10: int",
+					"    def build_primary(self) -> int:",
+					"        return self.f1 + self.f2 + self.f3",
+					"    def build_fallback(self) -> int:",
+					"        return self.f4 + self.f5 + self.f6",
+					"    def build_extra(self) -> int:",
+					"        return self.f7 + self.f8 + self.f9 + self.f10",
+					"def entry() -> int:",
+					"    b = _SourceBuilder()",
+					"    return b.build_primary() + b.build_fallback() + b.build_extra()",
+				].join("\n"),
+			},
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			badFiles: {
+				"setup.ts": [
+					"class AlgoliaSourceSetup {",
+					"\tf1 = 0; f2 = 0; f3 = 0; f4 = 0; f5 = 0; f6 = 0; f7 = 0; f8 = 0; f9 = 0;",
+					"\tobjectIDs(): number { return this.f1 + this.f2; }",
+					"\tbuild(): number { return this.objectIDs() + this.f3 + this.f4 + this.f5 + this.f6 + this.f7 + this.f8 + this.f9; }",
+					"}",
+					"export function entry(): number { return new AlgoliaSourceSetup().build(); }",
+				].join("\n"),
+			},
+			goodFiles: {
+				"setup.ts": [
+					"class SourceBuilder {",
+					"\tf1 = 0; f2 = 0; f3 = 0; f4 = 0; f5 = 0; f6 = 0; f7 = 0; f8 = 0; f9 = 0; f10 = 0;",
+					"\tbuildPrimary(): number { return this.f1 + this.f2 + this.f3; }",
+					"\tbuildFallback(): number { return this.f4 + this.f5 + this.f6; }",
+					"\tbuildExtra(): number { return this.f7 + this.f8 + this.f9 + this.f10; }",
+					"}",
+					"export function entry(): number {",
+					"\tconst b = new SourceBuilder();",
+					"\treturn b.buildPrimary() + b.buildFallback() + b.buildExtra();",
+					"}",
+				].join("\n"),
+			},
+		},
+	];
+
+	for (const lang of langs) {
+		const dirBad = mkdtempSync(join(tmpdir(), `iter7-parambag-bad-${lang.id}-`));
+		const dirGood = mkdtempSync(join(tmpdir(), `iter7-parambag-good-${lang.id}-`));
+		try {
+			for (const [name, content] of Object.entries(lang.badFiles)) writeFileSync(join(dirBad, name), content, "utf8");
+			for (const [name, content] of Object.entries(lang.goodFiles)) writeFileSync(join(dirGood, name), content, "utf8");
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dirBad, "astcheck", args) });
+			const repBad = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirBad, cwd: dirBad, shallow: true });
+			const hitBad = repBad.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "error" && f.value === 1);
+			assert.ok(hitBad, `${lang.id}: expected 1-method >=7-field param-bag type-lifetime error, got ${JSON.stringify(repBad.ruleFindings)}`);
+
+			const repGood = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirGood, cwd: dirGood, shallow: true });
+			const hitGood = repGood.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "error");
+			assert.equal(hitGood, undefined, `${lang.id}: 3-method cohesive scope struct must NOT fire type-lifetime error, got ${JSON.stringify(hitGood)}`);
+		} finally {
+			rmSync(dirBad, { recursive: true, force: true });
+			rmSync(dirGood, { recursive: true, force: true });
+		}
+	}
+});

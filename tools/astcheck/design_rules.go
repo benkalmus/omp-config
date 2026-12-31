@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	paramBagMinFields        = 7
 	privateStructAmberFields = 9
 	privateStructRedFields   = 10
 	publicStructAmberFields  = 13
@@ -586,20 +587,27 @@ func countStructFields(st *ast.StructType) (int, bool) {
 }
 
 type structLifetimeChecker struct {
-	fset          *token.FileSet
-	pkg           *packageData
-	singleUseSet  map[string]bool
-	constructions map[string]map[string]bool
-	callers       map[string]map[string]bool
+	fset           *token.FileSet
+	pkg            *packageData
+	singleUseSet   map[string]bool
+	constructions  map[string]map[string]bool
+	callers        map[string]map[string]bool
+	methodsByType  map[string]map[string]bool
+	ifaceMethods   map[string]bool
+	extMethodCalls map[string]map[string]bool
 }
 
 func findStructLifetimeFindings(fset *token.FileSet, pkg *packageData, singleUseSet map[string]bool) []RuleFinding {
+	methodsByType := collectProdTypeMethodSets(pkg)
 	checker := structLifetimeChecker{
-		fset:          fset,
-		pkg:           pkg,
-		singleUseSet:  singleUseSet,
-		constructions: countCompositeLitOwners(pkg),
-		callers:       buildCallerSets(pkg),
+		fset:           fset,
+		pkg:            pkg,
+		singleUseSet:   singleUseSet,
+		constructions:  countCompositeLitOwners(pkg),
+		callers:        buildCallerSets(pkg),
+		methodsByType:  methodsByType,
+		ifaceMethods:   collectPackageInterfaceMethods(pkg),
+		extMethodCalls: collectExternalMethodCalls(pkg, methodsByType),
 	}
 	var findings []RuleFinding
 	for _, item := range prodTypeDecls(pkg) {
@@ -614,28 +622,142 @@ func findStructLifetimeFindings(fset *token.FileSet, pkg *packageData, singleUse
 	return findings
 }
 
+func (c structLifetimeChecker) hasInterfaceOrExportedMethod(mset map[string]bool) bool {
+	for mname := range mset {
+		if c.ifaceMethods[mname] || ast.IsExported(mname) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c structLifetimeChecker) isOneMethodParamBag(name string, fields int) bool {
+	if ast.IsExported(name) || fields < paramBagMinFields {
+		return false
+	}
+	if c.pkg.paramTypeRefs[name] > 0 || c.pkg.resultTypeRefs[name] > 0 || c.pkg.fieldTypeRefs[name] > 0 {
+		return false
+	}
+	mset := c.methodsByType[name]
+	if len(mset) < 1 || len(mset) > 2 || c.hasInterfaceOrExportedMethod(mset) {
+		return false
+	}
+	return len(c.extMethodCalls[name]) <= 1
+}
+
+func structLifetimeFinding(file string, line int, symbol, severity, message string, value int) RuleFinding {
+	return RuleFinding{
+		File:     file,
+		Line:     line,
+		Rule:     "type-lifetime",
+		Message:  message,
+		Source:   "astcheck:type-lifetime",
+		Severity: severity,
+		Symbol:   symbol,
+		Value:    value,
+	}
+}
+
+func (c structLifetimeChecker) isBreadthOneZeroMethod(name string) bool {
+	if ast.IsExported(name) || c.pkg.methodReceivers[name] != 0 || c.singleUseSet[name] {
+		return false
+	}
+	return isBreadthOneChain(name, c.pkg, c.constructions, c.callers)
+}
+
 func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (RuleFinding, bool) {
 	name := item.spec.Name.Name
 	fields, hasTag := countStructFields(st)
 	if hasTag || isExemptStructName(name) {
 		return RuleFinding{}, false
 	}
-	exported := ast.IsExported(name)
 	amber, red, scope := privateStructAmberFields, privateStructRedFields, "unexported"
-	if exported {
+	if ast.IsExported(name) {
 		amber, red, scope = publicStructAmberFields, publicStructRedFields, "exported"
 	}
 	line := c.fset.Position(item.spec.Pos()).Line
 	if fields > red {
-		return RuleFinding{File: item.rel, Line: line, Rule: "type-lifetime", Message: fmt.Sprintf("%s struct %s has %d fields (max %d); split cohesive concerns", scope, name, fields, red), Source: "astcheck:type-lifetime", Severity: "error", Symbol: name, Value: fields}, true
+		msg := fmt.Sprintf("%s struct %s has %d fields (max %d); split cohesive concerns", scope, name, fields, red)
+		return structLifetimeFinding(item.rel, line, name, "error", msg, fields), true
+	}
+	if c.isOneMethodParamBag(name, fields) {
+		msg := fmt.Sprintf("unexported struct %s has %d fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope struct (>= 3 methods) or direct parameters", name, fields)
+		return structLifetimeFinding(item.rel, line, name, "error", msg, 1), true
 	}
 	if fields >= amber {
-		return RuleFinding{File: item.rel, Line: line, Rule: "type-lifetime", Message: fmt.Sprintf("%s struct %s has %d fields (approaching limit %d)", scope, name, fields, red), Source: "astcheck:type-lifetime", Severity: "advisory", Symbol: name, Value: fields}, true
+		msg := fmt.Sprintf("%s struct %s has %d fields (approaching limit %d)", scope, name, fields, red)
+		return structLifetimeFinding(item.rel, line, name, "advisory", msg, fields), true
 	}
-	if !exported && c.pkg.methodReceivers[name] == 0 && !c.singleUseSet[name] && isBreadthOneChain(name, c.pkg, c.constructions, c.callers) {
-		return RuleFinding{File: item.rel, Line: line, Rule: "type-lifetime", Message: fmt.Sprintf("unexported 0-method struct %s has breadth-1 lifetime (constructed in 1 func and only forwarded down a single-caller chain); pass values directly or add cohesive methods", name), Source: "astcheck:type-lifetime", Severity: "error", Symbol: name}, true
+	if c.isBreadthOneZeroMethod(name) {
+		msg := fmt.Sprintf("unexported 0-method struct %s has breadth-1 lifetime (constructed in 1 func and only forwarded down a single-caller chain); pass values directly or add cohesive methods", name)
+		return structLifetimeFinding(item.rel, line, name, "error", msg, 0), true
 	}
 	return RuleFinding{}, false
+}
+
+func collectProdTypeMethodSets(pkg *packageData) map[string]map[string]bool {
+	out := make(map[string]map[string]bool)
+	for _, pf := range pkg.prodFiles {
+		if !ast.IsGenerated(pf.file) {
+			recordMethodSetsInFile(pf.file, out)
+		}
+	}
+	return out
+}
+
+func collectPackageInterfaceMethods(pkg *packageData) map[string]bool {
+	out := make(map[string]bool)
+	for _, item := range prodTypeDecls(pkg) {
+		iface, ok := item.spec.Type.(*ast.InterfaceType)
+		if !ok || iface.Methods == nil {
+			continue
+		}
+		for _, mname := range interfaceMethodNames(iface) {
+			out[mname] = true
+		}
+	}
+	return out
+}
+
+func funcDeclRecvType(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return ""
+	}
+	return receiverBaseName(fn.Recv.List[0].Type)
+}
+
+func recordExtCallsInFunc(fn *ast.FuncDecl, typesByMethod map[string][]string, out map[string]map[string]bool) {
+	recvType := funcDeclRecvType(fn)
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		for _, typeName := range typesByMethod[sel.Sel.Name] {
+			if typeName != recvType {
+				addSetEntry(out, typeName, sel.Sel.Name)
+			}
+		}
+		return true
+	})
+}
+
+func collectExternalMethodCalls(pkg *packageData, methodsByType map[string]map[string]bool) map[string]map[string]bool {
+	typesByMethod := make(map[string][]string)
+	for typeName, mset := range methodsByType {
+		for mname := range mset {
+			typesByMethod[mname] = append(typesByMethod[mname], typeName)
+		}
+	}
+	out := make(map[string]map[string]bool)
+	for _, item := range prodFuncDecls(pkg) {
+		recordExtCallsInFunc(item.fn, typesByMethod, out)
+	}
+	return out
 }
 
 func countCompositeLitOwners(pkg *packageData) map[string]map[string]bool {

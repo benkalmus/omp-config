@@ -1849,8 +1849,111 @@ function evalTsInterfaceNode(n, sf, file, implMethodSets) {
   return evalTsPropCap(file, line, name, exported, props);
 }
 
+const TS_PARAM_BAG_MIN_FIELDS = 7;
+
+function collectTypeRefNamesInNode(typeNode, out) {
+  if (!typeNode) return;
+  const walk = (n) => {
+    if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) out.add(n.typeName.text);
+    ts.forEachChild(n, walk);
+  };
+  walk(typeNode);
+}
+
+function collectTsSigTypeRefs(prodMods) {
+  const refs = new Set();
+  for (const mod of prodMods) {
+    const walk = (n) => {
+      if (ts.isFunctionLike(n)) {
+        for (const p of n.parameters) collectTypeRefNamesInNode(p.type, refs);
+        collectTypeRefNamesInNode(n.type, refs);
+      } else if (ts.isPropertyDeclaration(n) || ts.isPropertySignature(n)) {
+        collectTypeRefNamesInNode(n.type, refs);
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(mod.sourceFile);
+  }
+  return refs;
+}
+
+function collectTsClassMethodMap(prodMods) {
+  const methodsByClass = new Map();
+  for (const mod of prodMods) {
+    const walk = (n) => {
+      if (ts.isClassDeclaration(n) && n.name) {
+        const mset = new Set();
+        for (const m of n.members) {
+          if (ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)) mset.add(m.name.text);
+        }
+        methodsByClass.set(n.name.text, mset);
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(mod.sourceFile);
+  }
+  return methodsByClass;
+}
+
+function collectTsExtMethodCalls(prodMods, methodsByClass) {
+  const classesByMethod = new Map();
+  for (const [cname, mset] of methodsByClass) {
+    for (const mname of mset) {
+      if (!classesByMethod.has(mname)) classesByMethod.set(mname, []);
+      classesByMethod.get(mname).push(cname);
+    }
+  }
+  const out = new Map();
+  for (const mod of prodMods) {
+    const walk = (n, enclosingCls) => {
+      const nextCls = ts.isClassDeclaration(n) && n.name ? n.name.text : enclosingCls;
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
+        const mname = n.expression.name.text;
+        for (const cname of classesByMethod.get(mname) || []) {
+          if (cname !== nextCls) {
+            if (!out.has(cname)) out.set(cname, new Set());
+            out.get(cname).add(mname);
+          }
+        }
+      }
+      ts.forEachChild(n, (c) => walk(c, nextCls));
+    };
+    walk(mod.sourceFile, "");
+  }
+  return out;
+}
+
+function isTsParamBagCandidate(n, sigRefs) {
+  if (!n.name || tsHasExportModifier(n) || (n.heritageClauses && n.heritageClauses.length > 0)) return false;
+  const name = n.name.text;
+  return !/(?:Options|Config|Props|State)$/.test(name) && !sigRefs.has(name);
+}
+
+function evalTsClassParamBag(n, sf, file, sigRefs, extCalls) {
+  if (!isTsParamBagCandidate(n, sigRefs)) return null;
+  const name = n.name.text;
+  const fieldCount = collectClassFieldNames(n).size;
+  if (fieldCount < TS_PARAM_BAG_MIN_FIELDS) return null;
+  const methods = n.members.filter((m) => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name));
+  if (methods.length < 1 || methods.length > 2) return null;
+  if ((extCalls.get(name)?.size ?? 0) > 1) return null;
+  const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  return {
+    file,
+    line,
+    rule: "type-lifetime",
+    message: `unexported class ${name} has ${fieldCount} fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope class (>= 3 methods) or direct parameters`,
+    source: "tscheck:type-lifetime",
+    severity: "error",
+    symbol: name,
+    value: 1,
+  };
+}
+
 function collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit) {
   const implMethodSets = collectTsImplMethodSets(modules);
+  const sigRefs = collectTsSigTypeRefs(prodMods);
+  const extCalls = collectTsExtMethodCalls(prodMods, collectTsClassMethodMap(prodMods));
   const findings = [];
   for (const mod of prodMods) {
     const file = stripUnit(mod.relFile);
@@ -1859,6 +1962,9 @@ function collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit
     const walk = (n) => {
       if (ts.isInterfaceDeclaration(n)) {
         const hit = evalTsInterfaceNode(n, sf, file, implMethodSets);
+        if (hit) findings.push(hit);
+      } else if (ts.isClassDeclaration(n)) {
+        const hit = evalTsClassParamBag(n, sf, file, sigRefs, extCalls);
         if (hit) findings.push(hit);
       } else if (ts.isTypeAliasDeclaration(n) && ts.isTypeLiteralNode(n.type) && !/(?:Options|Config|Props|State)$/.test(n.name.text)) {
         const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;

@@ -911,6 +911,59 @@ test("per-finding advisory review pauses once per unseen >=80% advisory, ignores
 	}
 });
 
+test("unifies confirmation pause and >=80% advisory review into one single pause so retry with trailer succeeds immediately", async () => {
+	const repo = initRepo({
+		"pkg/a/a.go": "package a\nfunc Run() {}\n",
+		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\n`,
+	});
+	try {
+		const curRuleFindings: Array<Record<string, unknown>> = [
+			{
+				file: "pkg/a/a.go",
+				line: 12,
+				rule: "dup-code",
+				source: "astcheck:dup-code:parallel-method",
+				severity: "advisory",
+				symbol: "pair:A.Run|B.Run",
+				message: "parallel methods A.Run and B.Run (overlap=0.72); double-check whether shared logic can be extracted",
+				value: 1,
+			},
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(
+					astReport(args.some(a => a.includes("quality-rev-")) ? {} : { rule_findings: curRuleFindings }),
+				),
+				stderr: "",
+			}),
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		// Modify an existing test case (triggers Allow-Test-Edit confirmation) alongside a >=80% advisory.
+		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc Run() { _ = 1 }\n");
+		stageRepoFile(repo, "pkg/a/a_test.go", `package a\nimport "testing"\nfunc TestRunRenamed(t *testing.T) { Run() }\n`);
+
+		const firstPause = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(firstPause?.block, true);
+		assert.match(firstPause?.reason ?? "", /Allow-Test-Edit/);
+		assert.match(firstPause?.reason ?? "", /Advisory review \(1 high-confidence advisory finding\(s\) >= 80%\)/);
+
+		// Commit #2 with Allow-Test-Edit trailer succeeds immediately without a second advisory block.
+		const secondCommit = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Test-Edit: renamed test'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(secondCommit, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
 test("checkThinNewPackagePause gates on total_cognitive < 12 instead of production_lines < 40", async () => {
 	const repo = initRepo({
 		"go.mod": "module example.com/thin\n\ngo 1.22\n",

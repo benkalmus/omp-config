@@ -254,6 +254,67 @@ func (fakeFetcher) Fetch() int { return 2 }
 	}
 }
 
+func TestDesignRules_OneMethodParamBag(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		wantFlag bool
+	}{
+		{
+			name: "flags-9-field-param-bag-with-build-and-internal-helper",
+			src: `package p
+type algoliaRetrievalSourceSetup struct {
+	f1, f2, f3, f4, f5, f6, f7, f8, f9 int
+}
+func (s algoliaRetrievalSourceSetup) objectIDs() int { return s.f1 + s.f2 }
+func (s algoliaRetrievalSourceSetup) build() int { return s.objectIDs() + s.f3 + s.f4 + s.f5 + s.f6 + s.f7 + s.f8 + s.f9 }
+func Entry() int { return (algoliaRetrievalSourceSetup{f1: 1}).build() }`,
+			wantFlag: true,
+		},
+		{
+			name: "allows-10-field-cohesive-scope-struct-with-3-external-methods",
+			src: `package p
+type sourceBuilder struct {
+	f1, f2, f3, f4, f5, f6, f7, f8, f9, f10 int
+}
+func (b sourceBuilder) buildPrimary() int { return b.f1 + b.f2 + b.f3 }
+func (b sourceBuilder) buildFallback() int { return b.f4 + b.f5 + b.f6 }
+func (b sourceBuilder) buildExtra() int { return b.f7 + b.f8 + b.f9 + b.f10 }
+func Entry() int {
+	b := sourceBuilder{f1: 1}
+	return b.buildPrimary() + b.buildFallback() + b.buildExtra()
+}`,
+			wantFlag: false,
+		},
+		{
+			name: "allows-unexported-struct-with-exported-external-interface-method",
+			src: `package p
+type resolverTask struct {
+	f1, f2, f3, f4, f5, f6, f7, f8 int
+}
+func (r *resolverTask) resolve() int { return r.f1 + r.f2 }
+func (r *resolverTask) Close() error { return nil }
+func NewTask() interface{ Close() error } { return &resolverTask{f1: 1} }`,
+			wantFlag: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := analyzeFixture(t, map[string]string{"a.go": tt.src})
+			got := false
+			for _, f := range rep.RuleFindings {
+				if f.Rule == "type-lifetime" && f.Severity == "error" && f.Value == 1 {
+					got = true
+				}
+			}
+			if got != tt.wantFlag {
+				t.Fatalf("one-method param-bag got=%v want=%v findings=%+v", got, tt.wantFlag, rep.RuleFindings)
+			}
+		})
+	}
+}
+
 func TestDesignRules_ThreeZoneAndWeakHelpers(t *testing.T) {
 	rep := analyzeFixture(t, map[string]string{
 		"a.go": `package p

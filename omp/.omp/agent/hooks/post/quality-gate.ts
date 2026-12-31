@@ -1249,11 +1249,9 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		}
 		if (mode !== "advisory") {
 			const pauseReason = await checkCommitConfirmations(pi, scope, listed, reports);
-			if (pauseReason) return { block: true, reason: `${pauseReason}${hints}` };
-		}
-		const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, reports, crossAdvisories);
-		if (advBlock) {
-			return { block: true, reason: `${advBlock}${hints}` };
+			const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, reports, crossAdvisories);
+			const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
+			if (combinedPause) return { block: true, reason: `${combinedPause}${hints}` };
 		}
 		if (findings.length > 0) {
 			pendingAdvisory = `${GATE_TAG} Advisory findings (mode=${mode}):\n${summary}`;
