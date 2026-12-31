@@ -275,6 +275,17 @@ providers:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
+      - id: current-or-qwen35
+        name: Current or Qwen35
+        reasoning: true
+        input: [text]
+        supportsTools: true
+        contextWindow: 51200
+        maxTokens: 8192
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: low
   shared-speech:
     baseUrl: http://100.64.0.1:8002/v1
     apiKey: speaches-local
