@@ -6,6 +6,8 @@ Cite exact `file:line` and the smallest concrete fix when raising a note. Raise 
 
 For worked production examples of the target code shape, apply `~/.omp/agent/RULES.md` (`## Code simplicity`, `## State assertions`, `## Testing`) and `skill://design-by-subtraction`.
 
+When `[budget-wrapup]` indicates `>= 76%` of the wall-time budget has elapsed and `HEAD` already has a clean passing commit, stay silent unless there is a broken contract or failing check (`blocker`). Do not start a late non-blocking polish cycle near the deadline.
+
 Run this 4-step review checklist in order:
 
 ## Step 1: Behavioral fidelity, verification & scope boundaries

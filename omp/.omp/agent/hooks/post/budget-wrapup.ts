@@ -2,7 +2,8 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const WRAPUP_TAG = "[budget-wrapup]";
 const CHECKPOINTS = [25, 50, 75, 90] as const;
-const TIME_CHECKPOINTS = [45, 68, 82] as const;
+const TIME_CHECKPOINTS = [40, 62, 76] as const;
+export const LATE_COMMIT_FREEZE_PCT = 84;
 
 export interface WrapupState {
 	sessionId: string;
@@ -13,6 +14,7 @@ export interface WrapupState {
 	fired: Set<number>;
 	firedTime?: Set<number>;
 	pendingNotice: string | null;
+	baseHeadSha?: string | null;
 }
 
 function parsePositiveSec(raw: string | undefined): number {
@@ -86,8 +88,8 @@ function checkpointGuidance(pct: number): string {
 }
 
 function timeCheckpointGuidance(pct: number): string {
-	if (pct === 45) return "Finish your current slice and run a fast scoped compile/test check soon.";
-	if (pct === 68) return "Stop expanding scope: compile, run fast scoped tests on touched packages only (skip full-repo wrapper scripts or version-mismatched linters), and commit your working change now.";
+	if (pct === 40) return "Finish your current slice and run a fast scoped compile/test check soon.";
+	if (pct === 62) return "Stop expanding scope: compile, run fast scoped tests on touched packages only (skip full-repo wrapper scripts or version-mismatched linters), and commit your working change now.";
 	return "Urgent: run fast scoped package tests only and git commit immediately before the time limit.";
 }
 
@@ -132,6 +134,46 @@ export function checkMilestones(state: WrapupState, nowMs: number): string | nul
 	return notices.length > 0 ? notices.join("\n") : null;
 }
 
+async function readGitStdout(pi: ExtensionAPI, args: string[], cwd: string | undefined): Promise<string | null> {
+	if (!cwd || typeof pi.exec !== "function") return null;
+	try {
+		const res = await pi.exec("git", args, { cwd });
+		return res.code === 0 ? res.stdout : null;
+	} catch {
+		return null;
+	}
+}
+
+async function hasCleanCommitSince(pi: ExtensionAPI, baseSha: string, cwd: string | undefined): Promise<boolean> {
+	const curOut = await readGitStdout(pi, ["rev-parse", "--verify", "HEAD"], cwd);
+	const curSha = curOut ? curOut.trim() : "";
+	if (!curSha || curSha === baseSha) return false;
+	const status = await readGitStdout(pi, ["status", "--porcelain"], cwd);
+	return status !== null && status.trim() === "";
+}
+
+async function checkLateCommitFreeze(
+	pi: ExtensionAPI,
+	state: WrapupState,
+	toolName: string,
+	cwd: string | undefined,
+	nowMs: number,
+): Promise<{ block: true; reason: string } | undefined> {
+	if (toolName !== "edit" && toolName !== "write") return undefined;
+	const budgetTimeSec = state.budgetTimeSec ?? 0;
+	if (budgetTimeSec <= 0 || !state.baseHeadSha) return undefined;
+
+	const elapsedSec = Math.max(0, (nowMs - state.startedAtMs) / 1000);
+	const timePct = (elapsedSec / budgetTimeSec) * 100;
+	if (timePct < LATE_COMMIT_FREEZE_PCT) return undefined;
+	if (!(await hasCleanCommitSince(pi, state.baseHeadSha, cwd))) return undefined;
+
+	return {
+		block: true,
+		reason: `${WRAPUP_TAG} ${Math.round(timePct)}% of wall-time budget elapsed (${Math.round(elapsedSec)}s/${budgetTimeSec}s) and HEAD already has a clean commit. Do not start a late post-commit edit cycle that risks timing out; deliver your final report now and note optional follow-up items.`,
+	};
+}
+
 function formatWrapupStatus(state: WrapupState, nowMs: number): string {
 	const elapsedSec = Math.max(0, Math.round((nowMs - state.startedAtMs) / 1000));
 	const parts: string[] = [];
@@ -159,6 +201,7 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 		fired: new Set<number>(),
 		firedTime: new Set<number>(),
 		pendingNotice: null,
+		baseHeadSha: null,
 	};
 
 	const reset = (sessionId = "") => {
@@ -168,6 +211,7 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 		state.fired.clear();
 		state.firedTime?.clear();
 		state.pendingNotice = null;
+		state.baseHeadSha = null;
 	};
 
 	pi.registerCommand("wrapup", {
@@ -205,8 +249,18 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 		},
 	});
 
-	pi.on("session_start", (_event, ctx) => reset(ctx.sessionManager.getSessionId()));
+	pi.on("session_start", async (_event, ctx) => {
+		reset(ctx.sessionManager.getSessionId());
+		if ((state.budgetTimeSec ?? 0) <= 0) return;
+		const sha = await readGitStdout(pi, ["rev-parse", "--verify", "HEAD"], ctx.cwd);
+		state.baseHeadSha = sha?.trim() || null;
+	});
 	pi.on("session_clear", () => reset(state.sessionId));
+
+	pi.on("tool_call", async (event, ctx) => {
+		if (ctx.agent?.kind === "sub") return undefined;
+		return checkLateCommitFreeze(pi, state, event.toolName, ctx.cwd, Date.now());
+	});
 
 	pi.on("message_end", (event, ctx) => {
 		if (ctx.agent?.kind === "sub") return;
