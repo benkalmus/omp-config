@@ -823,6 +823,8 @@ async function execAstcheckJson<T>(
 	}
 }
 
+const CROSS_DUP_FULL_TIMEOUT_MS = 8_000;
+
 async function runCrossPackageAstcheck(
 	pi: ExtensionAPI,
 	repoRoot: string,
@@ -833,7 +835,7 @@ async function runCrossPackageAstcheck(
 ): Promise<{ parsed?: CrossPkgDiffPayload; error?: string }> {
 	const args = ["-dir", lca, "-diff", baseRev, ...crossDupConfigArgs(cfg)];
 	if (stagedOnly) args.push("-staged");
-	return execAstcheckJson<CrossPkgDiffPayload>(pi, args, repoRoot, cfg.analysisTimeoutMs);
+	return execAstcheckJson<CrossPkgDiffPayload>(pi, args, repoRoot, Math.min(cfg.analysisTimeoutMs, CROSS_DUP_FULL_TIMEOUT_MS));
 }
 
 async function runSnapshotCrossDup(
@@ -876,7 +878,10 @@ async function runScopedCrossDup(
 	cfg: QualityReferenceConfig,
 ): Promise<{ result: { parsed?: CrossPkgDiffPayload; error?: string }; scopeNotes: GateFinding[] }> {
 	if (isCloseCrossDupLCA(lca, goDirs)) {
-		return { result: await runCrossPackageAstcheck(pi, roots.repoRoot, lca, stagedOnly, cfg, roots.baseRev), scopeNotes: [] };
+		const full = await runCrossPackageAstcheck(pi, roots.repoRoot, lca, stagedOnly, cfg, roots.baseRev);
+		if (!full.error || !/timed?\s*out|ETIMEDOUT|SIGTERM|SIGKILL|signal/i.test(full.error)) {
+			return { result: full, scopeNotes: [] };
+		}
 	}
 	const scopeNotes: GateFinding[] = [{
 		pkg: lca,
