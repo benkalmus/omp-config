@@ -208,7 +208,7 @@ function buildPrematureStopNotice(
 	if (curSha === state.baseHeadSha) {
 		return recordStopContinuation(
 			state,
-			`${prefix} 0 commits exist on HEAD in this autonomous session. Do not abandon uncommitted work over remaining seconds (scoped package tests run in seconds): apply the smallest targeted fix for each [universal] blocker (or if your last commit hit a 1-shot Advisory review / trailer pause with 0 hard-blocking findings, re-run your commit command now), verify, and commit before finishing.`,
+			`${prefix} 0 commits exist on HEAD in this autonomous session. Resolve any active build, test, or gate blockers (if your last commit hit a 1-shot Advisory review or trailer pause with 0 hard-blocking findings, re-run your commit command now) and commit your verified changes before finishing.`,
 		);
 	}
 	if (dirty !== "" && win.timePct < LATE_COMMIT_FREEZE_PCT) {
