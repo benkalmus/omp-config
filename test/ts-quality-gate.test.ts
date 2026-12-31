@@ -173,3 +173,38 @@ test("tsc-timeout-or-tight-deadline-allows-commit-with-skipped-advisory", async 
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("base-tsc-timeout-with-preexisting-error-does-not-false-block-and-emits-skipped-advisory", async () => {
+	const repo = initRepo({
+		"package.json": JSON.stringify({ private: true, devDependencies: { typescript: "5.6.3" } }),
+		"tsconfig.json": JSON.stringify({ compilerOptions: { strict: true } }),
+		".omp-quality.json": JSON.stringify({ enforcement: "block" }),
+		"src/entry.ts": "export const value: number = typeErrorSentinel;\n",
+	});
+	try {
+		installFakeTsc(repo);
+		stageRepoFile(repo, "src/entry.ts", "export const value: number = typeErrorSentinel;\nexport const extra: number = 2;\n");
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+		const event = { toolName: "bash", input: { command: "git commit -m 'base tsc timeout'" } };
+
+		let tscCallCount = 0;
+		const { pi, handlers } = makePi({
+			exec(cmd) {
+				if (basename(cmd) === "tsc") {
+					tscCallCount += 1;
+					if (tscCallCount === 2) return { code: -1, stdout: "", stderr: "ETIMEDOUT" };
+				}
+				return undefined;
+			},
+		});
+		qualityGate(pi as never);
+		const pre = (await handlers.get("tool_call")!(event, ctx)) as { block?: boolean; reason?: string } | undefined;
+		const post = (await handlers.get("tool_result")!(event, ctx)) as { additionalContext?: string } | undefined;
+
+		assert.equal(tscCallCount, 2, "expected current tsc (1st) then base tsc (2nd)");
+		assert.notEqual(pre?.block, true, `base tsc timeout must not false-block pre-existing TS2322: ${JSON.stringify(pre)}`);
+		assert.match(post?.additionalContext ?? "", /skipped ts:tsc \(commit gate deadline reached\)/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
