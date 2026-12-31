@@ -58,6 +58,7 @@ interface RawSymbol {
 
 const tsAdapter: LanguageAdapter = {
 	id: "ts",
+	recursiveUnits: true,
 	extensions: TS_EXTENSIONS,
 
 	ignores(path: string): boolean {

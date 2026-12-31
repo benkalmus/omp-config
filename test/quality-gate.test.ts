@@ -5,11 +5,14 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import qualityGate, {
+	dropNestedUnits,
 	extractScopedAddPaths,
 	resolveTargetDir,
 	usesStagedIndex,
 	isGitCommitCommand,
 } from "../omp/.omp/agent/hooks/post/quality-gate.ts";
+import { goAdapter } from "../omp/.omp/agent/hooks/lib/adapters/go.ts";
+import { tsAdapter } from "../omp/.omp/agent/hooks/lib/adapters/ts.ts";
 import {
 	astReport,
 	gitRun,
@@ -33,6 +36,38 @@ function baseOrCurrent(args: string[], current: Record<string, unknown>) {
 	}
 	return { code: 0, stdout: JSON.stringify(current), stderr: "" };
 }
+
+test("drops nested units covered by a recursive parent", () => {
+	// Define testcases
+	const cases = [
+		{
+			name: "nested-ts-dir-folds-into-parent",
+			adapter: tsAdapter,
+			relDirs: ["test", "test/tool-loop-guard-real"],
+			want: ["test"],
+		},
+		{
+			name: "root-unit-covers-nested-ts-dir",
+			adapter: tsAdapter,
+			relDirs: [".", "test/deep"],
+			want: ["."],
+		},
+		{
+			name: "go-package-dirs-stay-separate",
+			adapter: goAdapter,
+			relDirs: ["pkg", "pkg/sub"],
+			want: ["pkg", "pkg/sub"],
+		},
+	];
+
+	for (const item of cases) {
+		// Action
+		const units = item.relDirs.map(relDir => ({ adapter: item.adapter, relDir }));
+		const kept = dropNestedUnits(units).map(unit => unit.relDir);
+		// Assert
+		assert.deepEqual(kept, item.want, item.name);
+	}
+});
 
 test("detects commit commands and staged-index usage", () => {
 	assert.equal(isGitCommitCommand("bash", { command: "git commit -m 'msg'" }), true);

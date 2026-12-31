@@ -48,6 +48,7 @@ interface RawReport {
 
 const goAdapter: LanguageAdapter = {
 	id: "go",
+	recursiveUnits: false,
 	extensions: [".go"],
 
 	ignores(path: string): boolean {

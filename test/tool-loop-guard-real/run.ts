@@ -514,7 +514,7 @@ function resolveExtensionPath(
 
 function createRunDir(outDir: string | undefined, scenario: Scenario): string {
 	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-	const runDir = outDir ? resolve(outDir) : join(HARNESS_DIR, "runs", `${stamp}-${scenario}`);
+	const runDir = outDir ? resolve(outDir) : join(tmpdir(), "omp-loop-guard-runs", `${stamp}-${scenario}`);
 	mkdirSync(runDir, { recursive: true });
 	return runDir;
 }

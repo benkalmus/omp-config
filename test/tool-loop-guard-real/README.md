@@ -1,6 +1,6 @@
 # Tool loop guard real-session harness
 
-Runs real interactive `omp` sessions against a scripted OpenAI-compatible model server (`fake/fake-model`) to reproduce tool-loop-guard bugs end to end. Each run uses a temporary `PI_CODING_AGENT_DIR`, a dedicated tmux socket, and loads the hook with `-e` (working tree by default, or `--extension-ref HEAD` for the committed baseline). Session JSONL, server log, and `result.json` are written under `runs/` (gitignored).
+Runs real interactive `omp` sessions against a scripted OpenAI-compatible model server (`fake/fake-model`) to reproduce tool-loop-guard bugs end to end. Each run uses a temporary `PI_CODING_AGENT_DIR`, a dedicated tmux socket, and loads the hook with `-e` (working tree by default, or `--extension-ref HEAD` for the committed baseline). Session JSONL, server log, and `result.json` are written under `$TMPDIR/omp-loop-guard-runs/<stamp>-<scenario>` (override with `--out <dir>`). Keeping them out of the repo keeps generated copies of the hook out of the quality-gate corpus.
 
 ## Scenarios
 
@@ -32,6 +32,9 @@ node test/tool-loop-guard-real/run.ts --scenario recover --expect clean
 node test/tool-loop-guard-real/run.ts --scenario runaway --expect clean
 node test/tool-loop-guard-real/run.ts --scenario silent-drift --expect clean
 node test/tool-loop-guard-real/run.ts --scenario subagent --expect clean
+
+# Write run artifacts to a chosen directory instead of $TMPDIR
+node test/tool-loop-guard-real/run.ts --scenario silent-drift --expect clean --out /tmp/silent-drift-run
 ```
 
 `--extension <path>` loads an arbitrary hook file. `--json` prints the result object. `--expect <status>` exits 1 when the observed status differs.

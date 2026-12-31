@@ -34,6 +34,8 @@ export type RawFuncMetric = Pick<FunctionMetric, "file" | "name" | "line"> &
 
 export interface LanguageAdapter {
 	id: string;
+	/** Whether analyzing a unit directory also reports files in its subdirectories. */
+	recursiveUnits: boolean;
 	extensions: string[];
 	ignores(path: string): boolean;
 	handlesFile(path: string): boolean;

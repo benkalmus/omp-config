@@ -51,9 +51,22 @@ const ALLOW_THIN_PKG_RE = /\bAllow-Thin-Package:\s*\S+/i;
 const ALLOW_EXPORT_RE = /\bAllow-Export:\s*\S+/i;
 const COMMIT_FILE_FLAG_RE = /(?:^|\s)(?:-F|--file)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/;
 
-interface TouchedUnit {
+export interface TouchedUnit {
 	adapter: LanguageAdapter;
 	relDir: string;
+}
+
+// hasAncestorUnit reports whether another unit of the same adapter already covers this unit's directory tree; the root unit "." covers everything.
+function hasAncestorUnit(unit: TouchedUnit, units: TouchedUnit[]): boolean {
+	if (!unit.adapter.recursiveUnits) return false;
+	return units.some(other => {
+		if (other.adapter.id !== unit.adapter.id || other.relDir === unit.relDir) return false;
+		return unit.relDir.startsWith(other.relDir === "." ? "" : `${other.relDir}/`);
+	});
+}
+
+export function dropNestedUnits(units: TouchedUnit[]): TouchedUnit[] {
+	return units.filter(unit => !hasAncestorUnit(unit, units));
 }
 
 
@@ -184,7 +197,7 @@ async function listTouchedUnits(
 ): Promise<{ units: TouchedUnit[]; files: string[]; error?: string }> {
 	if (scopedAddPaths && scopedAddPaths.length > 0) {
 		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths);
-		return { units: sortUnits(scoped.units), files: scoped.files, error: scoped.error };
+		return { units: dropNestedUnits(sortUnits(scoped.units)), files: scoped.files, error: scoped.error };
 	}
 	const listed = source === "index"
 		? await listStagedGitFiles(pi, repoRoot)
@@ -192,7 +205,7 @@ async function listTouchedUnits(
 	if (listed.error) return { units: [], files: [], error: listed.error };
 	const units = new Map<string, TouchedUnit>();
 	addUnits(units, listed.files);
-	return { units: sortUnits(units), files: listed.files };
+	return { units: dropNestedUnits(sortUnits(units)), files: listed.files };
 }
 
 function isHandledTestFile(repoRel: string): boolean {

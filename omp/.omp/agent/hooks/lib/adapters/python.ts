@@ -308,6 +308,7 @@ async function runPycheck(
 
 export const pythonAdapter: LanguageAdapter = {
 	id: "python",
+	recursiveUnits: true,
 	extensions: [".py", ".pyi"],
 
 	ignores(path: string): boolean {
