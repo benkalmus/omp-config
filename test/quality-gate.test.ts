@@ -2479,3 +2479,55 @@ test("iter18-working-git-files-propagates-session-base-diff-failure", async () =
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("iter22-headless-pause-block-emits-non-blocking-confirmation-footer-and-passes-on-retry", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/pausefooter\n\ngo 1.22\n",
+		"pkg/a.go": "package pkg\nfunc Work() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestWork(t *testing.T) { _ = Work() }\n',
+	});
+	try {
+		const baseFuncs = [
+			{ name: "Work", file: "pkg/a.go", line: 2, cyclomatic: 14, cognitive: 22, exported: true, param_count: 0 },
+		];
+		const curFuncs = [
+			{ name: "Work", file: "pkg/a.go", line: 2, cyclomatic: 12, cognitive: 18, exported: true, param_count: 0 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => {
+				const isBase = args.some(a => a.includes("quality-rev-"));
+				return {
+					code: 0,
+					stdout: JSON.stringify(astReport({ functions: isBase ? baseFuncs : curFuncs })),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Work() int { return 2 }\n");
+		stageRepoFile(
+			repo,
+			"pkg/a_test.go",
+			'package pkg\nimport "testing"\nfunc TestWork(t *testing.T) { _ = Work() }\nfunc TestWorkReturnsTwo(t *testing.T) { if Work() != 2 { t.Fatal() } }\n',
+		);
+
+		const first = (await toolCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: shrink Work")' } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(first?.block, true);
+		assert.match(first?.reason ?? "", /Advisory review \(1 high-confidence advisory finding/);
+		assert.match(first?.reason ?? "", /0 hard-blocking findings — 1-shot confirmation pause/);
+		assert.doesNotMatch(first?.reason ?? "", /Fix the blocking findings above/);
+
+		const retry = await toolCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: shrink Work")' } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(retry, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
