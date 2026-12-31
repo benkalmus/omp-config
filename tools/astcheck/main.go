@@ -85,6 +85,8 @@ type Report struct {
 	NolintCount          int                 `json:"nolint_count"`
 	TestSkipCount        int                 `json:"test_skip_count"`
 	DeadUnexportedCount  int                 `json:"dead_unexported_count"`
+	HotspotCount         int                 `json:"hotspot_count"`
+	Hotspots             []FuncMetric        `json:"hotspots,omitempty"`
 	SingleUseStructs     []SingleUseStruct   `json:"single_use_structs,omitempty"`
 	SpacedSubtests       []SpacedSubtest     `json:"spaced_subtests,omitempty"`
 	Nolints              []DirectiveHit      `json:"nolints,omitempty"`
@@ -307,6 +309,8 @@ func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUs
 		return targetFuncs[i].Name < targetFuncs[j].Name
 	})
 	st.report.Functions = targetFuncs
+	st.report.Hotspots = collectHotspotFuncs(targetFuncs)
+	st.report.HotspotCount = len(st.report.Hotspots)
 	st.report.SingleUseStructs = targetSingleUse
 	st.report.SingleUseStructCount = len(targetSingleUse)
 	st.report.DeadUnexported = targetDead
@@ -621,6 +625,16 @@ func appendUnique(list []int, value int) []int {
 		}
 	}
 	return append(list, value)
+}
+
+func collectHotspotFuncs(funcs []FuncMetric) []FuncMetric {
+	var out []FuncMetric
+	for _, fn := range funcs {
+		if fn.Cyclomatic > 10 || fn.Cognitive > 15 {
+			out = append(out, fn)
+		}
+	}
+	return out
 }
 
 func aggregateReport(rep *Report, funcs []FuncMetric) {

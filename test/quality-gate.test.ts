@@ -2531,3 +2531,185 @@ test("iter22-headless-pause-block-emits-non-blocking-confirmation-footer-and-pas
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("iter26-followup-commit-inherits-only-allow-slicing-and-still-pauses-new-test-deletion", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/iter26\n\ngo 1.22\n",
+		"pkg/preexisting.go": "package pkg\nfunc Pre() int { return 1 }\n",
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": [
+			"package pkg",
+			'import "testing"',
+			"func TestRunA(t *testing.T) { if Run() != 1 { t.Fatal() } }",
+			"func TestRunB(t *testing.T) { _ = Run() }",
+			"",
+		].join("\n"),
+	});
+	try {
+		writeRepoFile(repo, "pkg/preexisting.go", "package pkg\nfunc Pre() int { return 2 }\n");
+		const baseFuncs = [
+			{ name: "Run", file: "pkg/a.go", line: 2, cyclomatic: 5, cognitive: 20, exported: true, param_count: 0 },
+		];
+		const curFuncs = [
+			{ name: "Run", file: "pkg/a.go", line: 2, cyclomatic: 5, cognitive: 4, exported: true, param_count: 0 },
+			{ name: "h1", file: "pkg/a.go", line: 8, cyclomatic: 4, cognitive: 2, exported: false, param_count: 0 },
+			{ name: "h2", file: "pkg/a.go", line: 14, cyclomatic: 4, cognitive: 2, exported: false, param_count: 0 },
+			{ name: "h3", file: "pkg/a.go", line: 20, cyclomatic: 4, cognitive: 2, exported: false, param_count: 0 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => {
+				const isBase = args.some(a => a.includes("quality-rev-"));
+				return {
+					code: 0,
+					stdout: JSON.stringify(astReport({ functions: isBase ? baseFuncs : curFuncs })),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onStop = handlers.get("session_stop")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		await onStart({}, headlessCtx);
+
+		// 1) Headless edit WITHOUT any commit attempt never triggers dirty-stop continuation.
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		stageRepoFile(
+			repo,
+			"pkg/a_test.go",
+			[
+				"package pkg",
+				'import "testing"',
+				"func TestRunA(t *testing.T) { if Run() != 2 { t.Fatal() } }",
+				"func TestRunB(t *testing.T) { _ = Run() }",
+				"",
+			].join("\n"),
+		);
+		assert.equal(await onStop({}, headlessCtx), undefined);
+
+		// 2) First commit pauses for Allow-Slicing + Allow-Test-Edit, arming dirty-stop on uncommitted files.
+		const paused = (await onCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor: split Run'" } },
+			headlessCtx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(paused?.block, true);
+		assert.match(paused?.reason ?? "", /Micro-helper slicing check/);
+
+		const stopCont = (await onStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string };
+		assert.equal(stopCont?.continue, true);
+		assert.match(stopCont?.additionalContext ?? "", /pkg\/a\.go/);
+		assert.doesNotMatch(stopCont?.additionalContext ?? "", /preexisting\.go/);
+
+		// 3) Commit #1 lands with Allow-Slicing + Allow-Test-Edit (editing TestRunA).
+		const msg1 = "refactor: split Run\n\nAllow-Slicing: cohesive steps\nAllow-Test-Edit: updated TestRunA expectation";
+		const commit1 = await onCall(
+			{ toolName: "bash", input: { command: `git commit -m "${msg1}"` } },
+			headlessCtx,
+		);
+		assert.equal(commit1, undefined);
+		gitRun(repo, ["commit", "-m", msg1]);
+
+		// 4) Benign production-only Commit #2 inherits Allow-Slicing and does NOT re-prompt Commit #1's already-committed TestRunA edit.
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 3 }\n");
+		const benignCommit2 = await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("fix: adjust return value")' } },
+			headlessCtx,
+		);
+		assert.equal(benignCommit2, undefined);
+
+		// 5) Commit #2 that newly deletes TestRunB MUST still pause for Allow-Test-Edit (Commit #1's Allow-Test-Edit does not waive new deletions).
+		stageRepoFile(
+			repo,
+			"pkg/a_test.go",
+			[
+				"package pkg",
+				'import "testing"',
+				"func TestRunA(t *testing.T) { if Run() != 3 { t.Fatal() } }",
+				"",
+			].join("\n"),
+		);
+		const deleteTestCommit2 = (await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("fix: drop TestRunB")' } },
+			headlessCtx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(deleteTestCommit2?.block, true);
+		assert.match(deleteTestCommit2?.reason ?? "", /Test-case change check:.*TestRunB/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter26-partial-eval-commit-detects-omitted-hunks-compiles-head-and-suppresses-verified-notice", async () => {
+	const repo = initRepo({
+		"submod/go.mod": "module example.com/submod\n\ngo 1.22\n",
+		"submod/pkg/calc.go": "package pkg\nfunc Add(a, b int) int { return a + b }\n",
+		"submod/pkg/calc_test.go": 'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\n',
+	});
+	try {
+		const funcs = [
+			{ name: "Add", file: "submod/pkg/calc.go", line: 2, cyclomatic: 2, cognitive: 2, exported: true, param_count: 2 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: () => ({
+				code: 0,
+				stdout: JSON.stringify(astReport({ functions: funcs })),
+				stderr: "",
+			}),
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const onStop = handlers.get("session_stop")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		await onStart({}, ctx);
+
+		// Simulate commit.draft() where worktree compiles cleanly (Add calls helperSum),
+		// but draft omits the helperSum hunk in calc.go while committing the call site on HEAD!
+		writeRepoFile(
+			repo,
+			"submod/pkg/calc.go",
+			"package pkg\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+		writeRepoFile(
+			repo,
+			"submod/pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+
+		const commitEvent = { toolName: "eval", input: { code: 'await d.commit("refactor: extract helperSum")' } };
+		const pre = await onCall(commitEvent, ctx);
+		assert.equal(pre, undefined);
+
+		// Simulate partial commit on HEAD missing `helperSum` definition, while full calc.go stays in worktree.
+		stageRepoFile(repo, "submod/pkg/calc.go", "package pkg\nfunc Add(a, b int) int { return helperSum(a, b) }\n");
+		stageRepoFile(
+			repo,
+			"submod/pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+		gitRun(repo, ["commit", "-m", "refactor: extract helperSum"]);
+		writeRepoFile(
+			repo,
+			"submod/pkg/calc.go",
+			"package pkg\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+
+		const post = (await onResult({ ...commitEvent, isError: false }, ctx)) as { additionalContext?: string };
+		assert.match(post?.additionalContext ?? "", /Partial commit detected on HEAD/);
+		assert.match(post?.additionalContext ?? "", /submod\/pkg\/calc\.go/);
+		assert.match(post?.additionalContext ?? "", /committed HEAD snapshot fails to compile after partial commit/);
+		assert.match(post?.additionalContext ?? "", /helperSum/);
+		assert.doesNotMatch(post?.additionalContext ?? "", /Commit verified on HEAD/);
+
+		// Headless session_stop must also refuse to exit cleanly after the partial commit.
+		const stopCont = (await onStop({}, ctx)) as { continue?: boolean; additionalContext?: string };
+		assert.equal(stopCont?.continue, true);
+		assert.match(stopCont?.additionalContext ?? "", /submod\/pkg\/calc\.go/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

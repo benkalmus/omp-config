@@ -36,14 +36,22 @@ export function isGitCommitCommand(toolName: string, input: unknown): boolean {
 	return false;
 }
 
-export function isAmendWithoutMessage(toolName: string, input: unknown): boolean {
+function parseAmendMessageFlag(toolName: string, input: unknown): "none" | "no-msg" | "with-msg" {
 	const cmd = bashCommandInput(toolName, input);
-	if (!cmd) return false;
+	if (!cmd) return "none";
 	const match = GIT_COMMIT_ARGS_RE.exec(cmd);
-	if (!match) return false;
+	if (!match) return "none";
 	const args = match[1] ?? "";
-	if (!/(?:^|\s)--amend(?=\s|$)/.test(args)) return false;
-	return !/(?:^|\s)(?:-[a-zA-Z]*[mF]|--(?:message|file)(?:=|\s|$))/.test(args);
+	if (!/(?:^|\s)--amend(?=\s|$)/.test(args)) return "none";
+	return /(?:^|\s)(?:-[a-zA-Z]*[mF]|--(?:message|file)(?:=|\s|$))/.test(args) ? "with-msg" : "no-msg";
+}
+
+export function isAmendWithoutMessage(toolName: string, input: unknown): boolean {
+	return parseAmendMessageFlag(toolName, input) === "no-msg";
+}
+
+export function isAmendReplacingMessage(toolName: string, input: unknown): boolean {
+	return parseAmendMessageFlag(toolName, input) === "with-msg";
 }
 
 function bashCommandInput(toolName: string, input: unknown): string | null {

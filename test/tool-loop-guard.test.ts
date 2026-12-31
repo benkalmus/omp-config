@@ -961,3 +961,28 @@ test("tracks real edit tool @@open inputs across 3 files and fires multi-file ed
 	assert.equal(nudge.stop, false);
 	assert.match(nudge.nudge ?? "", /6 code edits across 3 file\(s\) without compiling or running tests/);
 });
+
+test("iter26-readonly-analyzer-and-which-commands-preserve-read-streak", () => {
+	const state = createGuardState();
+	const cmds = [
+		"which go astcheck golangci-lint",
+		"astcheck -dir internal/pkg -shallow | head -60",
+		"pycheck -dir src",
+		"tscheck -dir src | jq .summary",
+		"shcheck -dir scripts",
+	];
+	for (let i = 0; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
+		const cmd = cmds[i % cmds.length];
+		const res = observeToolResult(state, {
+			toolName: "bash",
+			input: { command: cmd },
+			content: [{ type: "text", text: makeLines(170, `out-${i}`) }],
+			isError: false,
+		});
+		if (i < READ_STREAK_DISCOVERY_LIMIT - 1) {
+			assert.equal(res.nudge, undefined);
+		} else {
+			assert.match(res.nudge ?? "", /18 consecutive read-only calls/);
+		}
+	}
+});

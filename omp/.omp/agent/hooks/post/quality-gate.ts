@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { countAddedTestLines, evaluateUnderTestedRefactor } from "../lib/coverage-fanin.ts";
 import { collectCoverageGateFindings, readGoModulePath } from "../lib/coverage-gate.ts";
 import { collectStagedConfigHardcodedPaths } from "../lib/hardcoded-paths.ts";
-import { checkIndexGoCompile, isExecTimeout } from "../lib/index-compile.ts";
+import { checkHeadGoCompile, checkIndexGoCompile, isExecTimeout } from "../lib/index-compile.ts";
 import {
 	diffInternalImportsForFile,
 	extractNewExportsForFile,
@@ -60,6 +60,7 @@ import { diffTestCases, extractTestCases, formatTestCaseDiff, type TestCaseEntry
 import { isAdvisoryCategory } from "../lib/quality.ts";
 import {
 	extractScopedAddPaths,
+	isAmendReplacingMessage,
 	isAmendWithoutMessage,
 	isGitCommitCommand,
 	resolveTargetDetails,
@@ -133,6 +134,7 @@ function isSnapshotDeadlineError(msg?: string): boolean {
 interface CommitScope {
 	repoRoot: string;
 	baseRev: string;
+	testCompareRev?: string;
 	source: "index" | "worktree";
 	commitText: string;
 	startedAtMs?: number;
@@ -364,10 +366,11 @@ async function collectCommitTestCaseDiff(
 ): Promise<{ summary: string; signature: string } | null> {
 	const testFiles = files.filter(isHandledTestFile);
 	if (testFiles.length === 0) return null;
+	const compareRev = scope.testCompareRev ?? scope.baseRev;
 	const beforeAll: TestCaseEntry[] = [];
 	const afterAll: TestCaseEntry[] = [];
 	for (const rel of testFiles) {
-		const baseSrc = await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:${rel}`);
+		const baseSrc = await readGitObject(pi, scope.repoRoot, `${compareRev}:${rel}`);
 		if (baseSrc !== null) beforeAll.push(...extractTestCases(rel, baseSrc));
 		const curSrc = await readCurrentTestSource(pi, scope, rel);
 		if (curSrc !== null) afterAll.push(...extractTestCases(rel, curSrc));
@@ -381,12 +384,14 @@ async function collectCommitTestCaseDiff(
 function checkSlicingPause(reports: Array<{ pkg: string; diff: QualityDelta }>): string | null {
 	let totalCyc = 0;
 	let totalCog = 0;
+	let totalHotspots = 0;
 	for (const { diff } of reports) {
 		totalCyc += diff.delta.total_cyclomatic;
 		totalCog += diff.delta.total_cognitive;
+		totalHotspots += diff.delta.hotspot_count;
 	}
 	const softMax = softRefactorCyclomaticDelta(totalCog);
-	const hardMax = maxRefactorCyclomaticDelta(totalCog);
+	const hardMax = maxRefactorCyclomaticDelta(totalCog, totalHotspots);
 	if (totalCog >= 0 || totalCyc <= softMax || totalCyc > hardMax) return null;
 	return (
 		`${GATE_TAG} Micro-helper slicing check: total_cyclomatic grew +${totalCyc} (max +${softMax}) while total_cognitive dropped ${totalCog}.\n` +
@@ -1762,10 +1767,48 @@ function formatPauseBlock(ctx: { hasUI: boolean }, combinedPause: string, hints:
 	return `${combinedPause}${hints}\n${HEADLESS_PAUSE_FOOTER}`;
 }
 
-async function readAmendHeadMessage(pi: ExtensionAPI, repoRoot: string, baseRev: string): Promise<string> {
+async function resolveAdvancedHeadSha(pi: ExtensionAPI, repoRoot: string, priorRev: string): Promise<string> {
+	if (!priorRev || priorRev === "HEAD") return "";
 	const headSha = await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", "HEAD"]);
-	if (!headSha || headSha === baseRev) return "";
-	return execGitTrimmed(pi, repoRoot, ["log", "-1", "--format=%B", "HEAD"]);
+	return headSha && headSha !== priorRev ? headSha : "";
+}
+
+function filterAllowSlicingLines(raw: string): string {
+	return raw
+		.split("\n")
+		.filter(line => ALLOW_SLICING_RE.test(line))
+		.join("\n");
+}
+
+async function resolveSessionInheritance(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	baseRev: string,
+	toolName: string,
+	input: unknown,
+): Promise<{ inheritedText: string; testCompareRev: string }> {
+	const headSha = await resolveAdvancedHeadSha(pi, repoRoot, baseRev);
+	if (!headSha) return { inheritedText: "", testCompareRev: baseRev };
+	if (isAmendWithoutMessage(toolName, input)) {
+		const headMsg = await execGitTrimmed(pi, repoRoot, ["log", "-1", "--format=%B", headSha]);
+		const priorRaw = await execGitTrimmed(pi, repoRoot, ["log", "--format=%B", `${baseRev}..${headSha}~1`]);
+		const priorSha = ALLOW_TEST_EDIT_RE.test(priorRaw)
+			? await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", `${headSha}~1`])
+			: "";
+		return {
+			inheritedText: [headMsg, filterAllowSlicingLines(priorRaw)].filter(Boolean).join("\n"),
+			testCompareRev: priorSha || baseRev,
+		};
+	}
+	const tipRef = isAmendReplacingMessage(toolName, input) ? `${headSha}~1` : headSha;
+	const raw = await execGitTrimmed(pi, repoRoot, ["log", "--format=%B", `${baseRev}..${tipRef}`]);
+	const tipSha = ALLOW_TEST_EDIT_RE.test(raw)
+		? await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", tipRef])
+		: "";
+	return {
+		inheritedText: filterAllowSlicingLines(raw),
+		testCompareRev: tipSha || baseRev,
+	};
 }
 
 async function resolveCommitContext(
@@ -1806,11 +1849,12 @@ async function resolveCommitContext(
 		baseRev,
 	);
 	let commitText = extractCommitText(input, target.targetDir);
-	if (isAmendWithoutMessage(toolName, input)) {
-		const headMsg = await readAmendHeadMessage(pi, repoRoot, baseRev);
-		if (headMsg) commitText = `${commitText}\n${headMsg}`;
-	}
-	return { scope: { repoRoot, baseRev, source, commitText }, listed };
+	const inherited = await resolveSessionInheritance(pi, repoRoot, baseRev, toolName, input);
+	if (inherited.inheritedText) commitText = `${commitText}\n${inherited.inheritedText}`;
+	return {
+		scope: { repoRoot, baseRev, testCompareRev: inherited.testCompareRev, source, commitText },
+		listed,
+	};
 }
 
 function handleAdjudicatorCommand(
@@ -1841,11 +1885,175 @@ function handleAdjudicatorCommand(
 	ctx.ui.notify(`${GATE_TAG} adjudicator.mode="${nextMode}" active and saved in ${cfgPath}`, "info");
 }
 
+const MAX_DIRTY_STOP_CONTINUATIONS = 3;
+const MAX_NO_TOOL_DIRTY_STREAK = 2;
+
+interface DirtyExitState {
+	initialDirtyByRepo: Map<string, Set<string>>;
+	continuations: number;
+	noToolStreak: number;
+	commitBlockedOrPaused: boolean;
+}
+
+class PendingCommitCheck {
+	repoRoot: string;
+	preCommitSha: string;
+	source: "index" | "worktree";
+	evaluatedCodeFiles: string[];
+	goPkgs: string[];
+	advisoryBody: string;
+
+	constructor(
+		scope: CommitScope,
+		preCommitSha: string,
+		evaluatedCodeFiles: string[],
+		goPkgs: string[],
+		advisoryBody: string,
+	) {
+		this.repoRoot = scope.repoRoot;
+		this.preCommitSha = preCommitSha;
+		this.source = scope.source;
+		this.evaluatedCodeFiles = evaluatedCodeFiles;
+		this.goPkgs = goPkgs;
+		this.advisoryBody = advisoryBody;
+	}
+
+	async listOmittedWorktreeFiles(pi: ExtensionAPI): Promise<string[]> {
+		if (this.source !== "worktree" || this.evaluatedCodeFiles.length === 0) return [];
+		const res = await pi
+			.exec("git", ["diff", "--name-only", "HEAD", "--", ...this.evaluatedCodeFiles], { cwd: this.repoRoot })
+			.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+		if (res.code !== 0 || !res.stdout.trim()) return [];
+		return res.stdout.trim().split("\n").map(s => s.trim()).filter(Boolean);
+	}
+
+	async formatPartialWarning(pi: ExtensionAPI, afterSha: string, omitted: string[]): Promise<string> {
+		const headCompile = await checkHeadGoCompile(pi, this.repoRoot, this.goPkgs);
+		const compileBlock = headCompile.length > 0 ? `\n${formatFindings(headCompile)}` : "";
+		const preview = omitted.slice(0, 5).join(", ") + (omitted.length > 5 ? ", ..." : "");
+		const warn = `${GATE_TAG} Partial commit detected on HEAD (${afterSha.slice(0, 10)}): uncommitted hunks remain in ${omitted.length} evaluated code file(s) (${preview}); HEAD does not match the worktree snapshot checked by quality-gate.${compileBlock}\nStage all hunks and amend HEAD ("git add ... && git commit --amend --no-edit"), then re-verify before finishing.`;
+		return this.advisoryBody ? `${this.advisoryBody}\n${warn}` : warn;
+	}
+
+	async evaluate(pi: ExtensionAPI, dirtyState: DirtyExitState): Promise<string | undefined> {
+		const afterSha = await resolveAdvancedHeadSha(pi, this.repoRoot, this.preCommitSha);
+		if (!afterSha) return this.advisoryBody || undefined;
+		const omitted = await this.listOmittedWorktreeFiles(pi);
+		if (omitted.length > 0) {
+			dirtyState.commitBlockedOrPaused = true;
+			return this.formatPartialWarning(pi, afterSha, omitted);
+		}
+		dirtyState.commitBlockedOrPaused = false;
+		if (!this.advisoryBody) return undefined;
+		return `${this.advisoryBody}\nCommit verified on HEAD (${afterSha.slice(0, 10)}). If no further code changes are planned for this step, check git status --short once and deliver your report.`;
+	}
+}
+
+function parsePorcelainPaths(raw: string): string[] {
+	const paths: string[] = [];
+	for (const line of raw.split("\n")) {
+		const trimmed = line.trimEnd();
+		if (trimmed.length < 4) continue;
+		const payload = trimmed.slice(3).trim();
+		const arrow = payload.lastIndexOf(" -> ");
+		const rel = (arrow >= 0 ? payload.slice(arrow + 4) : payload).replace(/^"|"$/g, "");
+		if (rel && adapterForPath(rel)) paths.push(rel);
+	}
+	return paths;
+}
+
+async function listDirtyCodePaths(pi: ExtensionAPI, repoRoot: string): Promise<string[] | null> {
+	const res = await pi
+		.exec("git", ["status", "--porcelain", "--untracked-files=normal"], { cwd: repoRoot })
+		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	if (res.code !== 0) return null;
+	return parsePorcelainPaths(res.stdout);
+}
+
+async function ensureInitialDirtyBaseline(
+	pi: ExtensionAPI,
+	cwd: string | undefined,
+	dirtyState: DirtyExitState,
+): Promise<string | null> {
+	if (!cwd) return null;
+	const root = await resolveGitRoot(pi, cwd);
+	if (!root) return null;
+	const repoRoot = canonicalize(root);
+	if (!dirtyState.initialDirtyByRepo.has(repoRoot)) {
+		const initial = (await listDirtyCodePaths(pi, repoRoot)) ?? [];
+		dirtyState.initialDirtyByRepo.set(repoRoot, new Set(initial));
+	}
+	return repoRoot;
+}
+
+async function recordDirtyToolCall(
+	pi: ExtensionAPI,
+	toolName: string,
+	ctx: { cwd?: string; hasUI?: boolean },
+	dirtyState: DirtyExitState,
+): Promise<void> {
+	dirtyState.noToolStreak = 0;
+	if (!ctx.hasUI && (toolName === "edit" || toolName === "write")) {
+		await ensureInitialDirtyBaseline(pi, ctx.cwd, dirtyState);
+	}
+}
+
+function isDirtyStopEligible(
+	mode: GateMode,
+	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string } },
+	dirtyState: DirtyExitState,
+): boolean {
+	if (ctx.hasUI || ctx.agent?.kind === "sub" || mode === "off" || !ctx.cwd) return false;
+	if (!dirtyState.commitBlockedOrPaused) return false;
+	return (
+		dirtyState.continuations < MAX_DIRTY_STOP_CONTINUATIONS &&
+		dirtyState.noToolStreak < MAX_NO_TOOL_DIRTY_STREAK
+	);
+}
+
+async function listNewlyDirtyCodePaths(
+	pi: ExtensionAPI,
+	cwd: string,
+	dirtyState: DirtyExitState,
+): Promise<string[]> {
+	const root = await resolveGitRoot(pi, cwd);
+	if (!root) return [];
+	const repoRoot = canonicalize(root);
+	const initial = dirtyState.initialDirtyByRepo.get(repoRoot);
+	if (!initial) return [];
+	const current = await listDirtyCodePaths(pi, repoRoot);
+	return current ? current.filter(rel => !initial.has(rel)) : [];
+}
+
+async function checkHeadlessDirtyStop(
+	pi: ExtensionAPI,
+	mode: GateMode,
+	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string } },
+	dirtyState: DirtyExitState,
+): Promise<{ continue: true; additionalContext: string } | undefined> {
+	if (!isDirtyStopEligible(mode, ctx, dirtyState)) return undefined;
+	const newlyDirty = await listNewlyDirtyCodePaths(pi, ctx.cwd!, dirtyState);
+	if (newlyDirty.length === 0) return undefined;
+	dirtyState.continuations += 1;
+	dirtyState.noToolStreak += 1;
+	const preview = newlyDirty.slice(0, 5).join(", ") + (newlyDirty.length > 5 ? ", ..." : "");
+	return {
+		continue: true,
+		additionalContext: `${GATE_TAG} Uncommitted session edits remain in ${newlyDirty.length} code file(s) (${preview}) after an incomplete commit attempt. Apply targeted fixes for any active blockers (or if paused on 0 hard-blocking findings, re-run your commit command now), run scoped verification, and commit before ending this headless session.`,
+	};
+}
+
 export default function qualityGate(pi: ExtensionAPI): void {
 	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE || process.env.OMP_GO_GATE_MODE || "") ?? "strict";
-	let pendingAdvisory: string | null = null;
+	let pendingCommit: PendingCommitCheck | null = null;
 	const reviewedAdvisoryKeys = new Set<string>();
 	const sessionBaseByRepo = new Map<string, string>();
+	const dirtyState: DirtyExitState = {
+		initialDirtyByRepo: new Map(),
+		continuations: 0,
+		noToolStreak: 0,
+		commitBlockedOrPaused: false,
+	};
 
 	pi.registerCommand("gate", {
 		description: "Configure pre-commit quality gate: /gate [advisory|strict|refactor|off|status]",
@@ -1870,14 +2078,22 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		handler: async (args, ctx) => handleAdjudicatorCommand(args, ctx),
 	});
 
-	pi.on("session_start", async () => {
-		pendingAdvisory = null;
+	pi.on("session_start", async (_event, ctx) => {
+		pendingCommit = null;
 		reviewedAdvisoryKeys.clear();
 		sessionBaseByRepo.clear();
+		dirtyState.initialDirtyByRepo.clear();
+		dirtyState.continuations = 0;
+		dirtyState.noToolStreak = 0;
+		dirtyState.commitBlockedOrPaused = false;
+		if (!ctx?.hasUI && ctx?.agent?.kind !== "sub") {
+			await ensureInitialDirtyBaseline(pi, ctx?.cwd, dirtyState);
+		}
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (ctx.agent?.kind === "sub" || mode === "off") return;
+		await recordDirtyToolCall(pi, event.toolName, ctx, dirtyState);
 		if (!isGitCommitCommand(event.toolName, event.input)) return;
 		const startedAtMs = Date.now();
 
@@ -1893,27 +2109,42 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, reports, crossAdvisories);
 		const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
 		if (shouldBlock(mode, findings)) {
+			dirtyState.commitBlockedOrPaused = true;
 			const { blocking, advisory } = partitionFindings(mode, findings);
-			const reason = formatGateBlock(mode, ctx, {
-				blockingSummary: formatFindings(blocking),
-				advisorySummary: advisory.length > 0 ? formatFindings(advisory) : "",
-				pauseBlock: combinedPause,
-				hints,
-			});
-			return { block: true, reason };
+			return {
+				block: true,
+				reason: formatGateBlock(mode, ctx, {
+					blockingSummary: formatFindings(blocking),
+					advisorySummary: advisory.length > 0 ? formatFindings(advisory) : "",
+					pauseBlock: combinedPause,
+					hints,
+				}),
+			};
 		}
 		if (combinedPause) {
+			dirtyState.commitBlockedOrPaused = true;
 			return { block: true, reason: formatPauseBlock(ctx, combinedPause, hints) };
 		}
-		if (findings.length > 0) {
-			pendingAdvisory = `${GATE_TAG} Advisory findings (mode=${mode}):\n${formatFindings(findings)}`;
-		}
+		const preCommitSha = await execGitTrimmed(pi, scope.repoRoot, ["rev-parse", "--verify", "HEAD"]);
+		pendingCommit = new PendingCommitCheck(
+			scope,
+			preCommitSha,
+			listed.files.filter(f => adapterForPath(f) !== null),
+			listed.units.filter(u => u.adapter.id === "go").map(u => u.relDir),
+			findings.length > 0 ? `${GATE_TAG} Advisory findings (mode=${mode}):\n${formatFindings(findings)}` : "",
+		);
 	});
 
 	pi.on("tool_result", async event => {
-		if (!pendingAdvisory || !isGitCommitCommand(event.toolName, event.input)) return;
-		const note = pendingAdvisory;
-		pendingAdvisory = null;
-		return { additionalContext: note };
+		if (!pendingCommit || !isGitCommitCommand(event.toolName, event.input)) return;
+		const pending = pendingCommit;
+		pendingCommit = null;
+		if (event.isError) return;
+		const note = await pending.evaluate(pi, dirtyState);
+		return note ? { additionalContext: note } : undefined;
+	});
+
+	pi.on("session_stop", async (_event, ctx) => {
+		return checkHeadlessDirtyStop(pi, mode, ctx, dirtyState);
 	});
 }
