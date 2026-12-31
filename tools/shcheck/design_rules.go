@@ -893,9 +893,6 @@ func collectFuncReadsAndWrites(body syntax.Node) (map[string]bool, map[string]bo
 	reads := make(map[string]bool)
 	writes := make(map[string]bool)
 	syntax.Walk(body, func(n syntax.Node) bool {
-		if _, isDecl := n.(*syntax.DeclClause); isDecl {
-			return false
-		}
 		if wName, _ := extractFuncVarWrite(n); wName != "" {
 			writes[wName] = true
 		}
