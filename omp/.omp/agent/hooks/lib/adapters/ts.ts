@@ -165,14 +165,18 @@ const tsAdapter: LanguageAdapter = {
 			args.push("-reference-roots", ...config.roots);
 		}
 		if (req.fileFilter) args.push("-file", req.fileFilter);
+		const execTimeout = analyzerTimeout + 1_000;
+		const startedAt = Date.now();
 		let res;
 		try {
-			res = await pi.exec("node", [analyzerPath, ...args], { cwd: req.cwd, timeout: analyzerTimeout + 1_000 });
+			res = await pi.exec("node", [analyzerPath, ...args], { cwd: req.cwd, timeout: execTimeout });
 		} catch (err) {
-			throw new AnalysisError("tscheck", err instanceof Error ? err.message : String(err), "tscheck analyze");
+			const detail = err instanceof Error ? err.message : String(err);
+			throw new AnalysisError("tscheck", detail, "tscheck analyze", undefined, isExecTimeout(-1, detail, Date.now() - startedAt, execTimeout));
 		}
 		if (res.code !== 0 || !res.stdout.trim()) {
-			throw new AnalysisError("tscheck", executableDetail(res), "tscheck analyze", res.code);
+			const detail = executableDetail(res);
+			throw new AnalysisError("tscheck", detail, "tscheck analyze", res.code, isExecTimeout(res.code, detail, Date.now() - startedAt, execTimeout));
 		}
 		let parsed: Record<string, unknown>;
 		try {

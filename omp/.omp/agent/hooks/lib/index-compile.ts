@@ -6,7 +6,8 @@ import { boundedDeadlineTimeout, isDeadlineBelow } from "./adapters.ts";
 import type { GateFinding } from "./quality.ts";
 
 export const INDEX_COMPILE_TIMEOUT_MS = 10_000;
-const TIMEOUT_ERR_RE = /timed?\s*out|ETIMEDOUT|SIGTERM|SIGKILL|exceeded analysisTimeoutMs/i;
+const KILLED_TIMEOUT_RE = /\btimed out\b|ETIMEDOUT|SIGTERM|SIGKILL/i;
+const SELF_TIMEOUT_RE = /exceeded analysisTimeoutMs \d+|panic: test timed out after \S+/i;
 
 export interface IndexCompileScope {
 	repoRoot: string;
@@ -15,7 +16,9 @@ export interface IndexCompileScope {
 }
 
 export function isExecTimeout(code: number, detail: string, elapsedMs: number, timeout: number): boolean {
-	return TIMEOUT_ERR_RE.test(detail) || (timeout > 0 && code < 0 && elapsedMs >= timeout * 0.8);
+	if (SELF_TIMEOUT_RE.test(detail)) return true;
+	if (code >= 0 && code < 128) return false;
+	return KILLED_TIMEOUT_RE.test(detail) || (timeout > 0 && elapsedMs >= timeout * 0.8);
 }
 
 function skipFinding(pkg: string, reason: string): GateFinding {

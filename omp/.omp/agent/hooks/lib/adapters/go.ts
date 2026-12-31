@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { posix } from "node:path";
 import { boundedDeadlineTimeout, normalizePath, resolveExecutable, type LanguageAdapter, type AnalyzeRequest, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
+import { isExecTimeout } from "../index-compile.ts";
 import {
 	AnalysisError,
 	makeQualityReport,
@@ -98,18 +99,19 @@ const goAdapter: LanguageAdapter = {
 		}
 		if (req.fileFilter) args.push("-file", req.fileFilter);
 		const timeout = boundedDeadlineTimeout(req.deadlineMs, req.referenceConfig?.analysisTimeoutMs ?? 30_000);
+		const startedAt = Date.now();
 		let res: { code: number; stdout: string; stderr?: string };
 		try {
-		res = await pi.exec(resolveExecutable("astcheck") ?? "astcheck", args, { cwd: req.cwd, timeout });
-	} catch (err) {
-		throw new AnalysisError("astcheck", err instanceof Error ? err.message : String(err), "astcheck analyze");
-	}
-	if (res.code !== 0 || !res.stdout) {
-		const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
-		const detail =
-			stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
-		throw new AnalysisError("astcheck", detail, "astcheck analyze", res.code);
-	}
+			res = await pi.exec(resolveExecutable("astcheck") ?? "astcheck", args, { cwd: req.cwd, timeout });
+		} catch (err) {
+			const detail = err instanceof Error ? err.message : String(err);
+			throw new AnalysisError("astcheck", detail, "astcheck analyze", undefined, isExecTimeout(-1, detail, Date.now() - startedAt, timeout));
+		}
+		if (res.code !== 0 || !res.stdout) {
+			const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
+			const detail = stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
+			throw new AnalysisError("astcheck", detail, "astcheck analyze", res.code, isExecTimeout(res.code, detail, Date.now() - startedAt, timeout));
+		}
 		return mapReport(parseGoReport(res.stdout));
 	},
 };
