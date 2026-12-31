@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { defaultAdjudicatorConfig, parseAdjudicatorConfig, type AdjudicatorConfig } from "./adjudicator.ts";
 import { isAdvisoryCategory, type ReferenceCorpus } from "./quality.ts";
 
 export type CoverageGateMode = "off" | "advisory" | "strict";
@@ -30,6 +31,7 @@ export interface QualityReferenceConfig {
 	maxFileCognitive: number;
 	coverageGate: CoverageGateMode;
 	testLayers: TestLayersConfig;
+	adjudicator: AdjudicatorConfig;
 }
 
 const CONFIG_FILES = [".omp-quality.json"];
@@ -86,6 +88,7 @@ export function defaultReferenceConfig(): QualityReferenceConfig {
 		maxFileCognitive: 120,
 		coverageGate: "off",
 		testLayers: { unit: [], integration: [], e2e: [] },
+		adjudicator: defaultAdjudicatorConfig(),
 	};
 }
 
@@ -129,6 +132,7 @@ function applyDupAndAdvisoryConfig(config: QualityReferenceConfig, raw: Record<s
 	config.maxFileCognitive = boundedInt(raw.maxFileCognitive, [10, 5000], "maxFileCognitive") ?? config.maxFileCognitive;
 	config.coverageGate = parseCoverageGate(raw.coverageGate) ?? config.coverageGate;
 	config.testLayers = parseTestLayers(raw.testLayers);
+	config.adjudicator = parseAdjudicatorConfig(raw.adjudicator);
 }
 
 function parseCoverageGate(value: unknown): CoverageGateMode | undefined {

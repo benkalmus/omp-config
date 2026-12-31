@@ -1709,8 +1709,8 @@ test("iter14-cross-language-conformance-unpack-only-return-bag-and-sibling-share
 			for (const [name, content] of Object.entries(lang.goodFiles)) writeFileSync(join(dirGood, name), content, "utf8");
 			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dirBad, "astcheck", args) });
 			const repBad = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirBad, cwd: dirBad, shallow: true });
-			const hitBad = repBad.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "advisory" && f.message.includes("unpacked by callers"));
-			assert.ok(hitBad, `${lang.id}: expected unpack-only return-bag type-lifetime advisory, got ${JSON.stringify(repBad.ruleFindings)}`);
+			const hitBad = repBad.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "error" && f.message.includes("unpacked by callers"));
+			assert.ok(hitBad, `${lang.id}: expected unpack-only return-bag type-lifetime error, got ${JSON.stringify(repBad.ruleFindings)}`);
 
 			const repGood = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirGood, cwd: dirGood, shallow: true });
 			const hitGood = repGood.ruleFindings.find(f => f.rule === "type-lifetime" && f.message.includes("unpacked by callers"));
@@ -2119,6 +2119,98 @@ test("iter15 cross-language conformance: no-hardcoded-path, unmerged-target-test
 			assert.ok(dupHit.spanA && dupHit.spanB, `${lang.id}: expected spanA and spanB on dup-code finding, got ${JSON.stringify(dupHit)}`);
 			assert.ok(dupHit.spanA.startLine > 0 && dupHit.spanA.endLine >= dupHit.spanA.startLine, `${lang.id}: invalid spanA ${JSON.stringify(dupHit.spanA)}`);
 			assert.ok(dupHit.spanB.startLine > 0 && dupHit.spanB.endLine >= dupHit.spanB.startLine, `${lang.id}: invalid spanB ${JSON.stringify(dupHit.spanB)}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("iter18-four-language-wide-return-tuple-conformance", async () => {
+	const tupleLangs = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			files: {
+				"go.mod": "module example.com/tuple4\n\ngo 1.24\n",
+				"plan.go": [
+					"package p",
+					"func buildPlan(id string) (string, string, string, int) {",
+					"\treturn id, \"us\", \"prod\", 8080",
+					"}",
+					"func Run(id string) int {",
+					"\ta, b, c, port := buildPlan(id)",
+					"\treturn len(a) + len(b) + len(c) + port",
+					"}",
+				].join("\n"),
+			},
+			wantSym: "buildPlan",
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			files: {
+				"plan.py": [
+					"def _build_plan(item_id: str) -> tuple[str, str, str, int]:",
+					"    return item_id, 'us', 'prod', 8080",
+					"",
+					"def run_plan(item_id: str) -> int:",
+					"    a, b, c, port = _build_plan(item_id)",
+					"    return len(a) + len(b) + len(c) + port",
+				].join("\n"),
+			},
+			wantSym: "_build_plan",
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			files: {
+				"plan.ts": [
+					"function buildPlan(id: string): [string, string, string, number] {",
+					"\treturn [id, 'us', 'prod', 8080];",
+					"}",
+					"export function runPlan(id: string): number {",
+					"\tconst [a, b, c, port] = buildPlan(id);",
+					"\treturn a.length + b.length + c.length + port;",
+					"}",
+				].join("\n"),
+			},
+			wantSym: "buildPlan",
+		},
+		{
+			id: "sh",
+			adapter: shAdapter,
+			files: {
+				"plan.sh": [
+					"#!/usr/bin/env bash",
+					"set -euo pipefail",
+					"_build_plan() {",
+					"\tprintf '%s %s %s %s\\n' \"$1\" us prod 8080",
+					"}",
+					"run_plan() {",
+					"\tlocal a b c port",
+					"\tread -r a b c port <<< \"$(_build_plan api)\"",
+					"\tprintf '%s:%s:%s:%s\\n' \"$a\" \"$b\" \"$c\" \"$port\"",
+					"}",
+					"run_plan",
+				].join("\n"),
+			},
+			wantSym: "_build_plan",
+		},
+	];
+
+	for (const lang of tupleLangs) {
+		const dir = mkdtempSync(join(tmpdir(), `iter18-tuple-${lang.id}-`));
+		try {
+			for (const [name, content] of Object.entries(lang.files)) writeFileSync(join(dir, name), content, "utf8");
+			const { pi } = makePi({
+				astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args),
+				shcheck: (args, cwd) => runCommand(cwd || dir, "shcheck", args),
+			});
+			const rep = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			const hit = rep.ruleFindings.find(f => f.rule === "wide-return-tuple" && f.severity === "advisory");
+			assert.ok(hit, `${lang.id}: expected wide-return-tuple advisory, got ${JSON.stringify(rep.ruleFindings)}`);
+			assert.equal(hit.symbol, lang.wantSym, `${lang.id}: unexpected symbol ${hit.symbol}`);
+			assert.equal(hit.value, 4, `${lang.id}: expected tuple width 4, got ${hit.value}`);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

@@ -671,7 +671,7 @@ func NewInjectedItemSearch(cfg string) string {
 			wantCount:    1,
 			wantSymbol:   "searchScope",
 			wantValue:    3,
-			wantSeverity: "advisory",
+			wantSeverity: "error",
 		},
 		{
 			name: "allows-slice-element-return-and-multi-method-receiver",
@@ -824,5 +824,36 @@ func TestDupRules_StructuredSpans(t *testing.T) {
 	}
 	if hit.SpanB.File != "b.go" || hit.SpanB.StartLine != 2 || hit.SpanB.EndLine != 7 {
 		t.Fatalf("unexpected SpanB=%+v, want b.go:2-7", hit.SpanB)
+	}
+}
+
+func TestDesignRules_WideReturnTuple(t *testing.T) {
+	rep := analyzeFixture(t, map[string]string{
+		"tuple.go": `package p
+
+func narrowOk(x int) (int, string, error) {
+	return x, "ok", nil
+}
+
+func ExportedWide(x int) (int, int, string, error) {
+	return x, x + 1, "ok", nil
+}
+
+func wideHelper(x int) (string, int, int, error) {
+	return "k", x, x + 1, nil
+}
+`,
+	})
+	var hits []RuleFinding
+	for _, f := range rep.RuleFindings {
+		if f.Rule == "wide-return-tuple" {
+			hits = append(hits, f)
+		}
+	}
+	if len(hits) != 1 {
+		t.Fatalf("expected 1 wide-return-tuple finding, got %+v", hits)
+	}
+	if hits[0].Symbol != "wideHelper" || hits[0].Severity != "advisory" || hits[0].Value != 4 {
+		t.Fatalf("unexpected wide-return-tuple finding: %+v", hits[0])
 	}
 }

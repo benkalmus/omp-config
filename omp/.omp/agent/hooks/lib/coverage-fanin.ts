@@ -114,6 +114,41 @@ export function evaluateLowYieldTestBloat(
 	return { finding, ruleFinding };
 }
 
+export function evaluateZeroDiffCoverageTests(
+	pkg: string,
+	testNames: string[],
+	totalDiffBlocks: number,
+	coveredByTouchedTests: number,
+	testFile: string,
+	mode: "off" | "advisory" | "strict",
+): CoverageFindingPair | null {
+	if (mode === "off" || testNames.length === 0 || totalDiffBlocks < 8 || coveredByTouchedTests > 0) {
+		return null;
+	}
+	const shown = testNames.slice(0, 4).join(", ");
+	const message = `added/updated test(s) (${shown}) in ${pkg} executed 0/${totalDiffBlocks} modified production block(s); add falsifiable table cases that exercise the refactored code paths directly`;
+	const isStrict = mode === "strict";
+	return {
+		finding: {
+			pkg,
+			severity: isStrict ? "universal" : "advisory",
+			category: isStrict ? "rule" : "rule-advisory",
+			message: isStrict ? message : `[89%] zero-diff-coverage-test: ${message}`,
+			details: [`${testFile}:1 0/${totalDiffBlocks} modified blocks covered by ${shown}`],
+		},
+		ruleFinding: {
+			rule: "zero-diff-coverage-test",
+			file: testFile,
+			line: 1,
+			message,
+			source: "coverage-gate:zero-diff-coverage-test",
+			severity: isStrict ? "error" : "advisory",
+			symbol: `${pkg}:${testNames[0]}`,
+			value: totalDiffBlocks,
+		},
+	};
+}
+
 export function evaluateUnderTestedRefactor(
 	pkg: string,
 	totalCogDelta: number,
