@@ -347,9 +347,19 @@ modelPresets:
       plan: "@slow"
       vision: "openrouter/thinkingmachines/inkling-2-small:auto"
     defaultThinkingLevel: high
+  local-qwen4-swift-strata:
+    modelRoles:
+      default: llama-cpp/qwen4-swift-strata-single:high
+      slow: llama-cpp/qwen4-swift-strata-single
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: high
 defaultThinkingLevel: high
 colorBlindMode: false
-modelPreset: muse-llama-best-bench-w-fallback
+modelPreset: muse-strata-fast-decode-w-fallback
 magicKeywords:
   chillax: true
 tts:
@@ -357,8 +367,8 @@ tts:
 steeringTarget: steer
 cycleOrder:
   - smol
-  - default
   - slow
+  - default
 retry:
   fallbackChains:
     default:
