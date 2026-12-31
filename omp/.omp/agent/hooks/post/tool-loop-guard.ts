@@ -366,8 +366,7 @@ function resetOnDistinctFileEdit(state: GuardState, observation: ToolObservation
 		.map(entry => ({ ...entry, countsResult: false }));
 }
 
-function buildObservation(state: GuardState, observation: ToolObservation, callKey: string): Observation {
-	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
+function buildObservation(observation: ToolObservation, callKey: string, normalized: string): Observation {
 	const shapeKey = shapeKeyFor(observation.toolName, observation.input);
 	const prefix = observation.isError ? "error" : "ok";
 	const resultHash = createHash("sha256").update(`${prefix}\n${normalized}`).digest("hex");
@@ -393,7 +392,8 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	}
 	const callKey = callKeyFor(observation.toolName, observation.input);
 	resetOnDistinctFileEdit(state, observation, callKey);
-	const entry = buildObservation(state, observation, callKey);
+	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
+	const entry = buildObservation(observation, callKey, normalized);
 	pushObservation(state, entry);
 	const loop = detectLoop(state, observation.toolName, entry.identicalKey, entry.resultHash);
 	if (loop.stop) {
