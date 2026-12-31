@@ -1,11 +1,13 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, relative } from "node:path";
+import { delimiter, dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AnalyzerMetadata, FileBudgetStat, FunctionMetric, QualityReport, ReferenceCorpus } from "./quality.ts";
 import type { QualityReferenceConfig } from "./reference.ts";
 import { goAdapter } from "./adapters/go.ts";
 import { pythonAdapter } from "./adapters/python.ts";
+import { shAdapter } from "./adapters/sh.ts";
 import { tsAdapter } from "./adapters/ts.ts";
 
 export interface AnalyzeRequest {
@@ -55,7 +57,7 @@ let adaptersCache: LanguageAdapter[] | null = null;
 
 export function listAdapters(): LanguageAdapter[] {
 	if (!adaptersCache) {
-		adaptersCache = [goAdapter, pythonAdapter, tsAdapter];
+		adaptersCache = [goAdapter, pythonAdapter, tsAdapter, shAdapter];
 	}
 	return adaptersCache;
 }
@@ -73,6 +75,29 @@ export function isHandledPath(path: string): boolean {
 
 export function normalizePath(path: string): string {
 	return path.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+export function touchesToolSource(input: unknown, toolDir: string): boolean {
+	if (!input || typeof input !== "object") return false;
+	const raw = JSON.stringify(input);
+	return raw.includes(`tools/${toolDir}`) || raw.includes(`tools\\\\${toolDir}`);
+}
+
+export function findRepoToolSourceDir(toolDir: string, markerFile: string): string | null {
+	let dir: string;
+	try {
+		dir = dirname(realpathSync(fileURLToPath(import.meta.url)));
+	} catch {
+		return null;
+	}
+	for (let depth = 0; depth < 8; depth += 1) {
+		const candidate = join(dir, "tools", toolDir);
+		if (existsSync(join(candidate, markerFile))) return candidate;
+		const parent = dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return null;
 }
 
 export function findExecutableIn(dirs: Array<string | null | undefined>, name: string): string | null {

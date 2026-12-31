@@ -1,16 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { GateFinding, RuleFinding } from "./quality.ts";
+import type { FindingSpan, GateFinding, RuleFinding } from "./quality.ts";
 
 const MIN_BLOAT_TEST_LINES = 80;
 const MAX_TLOC_PER_BLOCK = 10.0;
 const MIN_HELPER_DIFF_BLOCKS = 2;
 const MIN_REPLAY_SUBTESTS = 2;
+const MIN_REFACTOR_COG_DROP = -25;
+const MIN_REFACTOR_TEST_LINES = 25;
 
-export interface CoverBlock {
-	file: string;
-	startLine: number;
-	endLine: number;
+export interface CoverBlock extends FindingSpan {
 	numStmt: number;
 	count: number;
 }
@@ -71,11 +70,12 @@ function countUntrackedTestLines(workDir: string, testFiles: string[], seen: Set
 export function countAddedTestLines(diffText: string, workDir: string, testFiles: string[]): number {
 	let added = 0;
 	let inTestFile = false;
+	const testSet = new Set(testFiles);
 	const seen = new Set<string>();
 	for (const line of diffText.split("\n")) {
 		if (line.startsWith("+++ ")) {
 			const rel = line.startsWith("+++ b/") ? line.slice(6).trim() : "";
-			inTestFile = rel.endsWith("_test.go");
+			inTestFile = testSet.has(rel) || rel.endsWith("_test.go");
 			if (inTestFile) seen.add(rel);
 			continue;
 		}
@@ -112,6 +112,48 @@ export function evaluateLowYieldTestBloat(
 		details: [`${testFile}:1 +${addedTestLines} lines / ${coveredDiffBlocks} blocks`],
 	};
 	return { finding, ruleFinding };
+}
+
+export function evaluateUnderTestedRefactor(
+	pkg: string,
+	totalCogDelta: number,
+	addedTestLines: number,
+	hasExistingPkgTests: boolean,
+	mode: "off" | "advisory" | "strict",
+): CoverageFindingPair | null {
+	if (mode === "off" || !hasExistingPkgTests) return null;
+	if (totalCogDelta > MIN_REFACTOR_COG_DROP || addedTestLines >= MIN_REFACTOR_TEST_LINES) return null;
+	const details = [`${pkg}: cog_delta=${totalCogDelta}, added_test_lines=${addedTestLines}`];
+	if (mode === "strict" && addedTestLines === 0) {
+		const message = `package ${pkg} refactored ${totalCogDelta} cognitive complexity with 0 added test lines despite existing package tests; add focused table-driven boundary/precedence tests`;
+		return {
+			finding: { pkg, severity: "universal", category: "rule", message, details },
+			ruleFinding: {
+				rule: "under-tested-refactor",
+				file: pkg,
+				line: 1,
+				message,
+				source: "coverage-gate:under-tested-refactor",
+				severity: "error",
+				symbol: pkg,
+				value: Math.abs(totalCogDelta),
+			},
+		};
+	}
+	const message = `package ${pkg} refactored ${totalCogDelta} cognitive complexity with only ${addedTestLines} added test line(s); double-check that every refactored file and precedence/error path has focused table test coverage`;
+	return {
+		finding: { pkg, severity: "advisory", category: "rule-advisory", message: `[88%] under-tested-refactor: ${message}`, details },
+		ruleFinding: {
+			rule: "under-tested-refactor",
+			file: pkg,
+			line: 1,
+			message,
+			source: "coverage-gate:under-tested-refactor",
+			severity: "advisory",
+			symbol: pkg,
+			value: Math.abs(totalCogDelta),
+		},
+	};
 }
 
 export function countIntersection(a: Set<string>, b: Set<string>): number {

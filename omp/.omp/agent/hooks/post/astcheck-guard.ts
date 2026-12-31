@@ -104,10 +104,21 @@ function collectEditedPaths(toolName: string, input: Record<string, unknown>): s
 	return [];
 }
 
-function snapshotSpecsFor(adapter: LanguageAdapter, repoRoot: string, unitRel: string): UnitSnapshotSpec[] {
+function snapshotSpecsFor(
+	adapter: LanguageAdapter,
+	repoRoot: string,
+	unitRel: string,
+	targetBase?: string,
+): UnitSnapshotSpec[] {
 	const specByKey = new Map<string, UnitSnapshotSpec>();
+	const extraBase = targetBase && !targetBase.includes(".") ? targetBase : null;
 	for (const spec of adapterReferenceSpecs(adapter, repoRoot, unitRel)) {
-		specByKey.set(`${spec.relDir}|${spec.shallow ? "shallow" : "full"}|${spec.extensions.join(",")}`, spec);
+		const includeBasenames =
+			extraBase && spec.relDir === unitRel
+				? [...new Set([...(spec.includeBasenames ?? []), extraBase])]
+				: spec.includeBasenames;
+		const next = includeBasenames ? { ...spec, includeBasenames } : spec;
+		specByKey.set(`${next.relDir}|${next.shallow ? "shallow" : "full"}|${next.extensions.join(",")}`, next);
 	}
 	return [...specByKey.values()];
 }
@@ -137,8 +148,9 @@ function readUnitSnapshotFiles(unitDir: string, adapter: LanguageAdapter): Map<s
 	const files = new Map<string, string>();
 	if (!existsSync(unitDir)) return files;
 	for (const entry of readdirSync(unitDir, { withFileTypes: true })) {
-		if (!entry.isFile() || !adapter.handlesFile(entry.name)) continue;
-		files.set(entry.name, readFileSync(join(unitDir, entry.name), "utf8"));
+		const absEntry = join(unitDir, entry.name);
+		if (!entry.isFile() || !adapter.handlesFile(absEntry)) continue;
+		files.set(entry.name, readFileSync(absEntry, "utf8"));
 	}
 	return files;
 }
@@ -148,18 +160,24 @@ async function computeUnitBaseline(
 	adapter: LanguageAdapter,
 	repoRoot: string,
 	unitRel: string,
-	pkgDir: string,
 	baseSha: string,
+	targetBase?: string,
 ): Promise<UnitBaseline> {
 	const referenceConfig = loadReferenceConfig(repoRoot);
 	let snapshot: { root: string; cleanup: () => void };
 	try {
-		snapshot = await snapshotUnits(pi, repoRoot, { kind: "rev", rev: baseSha }, snapshotSpecsFor(adapter, repoRoot, unitRel));
+		snapshot = await snapshotUnits(
+			pi,
+			repoRoot,
+			{ kind: "rev", rev: baseSha },
+			snapshotSpecsFor(adapter, repoRoot, unitRel, targetBase),
+		);
 	} catch (err) {
 		return { report: null, files: new Map(), error: errorMessage(err) };
 	}
 	try {
 		const unitDir = unitRel === "." ? snapshot.root : join(snapshot.root, ...unitRel.split("/"));
+		const pkgDir = unitRel === "." ? repoRoot : join(repoRoot, ...unitRel.split("/"));
 		const files = readUnitSnapshotFiles(unitDir, adapter);
 		if (files.size === 0) return { report: null, files };
 		const isUnit = referenceConfig.corpus === "unit";
@@ -184,16 +202,16 @@ async function loadHeadBaseline(
 	adapter: LanguageAdapter,
 	repoRoot: string,
 	repoRel: string,
-	pkgDir: string,
 	baseSha: string | null,
 ): Promise<BaselineResult> {
 	if (!baseSha) return { base: null };
 	const unitRel = repoRel.includes("/") ? repoRel.slice(0, repoRel.lastIndexOf("/")) : ".";
 	const targetBase = basename(repoRel);
-	const cacheKey = `${repoRoot}|${baseSha}|${unitRel}`;
+	const extraKey = !targetBase.includes(".") ? `|${targetBase}` : "";
+	const cacheKey = `${repoRoot}|${baseSha}|${unitRel}${extraKey}`;
 	let unit = unitBaseCache.get(cacheKey);
 	if (!unit) {
-		unit = await computeUnitBaseline(pi, adapter, repoRoot, unitRel, pkgDir, baseSha);
+		unit = await computeUnitBaseline(pi, adapter, repoRoot, unitRel, baseSha, targetBase);
 		if (!unit.error) unitBaseCache.set(cacheKey, unit);
 	}
 	if (unit.error) return { base: null, error: unit.error };
@@ -237,14 +255,13 @@ async function baselineFor(
 	adapter: LanguageAdapter,
 	repoRoot: string | null,
 	realAbs: string,
-	pkgDir: string,
 	sessionBaseByRepo: Map<string, string>,
 ): Promise<BaselineResult> {
 	if (!repoRoot) return { base: null };
 	const repoRel = relative(repoRoot, realAbs).replace(/\\/g, "/");
 	if (repoRel.startsWith("..")) return { base: null };
 	const baseSha = await resolveSessionBaseSha(pi, repoRoot, sessionBaseByRepo);
-	return loadHeadBaseline(pi, adapter, repoRoot, repoRel, pkgDir, baseSha);
+	return loadHeadBaseline(pi, adapter, repoRoot, repoRel, baseSha);
 }
 
 function prodLineInfo(baseline: BaselineResult, src: string): string {
@@ -293,7 +310,7 @@ async function loadEditReports(
 	} catch (err) {
 		return { error: `ERROR ${rel}: ${errorMessage(err)}` };
 	}
-	const baseline = await baselineFor(pi, adapter, repoRoot, realAbs, pkgDir, sessionBaseByRepo);
+	const baseline = await baselineFor(pi, adapter, repoRoot, realAbs, sessionBaseByRepo);
 	if (baseline.error) {
 		return { error: `ERROR ${rel}: HEAD baseline failed (${baseline.error}); skipping diff check` };
 	}

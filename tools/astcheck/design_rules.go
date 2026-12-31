@@ -30,16 +30,24 @@ const (
 	testStrAmberChars        = 500
 )
 
+type FindingSpan struct {
+	File      string `json:"file"`
+	StartLine int    `json:"startLine"`
+	EndLine   int    `json:"endLine"`
+}
+
 type RuleFinding struct {
-	File     string `json:"file"`
-	Line     int    `json:"line"`
-	Rule     string `json:"rule"`
-	Message  string `json:"message"`
-	Source   string `json:"source,omitempty"`
-	Severity string `json:"severity,omitempty"`
-	Symbol   string `json:"symbol,omitempty"`
-	Caller   string `json:"caller,omitempty"`
-	Value    int    `json:"value,omitempty"`
+	File     string       `json:"file"`
+	Line     int          `json:"line"`
+	Rule     string       `json:"rule"`
+	Message  string       `json:"message"`
+	Source   string       `json:"source,omitempty"`
+	Severity string       `json:"severity,omitempty"`
+	Symbol   string       `json:"symbol,omitempty"`
+	Caller   string       `json:"caller,omitempty"`
+	Value    int          `json:"value,omitempty"`
+	SpanA    *FindingSpan `json:"spanA,omitempty"`
+	SpanB    *FindingSpan `json:"spanB,omitempty"`
 }
 
 type parsedFile struct {
@@ -771,8 +779,8 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name)), true
 	}
 	if ctorName, ok := c.isUnpackOnlyReturnBag(name, fields, st); ok {
-		msg := fmt.Sprintf("unexported 0-method struct %s (%d fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); return multiple values directly or put cohesive methods on a shared receiver", name, fields)
-		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name, ctorName)), true
+		msg := fmt.Sprintf("unexported 0-method struct %s (%d fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); double-check whether to return values directly or put cohesive methods on a shared receiver", name, fields)
+		return structLifetimeFinding(item.rel, line, name, "advisory", msg, typeFileBreadth(c.pkg, name, ctorName)), true
 	}
 	return RuleFinding{}, false
 }

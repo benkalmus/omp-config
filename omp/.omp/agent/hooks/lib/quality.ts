@@ -85,6 +85,12 @@ export interface SymbolItem {
 	name: string;
 }
 
+export interface FindingSpan {
+	file: string;
+	startLine: number;
+	endLine: number;
+}
+
 export interface RuleFinding {
 	rule: string;
 	file: string;
@@ -95,6 +101,8 @@ export interface RuleFinding {
 	symbol?: string;
 	caller?: string;
 	value?: number;
+	spanA?: FindingSpan;
+	spanB?: FindingSpan;
 }
 
 export interface AdvisoryDisplayOptions {
@@ -211,30 +219,44 @@ function isMidEditSuppressedRule(item: RuleFinding): boolean {
 
 const STATIC_RULE_SCORES: Record<string, number> = {
 	"exact-body": 100,
+	"sh-syntax": 95,
+	"ts:syntax": 95,
 	"duplicate-error": 95,
 	"duplicate-mock": 95,
+	"unsafe-rm-or-eval": 92,
 	"fragment-file": 90,
 	"no-hardcoded-path": 90,
+	"residual-touched-hotspot": 89,
 	"redundant-helper-fanin": 89,
+	"missing-strict-shell": 88,
+	"new-struct-sprawl": 88,
+	"under-tested-refactor": 88,
 	"redundant-layer-test": 88,
 	"duplicate-test-matrix": 88,
 	"redundant-helper-test": 87,
+	"inline-script-blob": 86,
+	"unscoped-func-var": 86,
+	"curl-without-fail": 86,
 	"weak-test-assertion": 86,
 	"untested-caller-package": 86,
+	"relative-source-path": 85,
+	"untracked-temp-path": 85,
 	"branching-table-test": 85,
 	"premature-file-split": 85,
 	"large-string-literal": 85,
 	"redundant-receiver-param": 85,
+	"unguarded-xtrace": 84,
 	"tautological-mock-matrix": 84,
 	"e2e-error-matrix": 84,
 	"low-yield-test-bloat": 84,
+	"unmerged-target-tests": 83,
 	"dropped-rationale-comment": 83,
 	"uncovered-diff-blocks": 83,
 	"intra-table-duplicate-row": 82,
 	"duplicate-standalone-test": 82,
 	"subsumed-subtest-row": 68,
-	"similar-function": 78,
 	"repeated-literal": 78,
+	"swallowed-error": 76,
 	"file-complexity-growth": 76,
 	"shared-skeleton": 72,
 	"repeated-case": 72,
@@ -254,11 +276,25 @@ const DYNAMIC_RULE_SCORES: Record<string, DynamicRuleScorer> = {
 		item.severity === "error" ? 95 : Math.min(89, Math.round(65 + (parseSignalRatio(item.message) ?? 0.7) * 25)),
 	"duplicate-enum": item =>
 		item.severity === "error" ? 95 : Math.min(89, Math.round(65 + (parseSignalRatio(item.message) ?? 0.7) * 25)),
-	"mode-param": item => (item.severity === "error" ? 85 : 78),
-	"type-lifetime": item => (item.severity === "error" ? 82 : 60),
+	"mode-param": item => (item.severity === "error" ? 85 : 84),
+	"type-lifetime": item => (item.severity === "error" ? 82 : item.message.includes("unpacked by callers") ? 84 : 60),
+	"similar-function": item => (isSameDirCrossFile(item) ? 83 : 78),
+	"infinite-poll-loop": item => (item.severity === "error" ? 86 : 75),
+	"shellcheck": item => (item.severity === "error" ? 86 : 68),
 	"shared-block": item => 48 + ((parseSignalRatio(item.message) ?? 0) >= 0.8 ? 10 : 0),
 	"repeated-guard": item => 42 + ((item.value ?? 0) >= 3 ? 10 : 0),
 };
+
+function dirOfSpanFile(file: string): string {
+	const norm = file.replaceAll("\\", "/");
+	const idx = norm.lastIndexOf("/");
+	return idx >= 0 ? norm.slice(0, idx) : "";
+}
+
+function isSameDirCrossFile(item: RuleFinding): boolean {
+	if (!item.spanA || !item.spanB || item.spanA.file === item.spanB.file) return false;
+	return dirOfSpanFile(item.spanA.file) === dirOfSpanFile(item.spanB.file);
+}
 
 function parseSignalRatio(message: string): number | undefined {
 	const match = SIGNAL_RATIO_RE.exec(message);
@@ -381,6 +417,102 @@ export function shouldBlock(mode: GateMode, findings: GateFinding[]): boolean {
 	return findings.some(f => f.severity === "universal");
 }
 
+interface TrackedPrivateType {
+	name: string;
+	file: string;
+	line: number;
+	files: Set<string>;
+	multiFile: boolean;
+}
+
+function recordPrivateType(
+	map: Map<string, TrackedPrivateType>,
+	name: string,
+	file: string,
+	line: number,
+	multiFile = false,
+): void {
+	const cur = map.get(name);
+	if (cur) {
+		cur.files.add(file);
+		if (multiFile) cur.multiFile = true;
+		return;
+	}
+	map.set(name, { name, file, line, files: new Set([file]), multiFile });
+}
+
+function extractPrivateTypesFromFunctions(functions: FunctionMetric[], out: Map<string, TrackedPrivateType>): void {
+	for (const fn of functions) {
+		const dot = fn.name.indexOf(".");
+		if (dot <= 0) continue;
+		const recv = fn.name.slice(0, dot).replace(/^\(\*?|\)$/g, "");
+		if (recv && /^[a-z_]/.test(recv)) {
+			recordPrivateType(out, recv, fn.file, fn.line);
+		}
+	}
+}
+
+function isPrivateTypeLifetime(rf: RuleFinding): boolean {
+	if (rf.rule !== "type-lifetime" || !rf.symbol || rf.symbol.includes(".")) return false;
+	return /^[a-z_]/.test(rf.symbol) || rf.message.includes("unexported") || rf.message.includes("private");
+}
+
+function collectPrivateTypeMap(report: QualityReport): Map<string, TrackedPrivateType> {
+	const out = new Map<string, TrackedPrivateType>();
+	extractPrivateTypesFromFunctions(report.functions, out);
+	for (const item of report.singleUse ?? []) {
+		recordPrivateType(out, item.name, item.file, item.line);
+	}
+	for (const rf of report.ruleFindings ?? []) {
+		if (isPrivateTypeLifetime(rf)) recordPrivateType(out, rf.symbol!, rf.file, rf.line, (rf.value ?? 1) > 1);
+	}
+	return out;
+}
+
+function collectNewStructSprawlFindings(before: QualityReport, after: QualityReport): RuleFinding[] {
+	if (after.summary.totalCognitive >= before.summary.totalCognitive) return [];
+	const beforeMap = collectPrivateTypeMap(before);
+	const added = [...collectPrivateTypeMap(after).values()].filter(t => !beforeMap.has(t.name));
+	const singleFile = added.filter(t => !t.multiFile && t.files.size <= 1);
+	if (added.length < 4 || singleFile.length < 2) return [];
+	const names = added.slice(0, 6).map(t => t.name).join(", ");
+	return [{
+		rule: "new-struct-sprawl",
+		file: added[0].file,
+		line: added[0].line,
+		severity: "advisory",
+		source: "quality:new-struct-sprawl",
+		symbol: "new-struct-sprawl",
+		value: added.length,
+		message: `refactor added ${added.length} new unexported types (${names}; ${singleFile.length} single-file); double-check whether callers can share one cohesive builder/scope struct instead of minting parallel per-file types`,
+	}];
+}
+
+function collectResidualHotspotFindings(functions: QualityDelta["functions"]): RuleFinding[] {
+	const findings: RuleFinding[] = [];
+	for (const change of functions.changed) {
+		const reduced =
+			change.after.cognitive < change.before.cognitive ||
+			change.after.cyclomatic < change.before.cyclomatic;
+		const stillHot =
+			change.after.cyclomatic > GUARD_MAX_CYCLOMATIC ||
+			change.after.cognitive > GUARD_MAX_COGNITIVE;
+		if (!reduced || !stillHot) continue;
+		const { before, after } = change;
+		findings.push({
+			rule: "residual-touched-hotspot",
+			file: after.file,
+			line: after.line,
+			severity: "advisory",
+			source: "quality:residual-touched-hotspot",
+			symbol: after.name,
+			value: after.cognitive,
+			message: `edited function ${after.name} reduced complexity (cyc ${before.cyclomatic}->${after.cyclomatic}, cog ${before.cognitive}->${after.cognitive}) but still exceeds hotspot limits (max cyc<=10, cog<=15); double-check whether core duplicated branches inside ${after.name} can be unified rather than only extracting leaf helpers`,
+		});
+	}
+	return findings;
+}
+
 export function diffReports(
 	before: QualityReport,
 	after: QualityReport,
@@ -388,6 +520,7 @@ export function diffReports(
 ): QualityDelta {
 	const b = before.summary;
 	const a = after.summary;
+	const fnDiff = diffFunctions(before.functions, after.functions);
 	return {
 		delta: {
 			production_lines: a.productionLines - b.productionLines,
@@ -406,13 +539,17 @@ export function diffReports(
 		added_dead_private: diffFileNamedItems(before.deadPrivate, after.deadPrivate),
 		added_single_use: diffFileNamedItems(before.singleUse, after.singleUse),
 		added_spaced_subtests: diffSubtests(before.spacedSubtests, after.spacedSubtests),
-		added_rule_findings: filterNewlyIntroducedRules(
-			before,
-			diffRuleFindings(before.ruleFindings, after.ruleFindings),
-			options?.splitFileCognitive,
-		),
+		added_rule_findings: [
+			...filterNewlyIntroducedRules(
+				before,
+				diffRuleFindings(before.ruleFindings, after.ruleFindings),
+				options?.splitFileCognitive,
+			),
+			...collectResidualHotspotFindings(fnDiff),
+			...collectNewStructSprawlFindings(before, after),
+		],
 		file_cognitive_growth: diffFileCognitiveGrowth(before.functions, after.functions),
-		functions: diffFunctions(before.functions, after.functions),
+		functions: fnDiff,
 	};
 }
 
@@ -731,8 +868,20 @@ export function evaluateCombinedRefactorDelta(
 				.map(({ pkg, diff }) => `${pkg}: +${diff.delta.total_cognitive} cognitive-complexity point(s)`),
 		});
 	}
+	const slicing = evaluateSlicingFinding(label, totalCog, totalCyc, reports);
+	if (slicing) findings.push(slicing);
+	return findings;
+}
+
+function evaluateSlicingFinding(
+	label: string,
+	totalCog: number,
+	totalCyc: number,
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+): GateFinding | null {
+	if (totalCog >= 0) return null;
 	const hardMax = maxRefactorCyclomaticDelta(totalCog);
-	if (totalCog < 0 && totalCyc > hardMax) {
+	if (totalCyc > hardMax) {
 		const excess = totalCyc - hardMax;
 		const added = reports.flatMap(({ diff }) => diff.functions.added);
 		added.sort(
@@ -741,15 +890,29 @@ export function evaluateCombinedRefactorDelta(
 				(a.lines ?? Number.MAX_SAFE_INTEGER) - (b.lines ?? Number.MAX_SAFE_INTEGER),
 		);
 		const details = added.slice(0, 8).map(formatSlicingCandidate);
-		findings.push({
+		return {
 			pkg: label,
 			severity: "universal",
 			category: "slicing",
 			message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${hardMax} when total_cognitive drops ${totalCog}; every extracted function adds +1 base cyc and Allow-Slicing trailer cannot bypass — inline >= ${excess} small single-caller leaf helpers below or unify parallel structs/methods to cut >= ${excess} cyclomatic points)`,
 			...(details.length > 0 ? { details } : {}),
-		});
+		};
 	}
-	return findings;
+	if (totalCyc <= 10) return null;
+	const leafFindings = reports.flatMap(({ diff }) =>
+		diff.added_rule_findings.filter(f => f.rule === "single-caller-leaf"),
+	);
+	if (leafFindings.length < 5) return null;
+	const details = leafFindings
+		.slice(0, 8)
+		.map(f => `${f.file}:${f.line} ${f.symbol || f.rule}: ${f.message}`);
+	return {
+		pkg: label,
+		severity: "universal",
+		category: "slicing",
+		message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} with ${leafFindings.length} new single-caller leaf helpers (max +10 cyc when >= 5 single-caller leaves are extracted; Allow-Slicing trailer cannot bypass — inline single-caller leaves or unify duplicate branches across callers)`,
+		details,
+	};
 }
 
 function formatSlicingCandidate(fn: FunctionMetric): string {
@@ -817,6 +980,14 @@ export function guardViolations(
 	return violations;
 }
 
+function midEditSlicingAdvisory(base: QualityReport | null, current: QualityReport): string | null {
+	if (base === null) return null;
+	const cogDelta = current.summary.totalCognitive - base.summary.totalCognitive;
+	const cycDelta = current.summary.totalCyclomatic - base.summary.totalCyclomatic;
+	if (cogDelta > -8 || cycDelta < 5) return null;
+	return `slicing-warning: total_cyclomatic grew +${cycDelta} while total_cognitive dropped ${cogDelta}; avoid micro-helper slicing (inline single-caller leaf helpers or unify duplicate branches instead)`;
+}
+
 export function guardAdvisories(
 	base: QualityReport | null,
 	current: QualityReport,
@@ -825,11 +996,18 @@ export function guardAdvisories(
 	const currentAmber = (current.ruleFindings ?? []).filter(item => item.severity === "advisory");
 	const baseAmber = (base?.ruleFindings ?? []).filter(item => item.severity === "advisory");
 	const addedAmber = filterNewlyIntroducedRules(base, diffRuleFindings(baseAmber, currentAmber), options?.splitFileCognitive);
+	if (base !== null) {
+		addedAmber.push(
+			...collectResidualHotspotFindings(diffFunctions(base.functions, current.functions)),
+			...collectNewStructSprawlFindings(base, current),
+		);
+	}
 	const clustered = clusterAdvisoryDupFindings(addedAmber);
 	const { shown, omitted } = rankAndCapAdvisories(clustered, options);
-	if (shown.length === 0) return [];
 	const lines = shown.map(hit => `${hit.file}:${hit.line} [${hit.score}%] ${hit.rule}: ${hit.message}`);
 	if (omitted > 0) lines.push(`(+${omitted} lower-priority advisories omitted)`);
+	const slicingWarn = midEditSlicingAdvisory(base, current);
+	if (slicingWarn) lines.push(slicingWarn);
 	return lines;
 }
 

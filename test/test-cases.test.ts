@@ -141,3 +141,70 @@ test("handles Python trailing-comment headers and TS regex literals with escaped
 	const tsDiff = diffTestCases(extractTestCases("r.test.ts", tsBefore), extractTestCases("r.test.ts", tsAfter));
 	assert.deepEqual(tsDiff.edited, ["second"]);
 });
+
+test("detects-removed-and-edited-bats-and-shell-test-cases", () => {
+	const batsBefore = [
+		`@test "keeps-quoted-case" {`,
+		`  # don't close } in comment`,
+		`  run echo ok`,
+		`  [ "$status" -eq 0 ]`,
+		`}`,
+		`@test 'drops-single-quoted' {`,
+		`  run false`,
+		`}`,
+		`@test "edits-body" {`,
+		`  run echo before`,
+		`}`,
+	].join("\n");
+	const batsAfter = [
+		`@test "keeps-quoted-case" {`,
+		`  # updated comment only`,
+		`  run echo ok`,
+		`  [ "$status" -eq 0 ]`,
+		`}`,
+		`@test "edits-body" {`,
+		`  run echo after`,
+		`}`,
+	].join("\n");
+	const batsDiff = diffTestCases(
+		extractTestCases("suite.bats", batsBefore),
+		extractTestCases("suite.bats", batsAfter),
+	);
+	assert.deepEqual(batsDiff.removed, ["drops-single-quoted"]);
+	assert.deepEqual(batsDiff.edited, ["edits-body"]);
+
+	const shBefore = [
+		`test_keep() {`,
+		`  local n=\${#arr[@]}`,
+		`  [ "$n" -eq 1 ]`,
+		`}`,
+		`function test_drop {`,
+		`  echo bye`,
+		`}`,
+		`function test_edit() {`,
+		`  echo old`,
+		`}`,
+	].join("\n");
+	const shAfter = [
+		`test_keep() {`,
+		`  local n=\${#arr[@]}`,
+		`  [ "$n" -eq 1 ]`,
+		`}`,
+		`function test_edit() {`,
+		`  echo new`,
+		`}`,
+	].join("\n");
+	const shDiff = diffTestCases(
+		extractTestCases("deploy_test.sh", shBefore),
+		extractTestCases("deploy_test.sh", shAfter),
+	);
+	assert.deepEqual(shDiff.removed, ["test_drop"]);
+	assert.deepEqual(shDiff.edited, ["test_edit"]);
+
+	const mjsBefore = `it("handles-mjs", () => { assert.equal(1, 1); });\n`;
+	const mjsAfter = `it("handles-mjs", () => { assert.equal(1, 2); });\n`;
+	assert.deepEqual(
+		diffTestCases(extractTestCases("a.test.mjs", mjsBefore), extractTestCases("a.test.mjs", mjsAfter)).edited,
+		["handles-mjs"],
+	);
+});

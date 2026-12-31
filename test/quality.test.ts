@@ -28,6 +28,7 @@ import {
 	parseCoverProfile,
 	parseDiffLineRanges,
 } from "../omp/.omp/agent/hooks/lib/coverage-gate.ts";
+import { findHardcodedPathInText } from "../omp/.omp/agent/hooks/lib/hardcoded-paths.ts";
 import { parseReferenceConfig } from "../omp/.omp/agent/hooks/lib/reference.ts";
 
 function input(overrides: Partial<QualityReportInput> = {}): QualityReportInput {
@@ -876,7 +877,7 @@ test("Option B dynamic scoring differentiates confidence tiers for parallel-meth
 			file: "a.go", line: 1, rule: "mode-param", message: "caller-computed",
 			source: "astcheck:mode-param", severity: "advisory",
 		}),
-		78,
+		84,
 	);
 });
 
@@ -1031,13 +1032,19 @@ test("guardAdvisories suppresses redundant-layer-test when one test existed in b
 			source: "astcheck:mode-param", symbol: "check", message: "caller-computed", value: 1,
 		},
 		{
+			file: "a.go", line: 25, rule: "repeated-literal", severity: "advisory",
+			source: "astcheck:repeated-literal", symbol: "lit", message: "repeated", value: 1,
+		},
+		{
 			file: "a.go", line: 30, rule: "single-caller-leaf", severity: "commit-hint",
 			symbol: "tiny", message: "tiny has 1 caller", value: 1,
 		},
 	]);
-	assert.equal(extracted.length, 1);
+	assert.equal(extracted.length, 2);
 	assert.equal(extracted[0].key, `redundant-layer-test|${layerAdv.symbol}`);
 	assert.equal(extracted[0].score, 88);
+	assert.equal(extracted[1].key, "mode-param|check");
+	assert.equal(extracted[1].score, 84);
 });
 
 test("parseReferenceConfig parses coverageGate, OMP_COVERAGE_GATE fallback, and testLayers", () => {
@@ -1072,6 +1079,9 @@ test("parseReferenceConfig parses coverageGate, OMP_COVERAGE_GATE fallback, and 
 test("scoreRuleFinding returns expected scores for iter2/iter3 and coverage-gate rules", () => {
 	const expected: Array<[string, number]> = [
 		["no-hardcoded-path", 90],
+		["residual-touched-hotspot", 89],
+		["under-tested-refactor", 88],
+		["unmerged-target-tests", 83],
 		["weak-test-assertion", 86],
 		["tautological-mock-matrix", 84],
 		["e2e-error-matrix", 84],
@@ -1133,4 +1143,184 @@ test("coverage-gate helpers parse coverprofile, diff ranges, Go func bounds, and
 	assert.deepEqual(hits, [
 		{ subtest: "TestF/new-sub", sibling: "TestF/existing", coveredCount: 1, siblingCount: 2 },
 	]);
+});
+
+test("iter15-residual-touched-hotspot-and-mid-edit-slicing-warning", () => {
+	const base = report({
+		functions: [
+			fn({ file: "search.go", name: "RunSearch", line: 10, cyclomatic: 18, cognitive: 26 }),
+			fn({ file: "clean.go", name: "CleanMe", line: 5, cyclomatic: 12, cognitive: 18 }),
+		],
+	});
+	const after = report({
+		functions: [
+			fn({ file: "search.go", name: "RunSearch", line: 10, cyclomatic: 12, cognitive: 17 }),
+			fn({ file: "clean.go", name: "CleanMe", line: 5, cyclomatic: 8, cognitive: 10 }),
+			fn({ file: "search.go", name: "leaf1", line: 40, cyclomatic: 6, cognitive: 3 }),
+			fn({ file: "search.go", name: "leaf2", line: 50, cyclomatic: 6, cognitive: 3 }),
+			fn({ file: "search.go", name: "leaf3", line: 60, cyclomatic: 6, cognitive: 3 }),
+		],
+	});
+	const diff = diffReports(base, after);
+	const residual = diff.added_rule_findings.filter(f => f.rule === "residual-touched-hotspot");
+	assert.equal(residual.length, 1);
+	assert.equal(residual[0].symbol, "RunSearch");
+	assert.match(residual[0].message, /cyc 18->12, cog 26->17/);
+
+	const gateFindings = evaluateGateDelta("pkg", diff);
+	assert.ok(gateFindings.some(f => f.details?.some(d => d.includes("[89%] residual-touched-hotspot"))));
+
+	const highConf = extractHighConfidenceAdvisories([{ pkg: "pkg", diff }]);
+	assert.ok(highConf.some(a => a.score === 89 && a.key === "residual-touched-hotspot|RunSearch"));
+
+	const guardLines = guardAdvisories(base, after);
+	assert.ok(guardLines.some(l => l.includes("[89%] residual-touched-hotspot")));
+	assert.ok(guardLines.some(l => l.includes("slicing-warning:") && l.includes("+8") && l.includes("-8")));
+});
+
+test("iter15-leaf-count-anti-slicing-hard-block", () => {
+	const makeLeaf = (i: number): RuleFinding => ({
+		file: "a.go",
+		line: 10 + i,
+		rule: "single-caller-leaf",
+		severity: "commit-hint",
+		symbol: `leaf${i}`,
+		message: `leaf${i} has 1 caller`,
+		value: 1,
+	});
+	const makeBase = () => report({
+		functions: [fn({ file: "a.go", name: "Big", line: 1, cyclomatic: 20, cognitive: 60 })],
+	});
+	const makeAfter = (extraCyc: number, leaves: number) => report({
+		functions: [fn({ file: "a.go", name: "Big", line: 1, cyclomatic: 20 + extraCyc, cognitive: 20 })],
+		ruleFindings: Array.from({ length: leaves }, (_, i) => makeLeaf(i + 1)),
+	});
+
+	// totalCog = -40 (hardMax = 20), totalCyc = +12 (<= hardMax, > 10), 5 leaves -> universal slicing hard block.
+	const blocked = evaluateCombinedRefactorDelta([{ pkg: "pkg", diff: diffReports(makeBase(), makeAfter(12, 5)) }]);
+	assert.equal(blocked.length, 1);
+	assert.equal(blocked[0].severity, "universal");
+	assert.equal(blocked[0].category, "slicing");
+	assert.match(blocked[0].message, /5 new single-caller leaf helpers/);
+
+	// 4 leaves with +12 cyc -> allowed.
+	const fourLeaves = evaluateCombinedRefactorDelta([{ pkg: "pkg", diff: diffReports(makeBase(), makeAfter(12, 4)) }]);
+	assert.equal(fourLeaves.length, 0);
+
+	// 5 leaves with +10 cyc -> allowed.
+	const tenCyc = evaluateCombinedRefactorDelta([{ pkg: "pkg", diff: diffReports(makeBase(), makeAfter(10, 5)) }]);
+	assert.equal(tenCyc.length, 0);
+});
+
+test("iter15-findHardcodedPathInText-matches-tilde-and-user-paths-only", () => {
+	const flagged = [
+		'dir = "~/.config/foo"',
+		"export PATH=~/go/bin",
+		'root: "~/repos/app"',
+		'home = "/Users/alice/work"',
+		'data = "/home/bob/data"',
+		'win = "C:\\Users\\alice\\work"',
+		'tmp = "/private/var/folders/ab/cd/T/x"',
+		'ptmp = "/private/tmp/cache"',
+	];
+	for (const line of flagged) {
+		assert.ok(findHardcodedPathInText(line) !== null, `expected match for: ${line}`);
+	}
+	const clean = [
+		'if raw.startsWith("~/") {}',
+		'doc = "uses ~/... placeholder"',
+		'tmpl = "~/${APP_DIR}"',
+		'hint = "~/<dir>"',
+		'brew = "/home/linuxbrew/.linuxbrew/bin"',
+		'ok = "$HOME/.config/foo"',
+	];
+	for (const line of clean) {
+		assert.equal(findHardcodedPathInText(line), null, `expected clean for: ${line}`);
+	}
+});
+
+test("iter15-new-struct-sprawl-and-cross-file-similar-function-scoring", () => {
+	const base = report({
+		functions: [fn({ file: "main.go", name: "BigA", line: 1, cyclomatic: 18, cognitive: 40 })],
+	});
+	// 1 shared multi-file struct (like Opus sourceBuilder) -> 0 sprawl findings.
+	const cleanShared = report({
+		functions: [
+			fn({ file: "main.go", name: "BigA", line: 1, cyclomatic: 8, cognitive: 10 }),
+			fn({ file: "builder.go", name: "(*sourceBuilder).build", line: 10, cyclomatic: 4, cognitive: 5 }),
+			fn({ file: "injected.go", name: "(*sourceBuilder).apply", line: 10, cyclomatic: 3, cognitive: 4 }),
+		],
+	});
+	assert.equal(diffReports(base, cleanShared).added_rule_findings.some(f => f.rule === "new-struct-sprawl"), false);
+
+	// 4 existing exported structs gaining unexported helper methods -> 0 sprawl findings.
+	const baseExported = report({
+		functions: [
+			fn({ file: "a.go", name: "MainSearch.Run", line: 1, cyclomatic: 18, cognitive: 40, exported: true }),
+			fn({ file: "b.go", name: "InjectedSearch.Run", line: 1, cyclomatic: 5, cognitive: 8, exported: true }),
+			fn({ file: "c.go", name: "SourceClient.Fetch", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+			fn({ file: "d.go", name: "ResultMapper.Map", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+		],
+	});
+	const afterExportedWithPrivateHelpers = report({
+		functions: [
+			fn({ file: "a.go", name: "MainSearch.Run", line: 1, cyclomatic: 6, cognitive: 8, exported: true }),
+			fn({ file: "a.go", name: "MainSearch.postInputs", line: 20, cyclomatic: 3, cognitive: 4, exported: false }),
+			fn({ file: "b.go", name: "InjectedSearch.Run", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+			fn({ file: "b.go", name: "InjectedSearch.searchSource", line: 20, cyclomatic: 3, cognitive: 4, exported: false }),
+			fn({ file: "c.go", name: "SourceClient.Fetch", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+			fn({ file: "c.go", name: "SourceClient.headers", line: 20, cyclomatic: 2, cognitive: 2, exported: false }),
+			fn({ file: "d.go", name: "ResultMapper.Map", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+			fn({ file: "d.go", name: "ResultMapper.trim", line: 20, cyclomatic: 2, cognitive: 2, exported: false }),
+		],
+	});
+	assert.equal(
+		diffReports(baseExported, afterExportedWithPrivateHelpers).added_rule_findings.some(f => f.rule === "new-struct-sprawl"),
+		false,
+	);
+
+	// 4+ new private structs with >=2 single-file during refactor -> [88%] new-struct-sprawl advisory.
+	const sprawled = report({
+		functions: [
+			fn({ file: "main.go", name: "BigA", line: 1, cyclomatic: 8, cognitive: 10 }),
+			fn({ file: "main.go", name: "(*mainBuild).source", line: 20, cyclomatic: 3, cognitive: 3 }),
+			fn({ file: "injected.go", name: "(*injectedBuild).source", line: 20, cyclomatic: 3, cognitive: 3 }),
+		],
+		singleUse: [{ file: "main.go", line: 5, name: "mainQuery", refs: 1 }],
+		ruleFindings: [{
+			file: "setup.go",
+			line: 8,
+			rule: "type-lifetime",
+			severity: "advisory",
+			symbol: "sourceOverrides",
+			value: 3,
+			message: "unexported 0-method struct sourceOverrides (4 fields) is only returned by 1 helper and unpacked by callers",
+		}],
+	});
+	const delta = diffReports(base, sprawled);
+	const sprawl = delta.added_rule_findings.find(f => f.rule === "new-struct-sprawl");
+	assert.ok(sprawl, "expected new-struct-sprawl finding");
+	assert.equal(scoreRuleFinding(sprawl!), 88);
+	assert.ok(guardAdvisories(base, sprawled).some(l => l.includes("[88%] new-struct-sprawl")));
+
+	// Same-package cross-file similar-function scores 83%, while same-file and cross-package stay 78%.
+	const crossSim: RuleFinding = {
+		file: "injection.go",
+		line: 12,
+		rule: "dup-code",
+		source: "astcheck:dup-code:similar-function",
+		severity: "advisory",
+		message: "duplicated function logic: a (injection.go) and b (rules.go) share 3-gram jaccard=0.45",
+		spanA: { file: "injection.go", startLine: 12, endLine: 30 },
+		spanB: { file: "rules.go", startLine: 8, endLine: 25 },
+	};
+	const sameSim: RuleFinding = { ...crossSim, spanB: { file: "injection.go", startLine: 40, endLine: 55 } };
+	const crossPkgSim: RuleFinding = {
+		...crossSim,
+		spanA: { file: "schema/httprequest/configuration.go", startLine: 26, endLine: 45 },
+		spanB: { file: "validator/injection.go", startLine: 80, endLine: 100 },
+	};
+	assert.equal(scoreRuleFinding(crossSim), 83);
+	assert.equal(scoreRuleFinding(sameSim), 78);
+	assert.equal(scoreRuleFinding(crossPkgSim), 78);
 });

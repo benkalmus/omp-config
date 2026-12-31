@@ -1167,9 +1167,9 @@ class _PyReturnBagIndex:
             "file": rel,
             "line": node.lineno,
             "rule": "type-lifetime",
-            "message": f"private 0-method class {node.name} ({fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); return a tuple directly or put cohesive methods on a shared class",
+            "message": f"private 0-method class {node.name} ({fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); double-check whether to return a tuple directly or put cohesive methods on a shared class",
             "source": "pycheck:type-lifetime",
-            "severity": "error",
+            "severity": "advisory",
             "symbol": node.name,
             "value": breadth,
         }
@@ -1618,24 +1618,34 @@ def _py_overlap(a: set[str], b: set[str]) -> tuple[float, int]:
     return inter / min(len(a), len(b)), inter
 
 
-def _py_make_dup(file: str, line: int, sev_sig: str, sym_a: str, sym_b: str, msg: str) -> dict[str, object]:
+def _py_make_dup(
+    a: _PyDupFunc | _PyDupClass,
+    b: _PyDupFunc | _PyDupClass,
+    sev_sig: str,
+    sym_a: str,
+    sym_b: str,
+    msg: str,
+) -> dict[str, object]:
     sev, signal = sev_sig.split(":", 1)
     pair = sorted([sym_a, sym_b])
     return {
-        "file": file,
-        "line": line,
+        "file": a.file,
+        "line": a.line,
         "rule": "dup-code",
         "message": msg,
         "source": f"pycheck:dup-code:{signal}",
         "severity": sev,
         "symbol": f"pair:{pair[0]}|{pair[1]}",
         "value": 1,
+        "spanA": {"file": a.file, "startLine": a.line, "endLine": max(a.end_line, a.line)},
+        "spanB": {"file": b.file, "startLine": b.line, "endLine": max(b.end_line, b.line)},
     }
 
 
 class _PyDupFunc(NamedTuple):
     file: str
     line: int
+    end_line: int
     qual: str
     bigrams: set[str]
     grams: set[str]
@@ -1673,7 +1683,8 @@ def _py_build_dup_func(rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef, c
         return None
     thin = cyclomatic_of(node) <= 3 and (len(_py_body_stmts(node)) <= 6 or len(toks) <= 8)
     qual = f"{cls_name}.{node.name}" if cls_name else node.name
-    return _PyDupFunc(rel, node.lineno, qual, bigrams, grams, callees, selectors, exact, thin)
+    end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
+    return _PyDupFunc(rel, node.lineno, end_line, qual, bigrams, grams, callees, selectors, exact, thin)
 
 
 def _py_walk_dup_funcs(stmts: list[ast.stmt], rel: str, cls_name: str, out: list[_PyDupFunc]) -> None:
@@ -1728,12 +1739,12 @@ def _py_eval_parallel_method(a: _PyDupFunc, b: _PyDupFunc) -> dict[str, object] 
         return None
     score = max(ov2, ov_sel)
     msg = f"parallel receiver methods {a.qual} ({a.file}) and {b.qual} ({b.file}) duplicate logic (overlap={score:.2f}); {advice}"
-    return _py_make_dup(a.file, a.line, "advisory:parallel-method", a.qual, b.qual, msg)
+    return _py_make_dup(a, b, "advisory:parallel-method", a.qual, b.qual, msg)
 
 
 def _py_eval_func_pair(a: _PyDupFunc, b: _PyDupFunc) -> dict[str, object] | None:
     if a.exact_body and a.exact_body == b.exact_body:
-        return _py_make_dup(a.file, a.line, "error:exact-body", a.qual, b.qual, f"exact duplicate function body: {a.qual} ({a.file}) and {b.qual} ({b.file})")
+        return _py_make_dup(a, b, "error:exact-body", a.qual, b.qual, f"exact duplicate function body: {a.qual} ({a.file}) and {b.qual} ({b.file})")
     if hit := _py_eval_parallel_method(a, b):
         return hit
     if not (a.grams and b.grams):
@@ -1743,7 +1754,7 @@ def _py_eval_func_pair(a: _PyDupFunc, b: _PyDupFunc) -> dict[str, object] | None
         return None
     if _py_are_sibling_delegating_wrappers(a, b):
         return None
-    return _py_make_dup(a.file, a.line, "advisory:similar-function", a.qual, b.qual, f"duplicated function logic: {a.qual} ({a.file}) and {b.qual} ({b.file})")
+    return _py_make_dup(a, b, "advisory:similar-function", a.qual, b.qual, f"duplicated function logic: {a.qual} ({a.file}) and {b.qual} ({b.file})")
 
 
 def _py_dup_func_findings(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
@@ -1779,6 +1790,7 @@ def _py_classify_prod_class(node: ast.ClassDef, rel: str) -> str:
 class _PyDupClass(NamedTuple):
     file: str
     line: int
+    end_line: int
     name: str
     kind: str
     fields: set[str]
@@ -1862,11 +1874,11 @@ def _py_eval_overlap_pair(a: _PyDupClass, b: _PyDupClass, kind: str) -> dict[str
         sig = "duplicate-interface" if kind == "iface" else "duplicate-enum"
         if len(set_a) == len(set_b) and inter == len(set_a):
             msg = f"duplicated {kind}: {a.name} ({a.file}) and {b.name} ({b.file}) share {inter} {noun} (jaccard=1.00)"
-            return _py_make_dup(a.file, a.line, f"error:{sig}", a.name, b.name, msg)
+            return _py_make_dup(a, b, f"error:{sig}", a.name, b.name, msg)
         msg = f"duplicated {kind}: {a.name} ({a.file}) and {b.name} ({b.file}) share {inter} {noun} (overlap={ov:.2f}); double-check whether these belong in a shared definition"
-        return _py_make_dup(a.file, a.line, f"advisory:{sig}", a.name, b.name, msg)
+        return _py_make_dup(a, b, f"advisory:{sig}", a.name, b.name, msg)
     msg = f"duplicated {kind}: {a.name} ({a.file}) and {b.name} ({b.file}) share {inter} {noun}"
-    return _py_make_dup(a.file, a.line, _PY_DUP_SIGNALS[kind], a.name, b.name, msg)
+    return _py_make_dup(a, b, _PY_DUP_SIGNALS[kind], a.name, b.name, msg)
 
 
 def _py_eval_struct_pair(a: _PyDupClass, b: _PyDupClass) -> dict[str, object] | None:
@@ -1877,11 +1889,11 @@ def _py_eval_struct_pair(a: _PyDupClass, b: _PyDupClass) -> dict[str, object] | 
     jf = _py_jaccard(a.typed_fields, b.typed_fields)
     if jf >= 0.65:
         msg = f"duplicated struct: {a.name} ({a.file}) and {b.name} ({b.file}) share fields (jaccard={jf:.2f}); double-check whether they share one domain lifecycle before unifying"
-        return _py_make_dup(a.file, a.line, "advisory:duplicate-struct", a.name, b.name, msg)
+        return _py_make_dup(a, b, "advisory:duplicate-struct", a.name, b.name, msg)
     ov_typed, inter_typed = _py_overlap(a.typed_fields, b.typed_fields)
     if non_meta_typed >= 6 or (ov_typed >= 0.60 and inter_typed >= 4):
         msg = f"similar struct: {a.name} ({a.file}) and {b.name} ({b.file}) share {inter_typed} typed fields (overlap={ov_typed:.2f}); double-check whether they share one domain lifecycle before unifying"
-        return _py_make_dup(a.file, a.line, "advisory:similar-struct", a.name, b.name, msg)
+        return _py_make_dup(a, b, "advisory:similar-struct", a.name, b.name, msg)
     return None
 
 
@@ -1898,7 +1910,7 @@ def _py_eval_class_pair(a: _PyDupClass, b: _PyDupClass, opts: _DupOpts = _DupOpt
     if non_meta < 2 or jf < 0.60:
         return None
     msg = f"duplicated {kind}: {a.name} ({a.file}) and {b.name} ({b.file}) share field jaccard={jf:.2f}"
-    return _py_make_dup(a.file, a.line, _PY_DUP_SIGNALS[kind], a.name, b.name, msg)
+    return _py_make_dup(a, b, _PY_DUP_SIGNALS[kind], a.name, b.name, msg)
 
 
 def _py_file_dup_classes(rel: str, tree: ast.AST, test_file: bool) -> list[_PyDupClass]:
@@ -1910,7 +1922,8 @@ def _py_file_dup_classes(rel: str, tree: ast.AST, test_file: bool) -> list[_PyDu
         kind = "mock" if (test_file and any(k in low for k in ("mock", "fake", "stub"))) else ("" if test_file else _py_classify_prod_class(node, rel))
         if kind:
             fields, typed_fields, methods, vals = _py_class_members(node)
-            out.append(_PyDupClass(rel, node.lineno, node.name, kind, fields, typed_fields, methods, vals))
+            end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
+            out.append(_PyDupClass(rel, node.lineno, end_line, node.name, kind, fields, typed_fields, methods, vals))
     return out
 
 
@@ -3205,11 +3218,12 @@ def main() -> int:
     parser.add_argument("-unit", default=".", dest="unit")
     parser.add_argument("-file", default="", dest="file_filter")
     parser.add_argument("-timeout-ms", type=int, default=0, dest="timeout_ms")
+    parser.add_argument("-reference", default="unit", dest="reference", help="accepted for adapter symmetry")
     parser.add_argument("-reference-roots", dest="reference_roots", nargs="*", default=None)
     parser.add_argument("-shallow", action="store_true", help="accepted for adapter symmetry; shallow analysis is the default")
-    parser.add_argument("--dup-interfaces", type=_parse_bool_flag, default="true", dest="dup_interfaces")
-    parser.add_argument("--dup-configs", type=_parse_bool_flag, default="false", dest="dup_configs")
-    parser.add_argument("--dup-iface-exclude", type=_parse_csv_prefixes, default="", dest="dup_iface_exclude")
+    parser.add_argument("--dup-interfaces", "-dup-interfaces", type=_parse_bool_flag, default="true", dest="dup_interfaces")
+    parser.add_argument("--dup-configs", "-dup-configs", type=_parse_bool_flag, default="false", dest="dup_configs")
+    parser.add_argument("--dup-iface-exclude", "-dup-iface-exclude", type=_parse_csv_prefixes, default="", dest="dup_iface_exclude")
     parser.add_argument("--min-file-cog", "-min-file-cog", type=int, default=12, dest="min_file_cog")
     parser.add_argument("--split-file-cog", "-split-file-cog", type=int, default=60, dest="split_file_cog")
     args = parser.parse_args()

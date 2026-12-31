@@ -31,7 +31,7 @@ function stripComments(src: string, isPython: boolean): string {
 			out += ch;
 			continue;
 		}
-		if (isPython && ch === "#") {
+		if (isPython && ch === "#" && !(src[i - 1] === "{" && src[i - 2] === "$")) {
 			while (i < src.length && src[i] !== "\n") i += 1;
 			out += " ";
 			continue;
@@ -54,7 +54,14 @@ function hashBody(text: string, isPython = false): string {
 	return createHash("sha256").update(normalized).digest("hex").slice(0, 16);
 }
 
-function skipComment(src: string, i: number): number {
+function skipComment(src: string, i: number, hashComments = false): number {
+	if (hashComments) {
+		if (src[i] === "#" && (i === 0 || /[\s;]/.test(src[i - 1]))) {
+			const nl = src.indexOf("\n", i + 1);
+			return nl === -1 ? src.length : nl;
+		}
+		return -1;
+	}
 	const two = src.slice(i, i + 2);
 	if (two === "//") {
 		const nl = src.indexOf("\n", i + 2);
@@ -67,7 +74,13 @@ function skipComment(src: string, i: number): number {
 	return -1;
 }
 
-function sliceBalancedBlock(src: string, openIdx: number, openCh: string, closeCh: string): string {
+function sliceBalancedBlock(
+	src: string,
+	openIdx: number,
+	openCh: string,
+	closeCh: string,
+	hashComments = false,
+): string {
 	let depth = 0;
 	let quote: string | null = null;
 	for (let i = openIdx; i < src.length; i += 1) {
@@ -84,7 +97,7 @@ function sliceBalancedBlock(src: string, openIdx: number, openCh: string, closeC
 			i += 1;
 			continue;
 		}
-		const commentEnd = skipComment(src, i);
+		const commentEnd = skipComment(src, i, hashComments);
 		if (commentEnd >= 0) {
 			i = commentEnd;
 			continue;
@@ -227,10 +240,38 @@ function extractTsTestCases(src: string): TestCaseEntry[] {
 	return entries;
 }
 
+function extractBatsTestCases(src: string): TestCaseEntry[] {
+	const entries: TestCaseEntry[] = [];
+	for (const m of src.matchAll(/^[ \t]*@test\s+(["'])((?:\\.|(?!\1).)+)\1\s*\{/gm)) {
+		const name = m[2];
+		if (!name) continue;
+		const openIdx = (m.index ?? 0) + m[0].length - 1;
+		const body = sliceBalancedBlock(src, openIdx, "{", "}", true);
+		entries.push({ name, bodyHash: hashBody(body, true) });
+	}
+	return entries;
+}
+
+function extractShellTestCases(src: string): TestCaseEntry[] {
+	const entries: TestCaseEntry[] = [];
+	for (const m of src.matchAll(/^[ \t]*(?:function\s+(test_\w+)(?:\s*\(\s*\))?|(test_\w+)\s*\(\s*\))\s*\{/gm)) {
+		const name = m[1] ?? m[2];
+		if (!name) continue;
+		const openIdx = (m.index ?? 0) + m[0].length - 1;
+		const body = sliceBalancedBlock(src, openIdx, "{", "}", true);
+		entries.push({ name, bodyHash: hashBody(body, true) });
+	}
+	return entries;
+}
+
 export function extractTestCases(filePath: string, src: string): TestCaseEntry[] {
-	if (filePath.endsWith("_test.go")) return extractGoTestCases(src);
-	if (filePath.endsWith(".py")) return extractPythonTestCases(src);
-	if (/\.(?:[cm]?[jt]sx?)$/.test(filePath)) return extractTsTestCases(src);
+	const norm = filePath.replace(/\\/g, "/");
+	const base = norm.slice(norm.lastIndexOf("/") + 1);
+	if (norm.endsWith("_test.go")) return extractGoTestCases(src);
+	if (norm.endsWith(".py")) return extractPythonTestCases(src);
+	if (/\.bats$/i.test(base)) return extractBatsTestCases(src);
+	if (/^(?:test_.+|.+_test)\.(?:sh|bash)$/i.test(base)) return extractShellTestCases(src);
+	if (/\.(?:[cm]?[jt]sx?)$/i.test(base)) return extractTsTestCases(src);
 	return [];
 }
 
