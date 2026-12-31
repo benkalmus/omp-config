@@ -15,6 +15,7 @@ const READONLY_TOOLS = new Set(["read", "grep", "glob", "find", "lsp", "ast_grep
 const READONLY_BASH_CMDS = new Set([
 	"find", "fd", "rg", "grep", "ls", "ag", "ack",
 	"cat", "sed", "head", "tail", "awk", "wc", "nl", "bat", "less", "more", "stat", "file", "tree", "cut",
+	"journalctl",
 ]);
 const READONLY_GIT_SUBCMDS = new Set([
 	"status", "diff", "log", "show", "blame", "grep", "rev-parse", "ls-files", "ls-tree",
@@ -28,6 +29,7 @@ interface Observation {
 	shapeKey: string;
 	identicalKey: string;
 	resultHash: string;
+	familyKey: string;
 	countsResult: boolean;
 }
 
@@ -140,8 +142,8 @@ function resultText(content: unknown): string {
 }
 
 const SILENT_SUCCESS_OUTPUT = new Set(["", "(no output, exit code 0)"]);
-const READONLY_SEARCH_CMDS = new Set(["find", "fd", "rg", "grep", "ls", "ag", "ack"]);
 const SEARCH_MUTATION_RE = /(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete)(?:\s|$)|>/;
+const SHELL_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const HARMLESS_REDIR_RE = /(?:^|\s)(?:2>&1|[12&]?>\s*\/dev\/null)(?=\s|$)/g;
 
 function bashCommandOf(input: unknown): string {
@@ -204,14 +206,17 @@ function updateReadStreak(state: GuardState, observation: ToolObservation): stri
 	return `${GUARD_TAG} You have run ${state.readStreak} consecutive read-only calls. Pause and reason about your plan: choose your next concrete edit or verification step, or keep exploring if you still need specific context.`;
 }
 
-function isSilentBashSuccess(observation: ToolObservation, normalized: string): boolean {
-	if (observation.isError || observation.toolName !== "bash" || !SILENT_SUCCESS_OUTPUT.has(normalized)) {
-		return false;
+// bashFamilyKey returns the executable of the first command segment that is neither a `cd` nor an assignment, so a `cd repo && cmd` prefix does not hide the command head.
+function bashFamilyKey(input: unknown): string {
+	const cmd = bashCommandOf(input).replace(HARMLESS_REDIR_RE, " ").trim();
+	if (!cmd) return "";
+	const segments = [...cmd.matchAll(SHELL_SEP_RE)].map(match => match[0].trim()).filter(Boolean);
+	for (const segment of segments) {
+		const head = segment.split(/\s+/).find(token => !SHELL_ASSIGNMENT_RE.test(token));
+		if (head === undefined || head === "cd") continue;
+		return head;
 	}
-	const cmd = bashCommandOf(observation.input);
-	const firstToken = cmd.split(/\s+/, 1)[0] ?? "";
-	if (!READONLY_SEARCH_CMDS.has(firstToken)) return true;
-	return SEARCH_MUTATION_RE.test(cmd);
+	return "";
 }
 
 function pushObservation(state: GuardState, observation: Observation): void {
@@ -225,6 +230,13 @@ function trip(state: GuardState, repeated: Observation[], notice: string): Guard
 	}
 	state.window = [];
 	return { stop: true, notice };
+}
+
+// countsTowardResult reports whether an identical result counts toward UNCHANGED_RESULT_LIMIT; a silent bash success counts only when its command head produced that same result more than once in the window.
+function countsTowardResult(entry: Observation, window: Observation[], resultHash: string): boolean {
+	if (entry.countsResult) return true;
+	if (entry.familyKey === "") return false;
+	return window.filter(other => other.familyKey === entry.familyKey && other.resultHash === resultHash).length >= 2;
 }
 
 function detectLoop(
@@ -241,7 +253,9 @@ function detectLoop(
 			`${toolName} repeated the same call with the same result ${sameCall.length} times`,
 		);
 	}
-	const sameResult = state.window.filter(entry => entry.countsResult && entry.resultHash === resultHash);
+	const sameResult = state.window.filter(
+		entry => entry.resultHash === resultHash && countsTowardResult(entry, state.window, resultHash),
+	);
 	if (sameResult.length >= UNCHANGED_RESULT_LIMIT) {
 		for (const entry of sameResult) {
 			state.blockedShapes.add(entry.shapeKey);
@@ -268,34 +282,36 @@ function resetOnDistinctFileEdit(state: GuardState, observation: ToolObservation
 		.map(entry => ({ ...entry, countsResult: false }));
 }
 
+function buildObservation(state: GuardState, observation: ToolObservation, callKey: string): Observation {
+	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
+	const shapeKey = shapeKeyFor(observation.toolName, observation.input);
+	const prefix = observation.isError ? "error" : "ok";
+	const resultHash = createHash("sha256").update(`${prefix}\n${normalized}`).digest("hex");
+	const isMutatingFileTool = Boolean(MUTATING_FILE_TOOLS[observation.toolName]);
+	const silentSuccess =
+		observation.toolName === "bash" && !observation.isError && SILENT_SUCCESS_OUTPUT.has(normalized);
+	const familyKey = observation.toolName === "bash" ? bashFamilyKey(observation.input) : "";
+	const countsResult = isMutatingFileTool && !observation.isError ? false : !silentSuccess;
+	return {
+		toolName: observation.toolName,
+		callKey,
+		shapeKey,
+		identicalKey: `${callKey}\n${resultHash}`,
+		resultHash,
+		familyKey,
+		countsResult,
+	};
+}
+
 export function observeToolResult(state: GuardState, observation: ToolObservation): GuardDecision {
 	if (IGNORED_TOOLS.has(observation.toolName)) {
 		return { stop: false };
 	}
-	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
 	const callKey = callKeyFor(observation.toolName, observation.input);
-	const shapeKey = shapeKeyFor(observation.toolName, observation.input);
-	const prefix = observation.isError ? "error" : "ok";
-	const resultHash = createHash("sha256").update(`${prefix}\n${normalized}`).digest("hex");
-	const identicalKey = `${callKey}\n${resultHash}`;
-
 	resetOnDistinctFileEdit(state, observation, callKey);
-	const isMutatingFileTool = Boolean(MUTATING_FILE_TOOLS[observation.toolName]);
-
-	const repeatedShape = state.window.some(entry => entry.shapeKey === shapeKey);
-	const countsResult =
-		isMutatingFileTool && !observation.isError
-			? false
-			: !isSilentBashSuccess(observation, normalized) || repeatedShape;
-	pushObservation(state, {
-		toolName: observation.toolName,
-		callKey,
-		shapeKey,
-		identicalKey,
-		resultHash,
-		countsResult,
-	});
-	const loop = detectLoop(state, observation.toolName, identicalKey, resultHash);
+	const entry = buildObservation(state, observation, callKey);
+	pushObservation(state, entry);
+	const loop = detectLoop(state, observation.toolName, entry.identicalKey, entry.resultHash);
 	if (loop.stop) {
 		state.readStreak = 0;
 		return loop;

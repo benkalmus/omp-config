@@ -330,6 +330,75 @@ test("drifting silent commands with the same shape still trip", () => {
 	assert.equal(stopped, true);
 });
 
+test("growing silent pipelines under one command head trip unchanged-result stop", () => {
+	const state = createGuardState();
+	let stopped = false;
+	for (let index = 1; index <= UNCHANGED_RESULT_LIMIT + 1; index += 1) {
+		const exclusions = Array.from({ length: index }, (_, term) => `term${term}`).join("|");
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: {
+				command: `journalctl --user -u livekit-bridge --no-pager 2>/dev/null | grep -viE '${exclusions}' | tail -20`,
+			},
+			content: emptyResult,
+			isError: false,
+		});
+		if (decision.stop) stopped = true;
+	}
+	assert.equal(stopped, true);
+});
+
+test("alternating silent commands under repeating heads trip unchanged-result stop", () => {
+	const state = createGuardState();
+	let stopped = false;
+	for (let index = 1; index <= UNCHANGED_RESULT_LIMIT * 2; index += 1) {
+		const command =
+			index % 2 === 1
+				? `journalctl --user -u livekit-bridge --no-pager | grep -v term${index} | tail -5`
+				: `rg -n --glob '!vendor' term${index} pkg | head -5`;
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: { command },
+			content: emptyResult,
+			isError: false,
+		});
+		if (decision.stop) stopped = true;
+	}
+	assert.equal(stopped, true);
+});
+
+test("cd prefixes do not hide the command head", () => {
+	const state = createGuardState();
+	let stopped = false;
+	for (let index = 1; index <= UNCHANGED_RESULT_LIMIT + 1; index += 1) {
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: {
+				command: `cd ~/repos/demo && journalctl --user -u demo --since '${index} minutes ago' | grep -v x | tail -5`,
+			},
+			content: emptyResult,
+			isError: false,
+		});
+		if (decision.stop) stopped = true;
+	}
+	assert.equal(stopped, true);
+});
+
+test("repeated silent formatting runs trip unchanged-result stop", () => {
+	const state = createGuardState();
+	let stopped = false;
+	for (let index = 1; index <= UNCHANGED_RESULT_LIMIT + 1; index += 1) {
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: { command: `gofmt -w pkg/f${index}.go` },
+			content: emptyResult,
+			isError: false,
+		});
+		if (decision.stop) stopped = true;
+	}
+	assert.equal(stopped, true);
+});
+
 test("session reset clears counts", () => {
 	const state = createGuardState();
 	const observation = {
@@ -590,6 +659,12 @@ test("classifies read-only tools and bash readers without treating mutating bash
 	assert.equal(isReadOnlyToolCall("bash", { command: "grep -i foo a.go" }), true);
 	assert.equal(isReadOnlyToolCall("bash", { command: "rg -i foo pkg/ 2>/dev/null" }), true);
 	assert.equal(isReadOnlyToolCall("bash", { command: "git log -n 5 2>&1" }), true);
+	assert.equal(
+		isReadOnlyToolCall("bash", {
+			command: "journalctl --user -u demo --no-pager 2>/dev/null | grep -v term | tail -20",
+		}),
+		true,
+	);
 
 	assert.equal(isReadOnlyToolCall("bash", { command: "sed -i '' 's/a/b/' a.go" }), false);
 	assert.equal(isReadOnlyToolCall("bash", { command: "sed -i.bak 's/a/b/' a.go" }), false);
