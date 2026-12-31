@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { goAdapter } from "../omp/.omp/agent/hooks/lib/adapters/go.ts";
 import { pythonAdapter } from "../omp/.omp/agent/hooks/lib/adapters/python.ts";
+import { shAdapter } from "../omp/.omp/agent/hooks/lib/adapters/sh.ts";
 import { tsAdapter } from "../omp/.omp/agent/hooks/lib/adapters/ts.ts";
 import {
 	diffReports,
@@ -1708,12 +1709,12 @@ test("iter14-cross-language-conformance-unpack-only-return-bag-and-sibling-share
 			for (const [name, content] of Object.entries(lang.goodFiles)) writeFileSync(join(dirGood, name), content, "utf8");
 			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dirBad, "astcheck", args) });
 			const repBad = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirBad, cwd: dirBad, shallow: true });
-			const hitBad = repBad.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "error");
-			assert.ok(hitBad, `${lang.id}: expected unpack-only return-bag type-lifetime error, got ${JSON.stringify(repBad.ruleFindings)}`);
+			const hitBad = repBad.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "advisory" && f.message.includes("unpacked by callers"));
+			assert.ok(hitBad, `${lang.id}: expected unpack-only return-bag type-lifetime advisory, got ${JSON.stringify(repBad.ruleFindings)}`);
 
 			const repGood = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirGood, cwd: dirGood, shallow: true });
-			const hitGood = repGood.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "error");
-			assert.equal(hitGood, undefined, `${lang.id}: slice/list/array return must NOT fire type-lifetime error, got ${JSON.stringify(hitGood)}`);
+			const hitGood = repGood.ruleFindings.find(f => f.rule === "type-lifetime" && f.message.includes("unpacked by callers"));
+			assert.equal(hitGood, undefined, `${lang.id}: slice/list/array return must NOT fire unpack-only type-lifetime, got ${JSON.stringify(hitGood)}`);
 		} finally {
 			rmSync(dirBad, { recursive: true, force: true });
 			rmSync(dirGood, { recursive: true, force: true });
@@ -1913,6 +1914,211 @@ test("iter14-cross-language-conformance-unpack-only-return-bag-and-sibling-share
 			assert.equal(hits.length, 3, `${lang.id}: expected 3 duplicate-test-matrix advisories (including sibling pair), got ${JSON.stringify(hits)}`);
 			const sibling = hits.find(h => (h.symbol || "").includes(lang.siblingSubstr));
 			assert.ok(sibling, `${lang.id}: expected sibling pair containing ${lang.siblingSubstr}, got ${JSON.stringify(hits.map(h => h.symbol))}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("iter15 cross-language conformance: no-hardcoded-path, unmerged-target-tests, and dup-code spanA/spanB", async () => {
+	const badTilde = "~" + "/.omp/config.yml";
+	const badMac = "/" + "Users/alice/work/app";
+	const badPrivTmp = "/" + "private/var/folders/ab/cd/T/out.json";
+	const okDevNull = "/dev/null";
+	const okBareTilde = "~" + "/";
+	const okTildeDoc = "~" + "/...";
+	const okLinuxbrew = "/" + "home/linuxbrew/.linuxbrew/bin";
+
+	const langs = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			targetSym: "calc_test.go:Parse",
+			files: {
+				"paths.go": [
+					"package p",
+					`func BadPaths() []string { return []string{"${badTilde}", "${badMac}", "${badPrivTmp}"} }`,
+					`func GoodPaths() []string { return []string{"${okDevNull}", "${okBareTilde}", "${okTildeDoc}", "${okLinuxbrew}"} }`,
+				].join("\n"),
+				"dup_a.go": [
+					"package p",
+					"func DupA(x int) int {",
+					"\tif x < 0 {",
+					"\t\treturn -x",
+					"\t}",
+					"\treturn x * 2",
+					"}",
+				].join("\n"),
+				"dup_b.go": [
+					"package p",
+					"func DupB(x int) int {",
+					"\tif x < 0 {",
+					"\t\treturn -x",
+					"\t}",
+					"\treturn x * 2",
+					"}",
+				].join("\n"),
+				"calc.go": [
+					"package p",
+					"func Parse(s string) int { return len(s) }",
+					"func Format(n int) int { return n + 1 }",
+				].join("\n"),
+				"calc_test.go": [
+					"package p",
+					'import "testing"',
+					'func TestParseEmpty(t *testing.T) { if Parse("") != 0 { t.Fail() } }',
+					'func TestParseShort(t *testing.T) { if Parse("ab") != 2 { t.Fail() } }',
+					'func TestParseLong(t *testing.T) { if Parse("abcd") != 4 { t.Fail() } }',
+					"func TestFormatZero(t *testing.T) { if Format(0) != 1 { t.Fail() } }",
+					"func TestFormatOne(t *testing.T) { if Format(1) != 2 { t.Fail() } }",
+				].join("\n"),
+			},
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			targetSym: "test_calc.py:parse",
+			files: {
+				"paths.py": [
+					`def bad_paths() -> list[str]: return ["${badTilde}", "${badMac}", "${badPrivTmp}"]`,
+					`def good_paths() -> list[str]: return ["${okDevNull}", "${okBareTilde}", "${okTildeDoc}", "${okLinuxbrew}"]`,
+				].join("\n"),
+				"dup_a.py": [
+					"def dup_a(x: int) -> int:",
+					"    if x < 0:",
+					"        return -x",
+					"    return x * 2",
+				].join("\n"),
+				"dup_b.py": [
+					"def dup_b(x: int) -> int:",
+					"    if x < 0:",
+					"        return -x",
+					"    return x * 2",
+				].join("\n"),
+				"calc.py": [
+					"def parse(s: str) -> int: return len(s)",
+					"def fmt(n: int) -> int: return n + 1",
+				].join("\n"),
+				"test_calc.py": [
+					"from calc import parse, fmt",
+					'def test_parse_empty() -> None: assert parse("") == 0',
+					'def test_parse_short() -> None: assert parse("ab") == 2',
+					'def test_parse_long() -> None: assert parse("abcd") == 4',
+					"def test_fmt_zero() -> None: assert fmt(0) == 1",
+					"def test_fmt_one() -> None: assert fmt(1) == 2",
+				].join("\n"),
+			},
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			targetSym: "calc.test.ts:parse",
+			files: {
+				"paths.ts": [
+					`export function badPaths(): string[] { return ["${badTilde}", "${badMac}", "${badPrivTmp}"]; }`,
+					`export function goodPaths(): string[] { return ["${okDevNull}", "${okBareTilde}", "${okTildeDoc}", "${okLinuxbrew}"]; }`,
+				].join("\n"),
+				"dup_a.ts": [
+					"export function dupA(x: number): number {",
+					"\tif (x < 0) {",
+					"\t\treturn -x;",
+					"\t}",
+					"\treturn x * 2;",
+					"}",
+				].join("\n"),
+				"dup_b.ts": [
+					"export function dupB(x: number): number {",
+					"\tif (x < 0) {",
+					"\t\treturn -x;",
+					"\t}",
+					"\treturn x * 2;",
+					"}",
+				].join("\n"),
+				"calc.ts": [
+					"export function parse(s: string): number { return s.length; }",
+					"export function fmt(n: number): number { return n + 1; }",
+				].join("\n"),
+				"calc.test.ts": [
+					'import { parse, fmt } from "./calc";',
+					'test("parse-empty", () => { if (parse("") !== 0) throw new Error("bad"); });',
+					'test("parse-short", () => { if (parse("ab") !== 2) throw new Error("bad"); });',
+					'test("parse-long", () => { if (parse("abcd") !== 4) throw new Error("bad"); });',
+					'test("fmt-zero", () => { if (fmt(0) !== 1) throw new Error("bad"); });',
+					'test("fmt-one", () => { if (fmt(1) !== 2) throw new Error("bad"); });',
+				].join("\n"),
+			},
+		},
+		{
+			id: "sh",
+			adapter: shAdapter,
+			targetSym: "calc_test.bats:parse_val",
+			files: {
+				"paths.sh": [
+					"#!/usr/bin/env bash",
+					"set -euo pipefail",
+					`bad_paths() { printf '%s\\n' "${badTilde}" "${badMac}" "${badPrivTmp}"; }`,
+					`good_paths() { printf '%s\\n' "${okDevNull}" "${okBareTilde}" "${okTildeDoc}" "${okLinuxbrew}"; }`,
+					"bad_paths",
+					"good_paths",
+				].join("\n"),
+				"dup_a.sh": [
+					"#!/usr/bin/env bash",
+					"set -euo pipefail",
+					"dup_a() {",
+					"\tlocal x=\"$1\"",
+					"\tif [[ \"$x\" -lt 0 ]]; then",
+					"\t\techo \"$((-x))\"",
+					"\t\treturn 0",
+					"\tfi",
+					"\techo \"$((x * 2))\"",
+					"}",
+					"dup_a 3",
+				].join("\n"),
+				"dup_b.sh": [
+					"#!/usr/bin/env bash",
+					"set -euo pipefail",
+					"dup_b() {",
+					"\tlocal x=\"$1\"",
+					"\tif [[ \"$x\" -lt 0 ]]; then",
+					"\t\techo \"$((-x))\"",
+					"\t\treturn 0",
+					"\tfi",
+					"\techo \"$((x * 2))\"",
+					"}",
+					"dup_b 3",
+				].join("\n"),
+				"calc_test.bats": [
+					"#!/usr/bin/env bats",
+					'@test "parse-empty" { run parse_val ""; [ "$status" -eq 0 ]; }',
+					'@test "parse-short" { run parse_val "ab"; [ "$status" -eq 0 ]; }',
+					'@test "parse-long" { run parse_val "abcd"; [ "$status" -eq 0 ]; }',
+					'@test "fmt-zero" { run fmt_val 0; [ "$status" -eq 0 ]; }',
+					'@test "fmt-one" { run fmt_val 1; [ "$status" -eq 0 ]; }',
+				].join("\n"),
+			},
+		},
+	];
+
+	for (const lang of langs) {
+		const dir = mkdtempSync(join(tmpdir(), `iter15-conf-${lang.id}-`));
+		try {
+			for (const [name, content] of Object.entries(lang.files)) writeFileSync(join(dir, name), content, "utf8");
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			const rep = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+
+			const pathHits = rep.ruleFindings.filter(f => f.rule === "no-hardcoded-path" && f.severity === "error");
+			assert.equal(pathHits.length, 3, `${lang.id}: expected 3 no-hardcoded-path errors, got ${JSON.stringify(pathHits)}`);
+
+			const unmergedHits = rep.ruleFindings.filter(f => f.rule === "unmerged-target-tests" && f.severity === "advisory");
+			assert.equal(unmergedHits.length, 1, `${lang.id}: expected 1 unmerged-target-tests advisory, got ${JSON.stringify(unmergedHits)}`);
+			assert.equal(unmergedHits[0].symbol, lang.targetSym, `${lang.id}: unexpected symbol ${unmergedHits[0].symbol}`);
+			assert.equal(unmergedHits[0].value, 3, `${lang.id}: unexpected value ${unmergedHits[0].value}`);
+
+			const dupHit = rep.ruleFindings.find(f => f.rule === "dup-code" && (f.source || "").includes("exact-body"));
+			assert.ok(dupHit, `${lang.id}: expected exact-body dup-code finding, got ${JSON.stringify(rep.ruleFindings)}`);
+			assert.ok(dupHit.spanA && dupHit.spanB, `${lang.id}: expected spanA and spanB on dup-code finding, got ${JSON.stringify(dupHit)}`);
+			assert.ok(dupHit.spanA.startLine > 0 && dupHit.spanA.endLine >= dupHit.spanA.startLine, `${lang.id}: invalid spanA ${JSON.stringify(dupHit.spanA)}`);
+			assert.ok(dupHit.spanB.startLine > 0 && dupHit.spanB.endLine >= dupHit.spanB.startLine, `${lang.id}: invalid spanB ${JSON.stringify(dupHit.spanB)}`);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

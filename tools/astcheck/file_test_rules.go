@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,6 +77,7 @@ func collectFileAndTestRuleFindings(fset *token.FileSet, pkg *packageData, opts 
 	findings = append(findings, g.findFileBudgetFindings()...)
 	findings = append(findings, g.findRedundantLayerTests(tests)...)
 	findings = append(findings, g.findDuplicateTestMatrices(tests)...)
+	findings = append(findings, g.findUnmergedTargetTests(tests)...)
 	findings = append(findings, g.findTestLayerRuleFindings(tests)...)
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].File != findings[j].File {
@@ -905,6 +907,63 @@ func (g *pkgRuleGraph) findDuplicateTestMatrices(tests []testFuncInfo) []RuleFin
 				out = append(out, f)
 			}
 		}
+	}
+	return out
+}
+
+func isNonUnitTestPath(rel string) bool {
+	low := strings.ToLower(filepath.ToSlash(rel))
+	for _, seg := range strings.Split(low, "/") {
+		if seg == "e2e" || seg == "integration" {
+			return true
+		}
+	}
+	base := filepath.Base(low)
+	return strings.Contains(base, "_e2e_") || strings.Contains(base, "_integration_")
+}
+
+func (g *pkgRuleGraph) findUnmergedTargetTests(tests []testFuncInfo) []RuleFinding {
+	groups := make(map[string][]testFuncInfo)
+	targets := make(map[string]string)
+	var keys []string
+	for _, tf := range tests {
+		if tf.isMatrix || len(tf.callees) != 1 || isNonUnitTestPath(tf.file) {
+			continue
+		}
+		target := g.pkg.funcs[tf.callees[0]].metric.Name
+		key := tf.file + "\x00" + target
+		if _, seen := groups[key]; !seen {
+			keys = append(keys, key)
+			targets[key] = target
+		}
+		groups[key] = append(groups[key], tf)
+	}
+	var out []RuleFinding
+	for _, key := range keys {
+		group := groups[key]
+		if len(group) < 3 {
+			continue
+		}
+		first := group[0]
+		target := targets[key]
+		limit := min(len(group), 4)
+		names := make([]string, limit)
+		for i := range limit {
+			names[i] = group[i].name
+		}
+		out = append(out, RuleFinding{
+			File:     first.file,
+			Line:     first.line,
+			Rule:     "unmerged-target-tests",
+			Source:   "astcheck:unmerged-target-tests",
+			Severity: "advisory",
+			Symbol:   first.file + ":" + target,
+			Value:    len(group),
+			Message: fmt.Sprintf(
+				"%d standalone unit tests in %s (%s) exercise %s without a table; double-check whether they belong in one table-driven test",
+				len(group), filepath.Base(first.file), strings.Join(names, ", "), target,
+			),
+		})
 	}
 	return out
 }

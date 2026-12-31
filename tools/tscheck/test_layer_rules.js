@@ -31,11 +31,12 @@ const DUP_NOISE = new Set([
   "includes", "startsWith", "endsWith", "toLowerCase", "toUpperCase", "keys", "values", "entries", "from",
 ]);
 
-const MAC_HOME_RE = /(?:^|[=:])\/Users\/[A-Za-z0-9._-]+\//;
-const LINUX_HOME_RE = /(?:^|[=:])\/home\/[a-z_][a-z0-9._-]*\//;
-const WIN_HOME_RE = /(?:^|[=:])[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+[\\/]/i;
-const TILDE_HOME_RE = /^~\/[A-Za-z0-9._/-]+$/;
+const UNIX_HOME_RE = /(?:^|[\s=:"'`])(\/(?:Users|home)\/([A-Za-z0-9._-]+)\/[^\s"'`<>|*?$}{]+)/g;
+const WIN_HOME_RE = /(?:^|[\s=:"'`])([A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+[\\/][^\s"'`<>|*?$}{]+)/i;
+const PRIVATE_TMP_RE = /(?:^|[\s=:"'`])(\/private\/(?:var\/folders|tmp)\/[^\s"'`<>|*?$}{]+)/;
+const TILDE_HOME_RE = /(?:^|[\s=:"'`])(~\/([A-Za-z0-9._][^\s"'`<>|*?${}]*))/g;
 const E2E_PATH_RE = /\.e2e\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)e2e\//i;
+const NON_UNIT_TEST_RE = /(?:^|\/)(?:e2e|integration)\/|(?:^|[._-])(?:e2e|integration)\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 
 function lineOf(node, sf) {
   return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
@@ -474,11 +475,18 @@ function collectE2eErrorMatrices(testFuncs, fileArrayVarsByMod, reportedAll, unw
   return findings;
 }
 
-function isHardcodedUserPath(text, isTest, isWholeLiteral) {
-  if (!text || text.includes("://")) return false;
-  if (MAC_HOME_RE.test(text) || LINUX_HOME_RE.test(text) || WIN_HOME_RE.test(text)) return true;
-  if (!isTest && isWholeLiteral && TILDE_HOME_RE.test(text)) return true;
+function hasNonExcludedMatch(re, text, excluded) {
+  for (const m of text.matchAll(re)) {
+    if (m[2] !== excluded) return true;
+  }
   return false;
+}
+
+function isHardcodedUserPath(text) {
+  if (!text || text.includes("://")) return false;
+  if (hasNonExcludedMatch(UNIX_HOME_RE, text, "linuxbrew")) return true;
+  if (WIN_HOME_RE.test(text) || PRIVATE_TMP_RE.test(text)) return true;
+  return hasNonExcludedMatch(TILDE_HOME_RE, text, "...");
 }
 
 function isModuleSpecifierCall(call) {
@@ -492,7 +500,6 @@ function collectHardcodedPaths(reportedModules, stripUnit, deps) {
     const sf = mod.sourceFile;
     if (/Code generated[\s\S]*DO NOT EDIT/.test(sf.text.slice(0, 200))) continue;
     const file = stripUnit(mod.relFile);
-    const isTest = deps.isTestFile(mod.relFile);
     for (const stmt of sf.statements) {
       if (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) continue;
       const rawOwner = deps.tsStmtOwner(stmt);
@@ -502,7 +509,7 @@ function collectHardcodedPaths(reportedModules, stripUnit, deps) {
         const isWhole = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n);
         const isTplPart = ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n);
         if (isWhole || isTplPart) {
-          if (isHardcodedUserPath(n.text, isTest, isWhole)) {
+          if (isHardcodedUserPath(n.text)) {
             findings.push({
               file,
               line: lineOf(n, sf),
@@ -844,6 +851,43 @@ function collectIgnoredReturns(modules, reportedProd, stripUnit, deps) {
   return out;
 }
 
+function groupUnmergedTargetTests(testFuncs, prodById, reportedAll, deps) {
+  const groups = new Map();
+  for (const tf of testFuncs) {
+    if (!reportedAll.has(tf.file) || NON_UNIT_TEST_RE.test(tf.file)) continue;
+    if (tf.prodCallees.size !== 1 || deps.hasTsTestMatrixConstruct(tf.fnNode.body, tf.isEach)) continue;
+    const [targetId] = tf.prodCallees;
+    const fn = prodById.get(targetId);
+    const target = fn ? fn.name : targetId;
+    const key = `${tf.file}\0${target}`;
+    if (!groups.has(key)) groups.set(key, { file: tf.file, target, items: [] });
+    groups.get(key).items.push(tf);
+  }
+  return groups;
+}
+
+function collectUnmergedTargetTests(testFuncs, prodById, reportedAll, deps) {
+  const out = [];
+  for (const { file, target, items } of groupUnmergedTargetTests(testFuncs, prodById, reportedAll, deps).values()) {
+    if (items.length < 3) continue;
+    items.sort((a, b) => a.line - b.line || a.name.localeCompare(b.name));
+    const first = items[0];
+    const baseFile = file.split("/").pop() || file;
+    const names = items.slice(0, 4).map((t) => t.name).join(", ");
+    out.push({
+      file,
+      line: first.line,
+      rule: "unmerged-target-tests",
+      message: `${items.length} standalone unit tests in ${baseFile} (${names}) exercise ${target} without a table; double-check whether they belong in one table-driven test`,
+      source: "tscheck:unmerged-target-tests",
+      severity: "advisory",
+      symbol: `${file}:${target}`,
+      value: items.length,
+    });
+  }
+  return out;
+}
+
 function collectIter2RuleFindings(analysis, deps) {
   const { modules, reportedModules, allFunctions, corpus, stripUnit } = analysis;
   const reportedAll = new Set(reportedModules.map((m) => stripUnit(m.relFile)));
@@ -869,6 +913,7 @@ function collectIter2RuleFindings(analysis, deps) {
   if (testFuncs.length === 0) return findings;
   findings.push(
     ...collectDuplicateStandaloneTests(testFuncs, graph.prodById, reportedAll, deps),
+    ...collectUnmergedTargetTests(testFuncs, graph.prodById, reportedAll, deps),
     ...collectIntraTableDuplicateRows(testFuncs, fileArrayVarsByMod, reportedAll, deps.unwrapTsExpr),
     ...collectWeakTestAssertions(testFuncs, graph.prodById, prodMethodNames, corpus, reportedAll, deps),
     ...collectTautologicalMockMatrices(testFuncs, prodClassIds, prodMethodNames, corpus, reportedAll, deps),

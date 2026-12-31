@@ -742,3 +742,85 @@ test("iter14-redundant-helper-test-flags-zero-unique-block-internal-test-and-all
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("iter15-under-tested-refactor-strict-block-advisory-and-pass", async () => {
+	const cases = [
+		{
+			name: "zero-added-test-lines-strict-hard-blocks",
+			extraTestLines: 0,
+			wantSeverity: "universal" as const,
+			wantRuleCount: 0,
+		},
+		{
+			name: "ten-added-test-lines-emits-advisory",
+			extraTestLines: 10,
+			wantSeverity: "advisory" as const,
+			wantRuleCount: 1,
+		},
+		{
+			name: "thirty-added-test-lines-passes",
+			extraTestLines: 30,
+			wantSeverity: null,
+			wantRuleCount: 0,
+		},
+	];
+
+	for (const tc of cases) {
+		const repo = initRepo({
+			"go.mod": "module example.com/utrcov\n\ngo 1.22\n",
+			"pkg/a.go": "package pkg\nfunc Work(x int) int {\n\tif x > 0 { return 1 }\n\treturn 0\n}\n",
+			"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestWork(t *testing.T) {\n\tif Work(1) != 1 || Work(0) != 0 { t.Fatal("bad") }\n}\n',
+		});
+		try {
+			writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Work(x int) int {\n\tif x >= 1 { return 1 }\n\treturn 0\n}\n");
+			const files = ["pkg/a.go"];
+			if (tc.extraTestLines > 0) {
+				const added = Array.from({ length: tc.extraTestLines }, (_, i) => `\tif Work(${i + 1}) != 1 { t.Fatal("bad") }`).join("\n");
+				writeRepoFile(
+					repo,
+					"pkg/a_test.go",
+					`package pkg\nimport "testing"\nfunc TestWork(t *testing.T) {\n\tif Work(1) != 1 || Work(0) != 0 { t.Fatal("bad") }\n${added}\n}\n`,
+				);
+				files.push("pkg/a_test.go");
+			}
+			const delta = {
+				...makeDelta("a.go", 2, 2),
+				delta: {
+					production_lines: -10,
+					total_cognitive: -30,
+					total_cyclomatic: -5,
+					pass_through_count: 0,
+					single_use_count: 0,
+					spaced_subtest_count: 0,
+					suppression_count: 0,
+					test_skip_count: 0,
+					dead_private_count: 0,
+					hotspot_count: -1,
+				},
+			} as unknown as QualityDelta;
+			const cfg = { ...defaultReferenceConfig(), coverageGate: "strict" as const };
+			const res = await collectCoverageGateFindings(
+				makeRealPi(),
+				{ repoRoot: repo, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+				["pkg"],
+				files,
+				[{ pkg: "pkg", diff: delta }],
+				cfg,
+			);
+			const utrFindings = res.findings.filter(f => f.message.includes("refactored -30 cognitive complexity"));
+			const utrRules = res.advisoryRules.filter(r => r.rule === "under-tested-refactor");
+			if (tc.wantSeverity === null) {
+				assert.equal(utrFindings.length, 0, `${tc.name}: expected no under-tested-refactor finding`);
+			} else {
+				assert.equal(utrFindings.length, 1, `${tc.name}: expected 1 finding, got ${JSON.stringify(res.findings)}`);
+				assert.equal(utrFindings[0].severity, tc.wantSeverity, tc.name);
+				if (tc.wantSeverity === "advisory") {
+					assert.match(utrFindings[0].message, /\[88%\] under-tested-refactor:/, tc.name);
+				}
+			}
+			assert.equal(utrRules.length, tc.wantRuleCount, tc.name);
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+		}
+	}
+});

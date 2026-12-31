@@ -671,7 +671,7 @@ func NewInjectedItemSearch(cfg string) string {
 			wantCount:    1,
 			wantSymbol:   "searchScope",
 			wantValue:    3,
-			wantSeverity: "error",
+			wantSeverity: "advisory",
 		},
 		{
 			name: "allows-slice-element-return-and-multi-method-receiver",
@@ -716,5 +716,113 @@ func Run(raw string) string {
 				}
 			}
 		})
+	}
+}
+
+func TestDesignRules_UnmergedTargetTests(t *testing.T) {
+	prod := "package p\nfunc Parse(s string) int { return len(s) }\n"
+	threeStandalone := strings.Join([]string{
+		"package p",
+		`import "testing"`,
+		"func TestParseEmpty(t *testing.T) { if Parse(\"\") != 0 { t.Fail() } }",
+		"func TestParseShort(t *testing.T) { if Parse(\"ab\") != 2 { t.Fail() } }",
+		"func TestParseLong(t *testing.T) { if Parse(\"abcd\") != 4 { t.Fail() } }",
+	}, "\n")
+	twoStandalone := strings.Join([]string{
+		"package p",
+		`import "testing"`,
+		"func TestParseEmpty(t *testing.T) { if Parse(\"\") != 0 { t.Fail() } }",
+		"func TestParseShort(t *testing.T) { if Parse(\"ab\") != 2 { t.Fail() } }",
+	}, "\n")
+	threeSubtests := strings.Join([]string{
+		"package p",
+		`import "testing"`,
+		"func TestParseA(t *testing.T) { t.Run(\"a\", func(t *testing.T) { Parse(\"a\") }) }",
+		"func TestParseB(t *testing.T) { t.Run(\"b\", func(t *testing.T) { Parse(\"b\") }) }",
+		"func TestParseC(t *testing.T) { t.Run(\"c\", func(t *testing.T) { Parse(\"c\") }) }",
+	}, "\n")
+
+	tests := []struct {
+		name      string
+		testFile  string
+		testSrc   string
+		wantCount int
+		wantValue int
+	}{
+		{
+			name:      "flags-three-standalone-tests-for-same-target",
+			testFile:  "calc_test.go",
+			testSrc:   threeStandalone,
+			wantCount: 1,
+			wantValue: 3,
+		},
+		{
+			name:      "allows-two-standalone-tests-for-same-target",
+			testFile:  "calc_test.go",
+			testSrc:   twoStandalone,
+			wantCount: 0,
+		},
+		{
+			name:      "skips-integration-test-file",
+			testFile:  "calc_integration_test.go",
+			testSrc:   threeStandalone,
+			wantCount: 0,
+		},
+		{
+			name:      "skips-subtest-functions",
+			testFile:  "calc_test.go",
+			testSrc:   threeSubtests,
+			wantCount: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := analyzeFixture(t, map[string]string{
+				"calc.go":   prod,
+				tt.testFile: tt.testSrc,
+			})
+			var hits []RuleFinding
+			for _, f := range rep.RuleFindings {
+				if f.Rule == "unmerged-target-tests" {
+					hits = append(hits, f)
+				}
+			}
+			if len(hits) != tt.wantCount {
+				t.Fatalf("unmerged-target-tests count=%d, want=%d; hits=%+v", len(hits), tt.wantCount, hits)
+			}
+			if tt.wantCount > 0 {
+				got := hits[0]
+				if got.Severity != "advisory" || got.Value != tt.wantValue || got.Symbol != tt.testFile+":Parse" {
+					t.Fatalf("unmerged-target-tests got=%+v, want advisory value=%d symbol=%s:Parse", got, tt.wantValue, tt.testFile)
+				}
+			}
+		})
+	}
+}
+
+func TestDupRules_StructuredSpans(t *testing.T) {
+	rep := analyzeFixture(t, map[string]string{
+		"a.go": "package p\nfunc CalcA(x int) int {\n\tif x < 0 {\n\t\treturn -x\n\t}\n\treturn x * 2\n}\n",
+		"b.go": "package p\nfunc CalcB(x int) int {\n\tif x < 0 {\n\t\treturn -x\n\t}\n\treturn x * 2\n}\n",
+	})
+	var hit *RuleFinding
+	for i := range rep.RuleFindings {
+		if rep.RuleFindings[i].Rule == "dup-code" {
+			hit = &rep.RuleFindings[i]
+			break
+		}
+	}
+	if hit == nil {
+		t.Fatalf("expected dup-code finding, got %+v", rep.RuleFindings)
+	}
+	if hit.SpanA == nil || hit.SpanB == nil {
+		t.Fatalf("expected non-nil SpanA and SpanB, got %+v", hit)
+	}
+	if hit.SpanA.File != "a.go" || hit.SpanA.StartLine != 2 || hit.SpanA.EndLine != 7 {
+		t.Fatalf("unexpected SpanA=%+v, want a.go:2-7", hit.SpanA)
+	}
+	if hit.SpanB.File != "b.go" || hit.SpanB.StartLine != 2 || hit.SpanB.EndLine != 7 {
+		t.Fatalf("unexpected SpanB=%+v, want b.go:2-7", hit.SpanB)
 	}
 }

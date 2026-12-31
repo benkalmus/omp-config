@@ -8,6 +8,7 @@ import {
 	evaluateLowYieldTestBloat,
 	evaluateRedundantHelperFanin,
 	evaluateRedundantHelperTests,
+	evaluateUnderTestedRefactor,
 	type CoverBlock,
 	type HelperTestCandidate,
 	type PrivateHelperSpan,
@@ -182,6 +183,12 @@ export function readGoModulePath(repoRoot: string): string | null {
 
 function goPkgPattern(pkg: string): string {
 	return pkg === "." ? "." : `./${pkg}`;
+}
+
+function hasExistingGoTests(workDir: string, pkg: string): boolean {
+	const pkgDir = pkg === "." ? workDir : join(workDir, ...pkg.split("/"));
+	if (!existsSync(pkgDir)) return false;
+	return readdirSync(pkgDir).some(entry => entry.endsWith("_test.go"));
 }
 
 function cog2Functions(diff: QualityDelta): FunctionMetric[] {
@@ -567,6 +574,7 @@ class CoverageRunner {
 		eligible: Array<{ pkg: string; fns: FunctionMetric[] }>,
 		files: string[],
 		goPkgs: string[],
+		diffByPkg: Map<string, QualityDelta>,
 	): Promise<DiffCoverageOutcome> {
 		const tmpDir = mkdtempSync(join(tmpdir(), "omp-cov-prof-"));
 		try {
@@ -592,6 +600,7 @@ class CoverageRunner {
 			});
 			const scored = this.scoreEligiblePackages(eligible, blocks, ranges);
 			this.appendLowYieldBloat(runPkgs[0], diffText, diffBlocks, files, scored);
+			this.appendUnderTestedRefactor(goPkgs, diffByPkg, diffText, files, scored);
 			return { ...scored, allBlocks: blocks, diffBlocks, aborted: false };
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true });
@@ -613,6 +622,27 @@ class CoverageRunner {
 		if (!hit) return;
 		out.findings.push(hit.finding);
 		out.advisoryRules.push(hit.ruleFinding);
+	}
+
+	private appendUnderTestedRefactor(
+		goPkgs: string[],
+		diffByPkg: Map<string, QualityDelta>,
+		diffText: string,
+		files: string[],
+		out: CoverageGateResult,
+	): void {
+		const testFiles = files.filter(f => f.endsWith("_test.go"));
+		const addedTestLines = countAddedTestLines(diffText, this.workDir, testFiles);
+		for (const pkg of goPkgs) {
+			const diff = diffByPkg.get(pkg);
+			if (!diff) continue;
+			const hasTests = hasExistingGoTests(this.workDir, pkg);
+			const cogDelta = diff.delta?.total_cognitive ?? 0;
+			const hit = evaluateUnderTestedRefactor(pkg, cogDelta, addedTestLines, hasTests, this.cfg.coverageGate);
+			if (!hit) continue;
+			out.findings.push(hit.finding);
+			if (hit.ruleFinding.severity === "advisory") out.advisoryRules.push(hit.ruleFinding);
+		}
 	}
 
 	async checkPkgSubsumedSubtests(
@@ -690,9 +720,10 @@ class CoverageRunner {
 			.filter(entry => entry.fns.length > 0);
 		let allBlocks: CoverBlock[] = [];
 		let diffBlocks: CoverBlock[] = [];
-		if (eligible.length > 0 || allPrivateSpans.length > 0) {
+		const hasLargeRefactor = reports.some(r => (r.diff.delta?.total_cognitive ?? 0) <= -25);
+		if (eligible.length > 0 || allPrivateSpans.length > 0 || hasLargeRefactor) {
 			const runPkgs = eligible.length > 0 ? eligible.map(e => e.pkg) : goPkgs;
-			const diffCov = await this.runDiffCoverage(runPkgs, eligible, files, goPkgs);
+			const diffCov = await this.runDiffCoverage(runPkgs, eligible, files, goPkgs, diffByPkg);
 			findings.push(...diffCov.findings);
 			advisoryRules.push(...diffCov.advisoryRules);
 			if (diffCov.aborted) return { findings, advisoryRules };

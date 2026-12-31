@@ -44,12 +44,10 @@ _RE_DOTTED_FUNCS = frozenset({
     "re.sub", "re.subn", "re.findall", "re.finditer", "re.split",
 })
 
-_HARDCODED_HOME_RE = re.compile(
-    r"(?:^|[=:])/Users/[A-Za-z0-9._-]+/"
-    r"|(?:^|[=:])/home/[a-z_][a-z0-9._-]*/"
-    r"|(?i:(?:^|[=;])[A-Z]:[/\\]Users[/\\][A-Za-z0-9._-]+(?:[/\\]|$))"
-)
-_TILDE_PATH_RE = re.compile(r"^~/[A-Za-z0-9._/-]+$")
+_UNIX_HOME_RE = re.compile(r"""(?:^|[\s=:"'`])(/(?:Users|home)/([A-Za-z0-9._-]+)/[^\s"'`<>|*?$}{]+)""")
+_WIN_HOME_RE = re.compile(r"""(?i:(?:^|[\s=:"'`])([A-Za-z]:[/\\]Users[/\\][A-Za-z0-9._-]+[/\\][^\s"'`<>|*?$}{]+))""")
+_PRIVATE_TMP_RE = re.compile(r"""(?:^|[\s=:"'`])(/private/(?:var/folders|tmp)/[^\s"'`<>|*?$}{]+)""")
+_TILDE_PATH_RE = re.compile(r"""(?:^|[\s=:"'`])(~/([A-Za-z0-9._][^\s"'`<>|*?${}]*))""")
 
 _StandaloneEntry = tuple[FunctionInfo, set[str], set[str]]
 
@@ -606,22 +604,24 @@ def _stmt_owner(stmt: ast.stmt, rel: str) -> str:
     return rel
 
 
+def _is_hardcoded_path(text: str) -> bool:
+    if not text or "://" in text:
+        return False
+    if any(m.group(2) != "linuxbrew" for m in _UNIX_HOME_RE.finditer(text)):
+        return True
+    if _WIN_HOME_RE.search(text) or _PRIVATE_TMP_RE.search(text):
+        return True
+    return any(m.group(2) != "..." for m in _TILDE_PATH_RE.finditer(text))
+
+
 class _PathScanner:
-    def __init__(self, rel: str, is_prod: bool, skip_ids: set[int]) -> None:
+    def __init__(self, rel: str, skip_ids: set[int]) -> None:
         self.rel = rel
-        self.is_prod = is_prod
         self.skip_ids = skip_ids
         self.out: list[dict[str, object]] = []
 
-    def _matches(self, text: str) -> bool:
-        if not text or "://" in text:
-            return False
-        if _HARDCODED_HOME_RE.search(text):
-            return True
-        return self.is_prod and bool(_TILDE_PATH_RE.match(text))
-
     def _record(self, line: int, text: str, owner: str) -> None:
-        if not self._matches(text):
+        if not _is_hardcoded_path(text):
             return
         self.out.append({
             "file": self.rel,
@@ -665,7 +665,7 @@ def _collect_hardcoded_paths(corpus: Corpus, selected_set: set[Path]) -> list[di
             continue
         rel = corpus.rel_to_unit(path)
         tree = corpus.trees[path]
-        scanner = _PathScanner(rel, not is_test_file(path), _docstring_and_regex_ids(tree))
+        scanner = _PathScanner(rel, _docstring_and_regex_ids(tree))
         for stmt in tree.body:
             scanner.walk(stmt, _stmt_owner(stmt, rel))
         out.extend(scanner.out)
@@ -946,10 +946,69 @@ def _collect_ignored_returns(corpus: Corpus, selected_rels: set[str]) -> list[di
     return out
 
 
+def _is_non_unit_test_file(path: Path, tree: ast.Module | None) -> bool:
+    if "integration" in path.parts or "integration" in path.name.lower():
+        return True
+    return tree is not None and _is_e2e_file(path, tree)
+
+
+def _canonical_prod_targets(corpus: Corpus, callees: set[str]) -> set[str]:
+    targets: set[str] = set()
+    bare_resolved: set[str] = set()
+    for item in callees:
+        kind, _, val = item.partition(":")
+        if kind == "fn":
+            fn = corpus.functions[int(val)]
+            targets.add(fn.qualified)
+            bare_resolved.add(fn.bare)
+    for item in callees:
+        kind, _, val = item.partition(":")
+        if kind == "cls" or (kind == "meth" and val not in bare_resolved):
+            targets.add(val)
+    return targets
+
+
+def _group_unmerged_target_tests(corpus: Corpus, selected_rels: set[str]) -> dict[tuple[str, str], list[FunctionInfo]]:
+    prod_funcs, prod_classes = _unit_prod_names(corpus)
+    groups: dict[tuple[str, str], list[FunctionInfo]] = {}
+    for info in corpus.functions:
+        if info.rel_unit not in selected_rels or not is_test_file(info.path) or not info.bare.startswith("test_"):
+            continue
+        if _py_is_matrix_test(info.node) or _is_non_unit_test_file(info.path, corpus.trees.get(info.path)):
+            continue
+        targets = _canonical_prod_targets(corpus, _test_prod_callees(corpus, info, prod_funcs, prod_classes))
+        if len(targets) == 1:
+            groups.setdefault((info.rel_unit, next(iter(targets))), []).append(info)
+    return groups
+
+
+def _collect_unmerged_target_tests(corpus: Corpus, selected_rels: set[str]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for (rel, target), group in sorted(_group_unmerged_target_tests(corpus, selected_rels).items()):
+        if len(group) < 3:
+            continue
+        group.sort(key=lambda fn: (fn.node.lineno, fn.qualified))
+        first = group[0]
+        names = ", ".join(fn.qualified for fn in group[:4])
+        base = Path(rel).name
+        out.append({
+            "file": rel,
+            "line": first.node.lineno,
+            "rule": "unmerged-target-tests",
+            "message": f"{len(group)} standalone unit tests in {base} ({names}) exercise {target} without a table; double-check whether they belong in one table-driven test",
+            "source": "pycheck:unmerged-target-tests",
+            "severity": "advisory",
+            "symbol": f"{rel}:{target}",
+            "value": len(group),
+        })
+    return out
+
+
 def collect_iter2_rule_findings(corpus: Corpus, selected_set: set[Path], selected_rels: set[str]) -> list[dict[str, object]]:
     """Collect iter2/iter3 test-quality, hardcoded-path, and slop-precision findings."""
     return (
         _collect_duplicate_standalone_tests(corpus, selected_rels)
+        + _collect_unmerged_target_tests(corpus, selected_rels)
         + _collect_intra_table_duplicates(corpus, selected_rels)
         + _collect_weak_test_assertions(corpus, selected_rels)
         + _collect_tautological_mock_matrices(corpus, selected_rels)

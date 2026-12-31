@@ -184,6 +184,8 @@ function mapReport(parsed: RawReport): QualityReport {
 		symbol: item.symbol,
 		caller: item.caller,
 		value: item.value,
+		...(item.spanA ? { spanA: item.spanA } : {}),
+		...(item.spanB ? { spanB: item.spanB } : {}),
 	}));
 	return {
 		...makeQualityReport({

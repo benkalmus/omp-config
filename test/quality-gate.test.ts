@@ -934,7 +934,7 @@ test("per-finding advisory review pauses once per unseen >=80% advisory, ignores
 		let curRuleFindings: Array<Record<string, unknown>> = [
 			{ file: "pkg/a/a.go", line: 2, rule: "eager-error-arg", message: "hint 1", severity: "commit-hint" },
 			{ file: "pkg/a/a.go", line: 5, rule: "single-caller-leaf", message: "leaf 1", severity: "commit-hint", symbol: "leaf1" },
-			{ file: "pkg/a/a.go", line: 8, rule: "mode-param", source: "astcheck:mode-param", message: "caller-computed", severity: "advisory", symbol: "check" },
+			{ file: "pkg/a/a.go", line: 8, rule: "repeated-literal", source: "astcheck:repeated-literal", message: "repeated literal", severity: "advisory", symbol: "lit" },
 		];
 		const { pi, handlers } = makePi({
 			astcheck: (args: string[]) => ({
@@ -1879,7 +1879,7 @@ test("iter8: Commit #1 combines blocking findings, Allow-Test-Edit confirmation,
 		assert.match(reason, /Allow-Test-Edit:/);
 		assert.match(reason, /Non-blocking advisories \(informational only — do NOT block git commit\):/);
 		assert.match(reason, /\[advisory\] pkg\/a:/);
-		assert.match(reason, /\(\d+s of 900s remaining\) \(headless mode: do not stop or ask the user for confirmation; resolve autonomously and commit now\)\./);
+		assert.match(reason, /\(headless mode: do not stop or ask the user for confirmation; resolve autonomously and commit now\)\./);
 		// Blocking section must appear BEFORE Non-blocking advisories section.
 		assert.ok(
 			reason.indexOf("[universal]") < reason.indexOf("Non-blocking advisories"),
@@ -2321,5 +2321,76 @@ test("iter14-snapshot-git-timeout-allows-commit-with-skipped-advisory", async ()
 		} finally {
 			rmSync(repo, { recursive: true, force: true });
 		}
+	}
+});
+
+test("iter15-staged-config-and-script-hardcoded-paths-hard-block", async () => {
+	const repo = initRepo({
+		"scripts/deploy.sh": "#!/usr/bin/env bash\necho ok\n",
+		"config.yaml": "mode: prod\n",
+	});
+	try {
+		stageRepoFile(
+			repo,
+			"scripts/deploy.sh",
+			"#!/usr/bin/env bash\n# /Users/bob/ignored\nexport BIN=~/go/bin\nexport BREW=/home/linuxbrew/.linuxbrew/bin\n",
+		);
+		stageRepoFile(repo, "config.yaml", 'mode: prod\nroot: "/Users/alice/work"\n');
+		const { pi, handlers } = makePi({});
+		qualityGate(pi as never);
+		const blocked = (await handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "git commit -m 'add script and config'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+
+		assert.equal(blocked?.block, true, `expected hard block, got=${JSON.stringify(blocked)}`);
+		assert.match(blocked?.reason ?? "", /deploy\.sh:3 \[90%\] no-hardcoded-path:.*~\/go\/bin/);
+		assert.match(blocked?.reason ?? "", /\[90%\] no-hardcoded-path:.*config\.yaml:2.*\/Users\/alice\/work/);
+		assert.doesNotMatch(blocked?.reason ?? "", /bob\/ignored|linuxbrew/);
+
+		stageRepoFile(repo, "scripts/deploy.sh", "#!/usr/bin/env bash\nexport BIN=$HOME/go/bin\n");
+		stageRepoFile(repo, "config.yaml", 'mode: prod\nroot: "$APP_ROOT"\n');
+		const clean = await handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "git commit -m 'fix paths'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(clean, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter15-under-tested-refactor-hard-blocks-strict-even-with-no-tests-trailer", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/utr\n\ngo 1.22\n",
+		".omp-quality.json": JSON.stringify({ coverageGate: "strict" }),
+		"pkg/a.go": "package pkg\nfunc Work(x int) int {\n\tif x > 0 { return 1 }\n\treturn 0\n}\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestWork(t *testing.T) { if Work(1) != 1 || Work(0) != 0 { t.Fatal("bad") } }\n',
+	});
+	try {
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Work(x int) int {\n\tif x >= 1 { return 1 }\n\treturn 0\n}\n");
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const isBase = dir.includes("quality-rev-");
+				return {
+					code: 0,
+					stdout: JSON.stringify(astReport({
+						functions: [{ name: "Work", file: "a.go", line: 2, cyclomatic: isBase ? 10 : 3, cognitive: isBase ? 35 : 5, exported: true, param_count: 1 }],
+					})),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const res = (await handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor Work' -m 'No-Tests: pure refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+
+		assert.equal(res?.block, true, `expected hard block despite No-Tests trailer, got=${JSON.stringify(res)}`);
+		assert.match(res?.reason ?? "", /refactored -30 cognitive complexity with 0 added test lines/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
 	}
 });

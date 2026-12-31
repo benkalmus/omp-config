@@ -1,3 +1,5 @@
+import { isExtensionlessCandidate, parseShellShebang } from "./shebang.ts";
+
 export interface RationaleComment {
 	line: number;
 	preview: string;
@@ -11,12 +13,13 @@ interface RawCommentBlock {
 	bodies: string[];
 }
 
-const CODE_FILE_RE = /\.(?:go|py|tsx?|js)$/i;
-const TEST_FILE_RE = /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.(?:go|py)|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
+const CODE_FILE_RE = /\.(?:go|py|[cm]?[jt]s|[jt]sx|sh|bash)$/i;
+const TEST_FILE_RE = /(?:^|\/)(?:test_[^/]+\.(?:py|sh|bash)|[^/]+_test\.(?:go|py|sh|bash)|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|[^/]+\.bats)$/i;
+const HASH_COMMENT_EXT_RE = /\.(?:py|sh|bash)$/i;
 const SLASH_COMMENT_RE = /^([ \t]*)\/\/(.*)$/;
 const HASH_COMMENT_RE = /^([ \t]*)#(.*)$/;
 const TAGGED_RATIONALE_RE = /^\s*(?:\/\/|#)\s*(?:NOTE|WARN|WARNING|IMPORTANT|INVARIANT|WHY)\s*:/i;
-const DIRECTIVE_OR_TODO_RE = /\b(?:TODO|FIXME|nolint|noqa|ts-ignore)\b/i;
+const DIRECTIVE_OR_TODO_RE = /\b(?:TODO|FIXME|nolint|noqa|ts-ignore)\b|\bshellcheck\s+disable=/i;
 const CODE_LINE_RE = /;\s*$|:=\s*|\bfunc\s+\w+\(|\bif\s+.*\{\s*$|\breturn\s+\w+\(/;
 
 const STOPWORDS = new Set([
@@ -30,9 +33,16 @@ const STOPWORDS = new Set([
 	"note", "warn", "warning", "important", "invariant",
 ]);
 
-export function isRationaleCodeFile(filePath: string): boolean {
+export function isRationaleCodeFile(filePath: string, src?: unknown): boolean {
 	const normalized = filePath.replace(/\\/g, "/");
-	return CODE_FILE_RE.test(normalized) && !TEST_FILE_RE.test(normalized);
+	if (TEST_FILE_RE.test(normalized)) return false;
+	const text = typeof src === "string" ? src : undefined;
+	if (text !== undefined && parseShellShebang(text).isZsh) return false;
+	if (CODE_FILE_RE.test(normalized)) return true;
+	if (text !== undefined && isExtensionlessCandidate(normalized)) {
+		return parseShellShebang(text).dialect !== null;
+	}
+	return false;
 }
 
 function flushBlock(blocks: RawCommentBlock[], current: RawCommentBlock | null): null {
@@ -41,11 +51,12 @@ function flushBlock(blocks: RawCommentBlock[], current: RawCommentBlock | null):
 }
 
 function extractCommentBlocks(filePath: string, src: string): RawCommentBlock[] {
-	const re = filePath.toLowerCase().endsWith(".py") ? HASH_COMMENT_RE : SLASH_COMMENT_RE;
+	const re = HASH_COMMENT_EXT_RE.test(filePath) || src.startsWith("#!") ? HASH_COMMENT_RE : SLASH_COMMENT_RE;
 	const lines = src.split(/\r?\n/);
 	const blocks: RawCommentBlock[] = [];
 	let current: RawCommentBlock | null = null;
-	for (let i = 0; i < lines.length; i++) {
+	const startIdx = lines.length > 0 && lines[0].startsWith("#!") ? 1 : 0;
+	for (let i = startIdx; i < lines.length; i++) {
 		const match = re.exec(lines[i]);
 		if (!match) {
 			current = flushBlock(blocks, current);
@@ -100,7 +111,7 @@ export function extractAllCommentWordSets(filePath: string, src: string): Set<st
 }
 
 export function extractRationaleComments(filePath: string, src: string): RationaleComment[] {
-	if (!isRationaleCodeFile(filePath)) return [];
+	if (!isRationaleCodeFile(filePath, src)) return [];
 	const out: RationaleComment[] = [];
 	for (const block of extractCommentBlocks(filePath, src)) {
 		if (!isRationaleBlock(block)) continue;

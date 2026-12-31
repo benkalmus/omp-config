@@ -476,14 +476,45 @@ func TestDesignRules_NoHardcodedPath(t *testing.T) {
 			lit:      urlPath,
 		},
 		{
-			name:     "allows-tilde-path-in-test",
+			name:     "flags-tilde-path-in-test",
 			fileName: "p_test.go",
 			lit:      tildePath,
+			wantSev:  "error",
+			wantMsg:  "hardcoded user/home path",
 		},
 		{
-			name:     "allows-tilde-prose-with-spaces",
+			name:     "flags-tilde-prose-with-path",
 			fileName: "p.go",
 			lit:      tildeProse,
+			wantSev:  "error",
+			wantMsg:  "hardcoded user/home path",
+		},
+		{
+			name:     "flags-private-var-folders",
+			fileName: "p.go",
+			lit:      "/" + "private/var/folders/ab/cd/T/out.json",
+			wantSev:  "error",
+			wantMsg:  "hardcoded user/home path",
+		},
+		{
+			name:     "allows-linuxbrew-prefix",
+			fileName: "p.go",
+			lit:      "/" + "home/linuxbrew/.linuxbrew/bin",
+		},
+		{
+			name:     "allows-bare-tilde-prefix",
+			fileName: "p.go",
+			lit:      "~" + "/",
+		},
+		{
+			name:     "allows-tilde-doc-placeholder",
+			fileName: "p.go",
+			lit:      "~" + "/...",
+		},
+		{
+			name:     "allows-tilde-env-placeholder",
+			fileName: "p.go",
+			lit:      "~" + "/${APP_DIR}",
 		},
 	}
 

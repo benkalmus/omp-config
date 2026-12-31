@@ -186,11 +186,12 @@ const tsAdapter: LanguageAdapter = {
 		}
 		const report = mapReport(parsed);
 		const skippedChecks: string[] = [];
-		const tscResult = tscBin
+		const syntaxResult = tscBin
 			? await runLocalTsc(pi, req, unitFiles, projectRoot, tscBin, skippedChecks)
-			: { findings: [] as RuleFinding[], status: "not-declared" };
+			: await runNodeSyntaxCheck(pi, req, unitFiles, report.ruleFindings, skippedChecks);
 		const lintFindings = await runLocalEslint(pi, req, unitFiles, projectRoot, skippedChecks);
-		const configNote = `tsc:${tscResult.status};eslint:${lintFindings.status};underscore-private:${config.privateUnderscore}`;
+		const syntaxNote = tscBin ? `tsc:${syntaxResult.status}` : `tsc:not-declared;node-check:${syntaxResult.status}`;
+		const configNote = `${syntaxNote};eslint:${lintFindings.status};underscore-private:${config.privateUnderscore}`;
 		const rawSummary = parsed.summary as (QualitySummary & { elapsedMs?: number }) | undefined;
 		return {
 			...report,
@@ -206,7 +207,7 @@ const tsAdapter: LanguageAdapter = {
 				filesLoaded: (parsed.summary as QualitySummary & { filesLoaded?: number }).filesLoaded,
 				...(skippedChecks.length > 0 ? { skippedChecks } : {}),
 			},
-			ruleFindings: [...report.ruleFindings, ...tscResult.findings, ...lintFindings.findings],
+			ruleFindings: [...report.ruleFindings, ...syntaxResult.findings, ...lintFindings.findings],
 		};
 	},
 };
@@ -398,6 +399,72 @@ function generateUnitTsconfig(tsconfig: string | undefined, files: string[]): Ge
 		path: configPath,
 		cleanup: rmSync.bind(null, root, { recursive: true, force: true }),
 	};
+}
+
+const PLAIN_JS_RE = /\.(?:js|mjs|cjs)$/i;
+
+function collectPlainJsFiles(unitFiles: string[], unitDir: string, existingFindings: RuleFinding[]): string[] {
+	const syntaxFiles = new Set<string>();
+	for (const finding of existingFindings) {
+		if (finding.rule === "ts:syntax" || finding.rule === "js:syntax") syntaxFiles.add(finding.file);
+	}
+	const out: string[] = [];
+	for (const file of unitFiles) {
+		if (!PLAIN_JS_RE.test(file)) continue;
+		const rel = relative(unitDir, file).replace(/\\/g, "/");
+		if (!syntaxFiles.has(rel)) out.push(file);
+	}
+	return out;
+}
+
+function parseNodeCheckFinding(text: string, file: string, unitDir: string): RuleFinding {
+	const rel = relative(unitDir, file).replace(/\\/g, "/");
+	const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
+	const lineMatch = /:(\d+)\s*$/.exec(firstLine);
+	const errMatch = /^(SyntaxError|ReferenceError|TypeError|Error):\s*(.+)$/m.exec(text);
+	const message = errMatch ? `${errMatch[1]}: ${errMatch[2].trim()}` : (firstLine.trim() || "JavaScript syntax error");
+	return {
+		rule: "js:syntax",
+		file: rel,
+		line: lineMatch ? Number(lineMatch[1]) : 1,
+		message,
+		source: "js:node-check",
+		severity: "error",
+	};
+}
+
+async function runNodeSyntaxCheck(
+	pi: ExtensionAPI,
+	req: AnalyzeRequest,
+	unitFiles: string[],
+	existingFindings: RuleFinding[],
+	skippedChecks: string[],
+): Promise<{ findings: RuleFinding[]; status: string }> {
+	const jsFiles = collectPlainJsFiles(unitFiles, req.unitDir, existingFindings);
+	if (jsFiles.length === 0) return { findings: [], status: "not-applicable" };
+	if (!shouldRunExternalSource(req, "js:node-check")) return { findings: [], status: "clean-current-skip" };
+	if (isDeadlineBelow(req.deadlineMs, 1_000)) {
+		skippedChecks.push("js:node-check");
+		return { findings: [], status: "deadline-skipped" };
+	}
+	const findings: RuleFinding[] = [];
+	for (const file of jsFiles) {
+		if (isDeadlineBelow(req.deadlineMs, 500)) {
+			skippedChecks.push("js:node-check");
+			return { findings, status: "deadline-skipped" };
+		}
+		const timeout = boundedDeadlineTimeout(req.deadlineMs, 5_000);
+		const startedAt = Date.now();
+		const res = await execExternalTool(pi, "node", ["--check", file], req.unitDir, timeout);
+		if (res.code === 0) continue;
+		const detail = executableDetail(res);
+		if (isExecTimeout(res.code, detail, Date.now() - startedAt, timeout)) {
+			skippedChecks.push("js:node-check");
+			return { findings, status: "timeout-skipped" };
+		}
+		findings.push(parseNodeCheckFinding(`${res.stderr ?? ""}\n${res.stdout}`, file, req.unitDir));
+	}
+	return { findings, status: "checked" };
 }
 
 function toProjectRel(file: string, unitDir: string, projectRoot: string): string | null {

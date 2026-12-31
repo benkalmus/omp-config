@@ -41,6 +41,7 @@ unstow:
 
 install-tools:
 	go -C tools/astcheck install .
+	go -C tools/shcheck install .
 	mkdir -p "$(TOOLS_BIN)"
 	install -m755 tools/pycheck/pycheck.py "$(TOOLS_BIN)/pycheck"
 	install -m644 tools/pycheck/_pycheck_test_rules.py "$(TOOLS_BIN)/_pycheck_test_rules.py"

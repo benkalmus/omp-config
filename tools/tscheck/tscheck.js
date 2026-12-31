@@ -1941,8 +1941,8 @@ class TsReturnBagIndex {
     const breadth = Math.max(1, this.refFiles.get(name)?.size ?? 0);
     return {
       file, line, rule: "type-lifetime",
-      message: `unexported 0-method class ${name} (${fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); return a tuple/object directly or put cohesive methods on a shared class`,
-      source: "tscheck:type-lifetime", severity: "error", symbol: name, value: breadth,
+      message: `unexported 0-method class ${name} (${fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); double-check whether to return a tuple/object directly or put cohesive methods on a shared class`,
+      source: "tscheck:type-lifetime", severity: "advisory", symbol: name, value: breadth,
     };
   }
 
@@ -2460,10 +2460,12 @@ function tsSetStats(a, b) {
 
 const TS_BODY_PRINTER = ts.createPrinter({ removeComments: true });
 
-function makeTsDupFinding(file, line, sevSig, symA, symB, message) {
+function makeTsDupFinding(a, b, sevSig, symA, symB, message) {
   const [severity, signal] = sevSig.split(":");
   const pair = [symA, symB].sort();
-  return { file, line, rule: "dup-code", message, source: `tscheck:dup-code:${signal}`, severity, symbol: `pair:${pair[0]}|${pair[1]}`, value: 1 };
+  const spanA = { file: a.file, startLine: a.line, endLine: Math.max(a.endLine || a.line, a.line) };
+  const spanB = { file: b.file, startLine: b.line, endLine: Math.max(b.endLine || b.line, b.line) };
+  return { file: a.file, line: a.line, rule: "dup-code", message, source: `tscheck:dup-code:${signal}`, severity, symbol: `pair:${pair[0]}|${pair[1]}`, value: 1, spanA, spanB };
 }
 
 function tsExactBody(body, sf) {
@@ -2485,9 +2487,10 @@ function buildTsDupProfile(node, meta, sf) {
   const grams = toks.length >= 4 ? tsNgrams(toks, 3) : new Set();
   const bigrams = toks.length >= 2 ? tsNgrams(toks, 2) : new Set();
   const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  const endLine = sf.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
   const stmtCount = significantStatements(node.body).length;
   const cyclomatic = countCyclomatic(node);
-  return { file: meta.file, line, name: meta.name, bare: meta.bare, recv: meta.recv, grams, bigrams, callees, selectors, exactBody, stmtCount, tokCount: toks.length, cyclomatic };
+  return { file: meta.file, line, endLine, name: meta.name, bare: meta.bare, recv: meta.recv, grams, bigrams, callees, selectors, exactBody, stmtCount, tokCount: toks.length, cyclomatic };
 }
 
 function collectClassDupProfiles(cls, sf, file, profiles) {
@@ -2554,12 +2557,12 @@ function evalTsParallelMethod(a, b) {
     ? "double-check whether shared logic can be extracted without changing error contracts or log levels"
     : "double-check whether shared setup can be extracted";
   const msg = `parallel receiver methods ${a.name} (${a.file}) and ${b.name} (${b.file}) duplicate logic (overlap=${score}); ${suffix}`;
-  return makeTsDupFinding(a.file, a.line, "advisory:parallel-method", a.name, b.name, msg);
+  return makeTsDupFinding(a, b, "advisory:parallel-method", a.name, b.name, msg);
 }
 
 function evalTsFuncPair(a, b) {
   if (a.exactBody && a.exactBody === b.exactBody) {
-    return makeTsDupFinding(a.file, a.line, "error:exact-body", a.name, b.name, `exact duplicate function body: ${a.name} (${a.file}) and ${b.name} (${b.file})`);
+    return makeTsDupFinding(a, b, "error:exact-body", a.name, b.name, `exact duplicate function body: ${a.name} (${a.file}) and ${b.name} (${b.file})`);
   }
   const parallel = evalTsParallelMethod(a, b);
   if (parallel) return parallel;
@@ -2568,7 +2571,7 @@ function evalTsFuncPair(a, b) {
   if (areTsSiblingDelegatingWrappers(a, b)) return null;
   const tStat = tsSetStats(a.grams, b.grams);
   if (tStat.jaccard >= 0.45) {
-    return makeTsDupFinding(a.file, a.line, "advisory:similar-function", a.name, b.name, `duplicated function logic: ${a.name} (${a.file}) and ${b.name} (${b.file}) share 3-gram jaccard=${tStat.jaccard.toFixed(2)}`);
+    return makeTsDupFinding(a, b, "advisory:similar-function", a.name, b.name, `duplicated function logic: ${a.name} (${a.file}) and ${b.name} (${b.file}) share 3-gram jaccard=${tStat.jaccard.toFixed(2)}`);
   }
   return null;
 }
@@ -2631,12 +2634,16 @@ function classifyTsClassEntry(stmt, sf, file, line, isTest, isTd) {
 
 function classifyTsTypeEntry(stmt, sf, file, isTest, isTd) {
   const line = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
+  const endLine = sf.getLineAndCharacterOfPosition(stmt.getEnd()).line + 1;
   if (ts.isEnumDeclaration(stmt) && !isTest) {
     const vals = new Set(stmt.members.map((m) => (m.initializer && ts.isStringLiteral(m.initializer) ? m.initializer.text.toLowerCase() : m.name.getText(sf).toLowerCase())));
-    return { file, line, name: stmt.name.text, kind: "enum", fields: vals, typedFields: vals, methods: new Set() };
+    return { file, line, endLine, name: stmt.name.text, kind: "enum", fields: vals, typedFields: vals, methods: new Set() };
   }
-  if (ts.isInterfaceDeclaration(stmt) && !isTest) return classifyTsInterfaceEntry(stmt, sf, file, line);
-  if (ts.isClassDeclaration(stmt) && stmt.name) return classifyTsClassEntry(stmt, sf, file, line, isTest, isTd);
+  if (ts.isInterfaceDeclaration(stmt) && !isTest) return { ...classifyTsInterfaceEntry(stmt, sf, file, line), endLine };
+  if (ts.isClassDeclaration(stmt) && stmt.name) {
+    const entry = classifyTsClassEntry(stmt, sf, file, line, isTest, isTd);
+    return entry ? { ...entry, endLine } : null;
+  }
   return null;
 }
 
@@ -2645,12 +2652,12 @@ function evalTsFieldPair(a, b) {
     const nonMeta = [...a.fields].filter((k) => b.fields.has(k) && !TS_META_FIELDS.has(k)).length;
     const st = tsSetStats(a.fields, b.fields);
     if (nonMeta < 2 || st.jaccard < 0.60) return null;
-    return makeTsDupFinding(a.file, a.line, "error:duplicate-error", a.name, b.name, `duplicated error: ${a.name} (${a.file}) and ${b.name} (${b.file}) share field jaccard=${st.jaccard.toFixed(2)}`);
+    return makeTsDupFinding(a, b, "error:duplicate-error", a.name, b.name, `duplicated error: ${a.name} (${a.file}) and ${b.name} (${b.file}) share field jaccard=${st.jaccard.toFixed(2)}`);
   }
   const nonMetaTyped = [...a.typedFields].filter((k) => b.typedFields.has(k) && !TS_META_FIELDS.has(k.split(":")[0])).length;
   const st = tsSetStats(a.typedFields, b.typedFields);
   if (nonMetaTyped < 3 || st.jaccard < 0.65) return null;
-  return makeTsDupFinding(a.file, a.line, "advisory:duplicate-struct", a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share fields (jaccard=${st.jaccard.toFixed(2)}); double-check whether they share one domain lifecycle before unifying`);
+  return makeTsDupFinding(a, b, "advisory:duplicate-struct", a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share fields (jaccard=${st.jaccard.toFixed(2)}); double-check whether they share one domain lifecycle before unifying`);
 }
 
 function isTsIfaceExcluded(file, relFile, prefixes) {
@@ -2675,9 +2682,9 @@ function evalTsExactOrPartialSet(a, b, setA, setB, sigName) {
   if (st.overlap < 0.70 || st.inter < 2) return null;
   const itemWord = sigName === "duplicate-enum" ? "values" : "methods";
   if (setA.size === setB.size && st.inter === setA.size) {
-    return makeTsDupFinding(a.file, a.line, `error:${sigName}`, a.name, b.name, `exact duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share all ${st.inter} ${itemWord} (jaccard=1.00)`);
+    return makeTsDupFinding(a, b, `error:${sigName}`, a.name, b.name, `exact duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share all ${st.inter} ${itemWord} (jaccard=1.00)`);
   }
-  return makeTsDupFinding(a.file, a.line, `advisory:${sigName}`, a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} ${itemWord} (overlap=${st.overlap.toFixed(2)}); double-check whether these belong in a shared definition`);
+  return makeTsDupFinding(a, b, `advisory:${sigName}`, a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} ${itemWord} (overlap=${st.overlap.toFixed(2)}); double-check whether these belong in a shared definition`);
 }
 
 function evalTsTypePair(a, b) {
