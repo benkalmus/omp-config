@@ -1,0 +1,6 @@
+{
+  "adjudicator": {
+    "mode": "shadow",
+    "shadowLogPath": "/home/benkalmus/.cache/omp/adjudicator/shadow.jsonl"
+  }
+}
