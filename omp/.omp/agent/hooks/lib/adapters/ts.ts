@@ -494,6 +494,7 @@ function mapRawFunction(fn: RawFuncMetric): FunctionMetric {
 		file: fn.file,
 		name: fn.name,
 		line: fn.line,
+		...(fn.lines !== undefined ? { lines: fn.lines } : {}),
 		cyclomatic: fn.cyclomatic ?? 0,
 		cognitive: fn.cognitive ?? 0,
 		paramCount: firstNum(fn.param_count, fn.paramCount),

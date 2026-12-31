@@ -138,7 +138,11 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	assert.equal(slicingFindings.length, 1);
 	assert.equal(slicingFindings[0].severity, "universal");
 	assert.equal(slicingFindings[0].category, "slicing");
-	assert.match(slicingFindings[0].message, /micro-helper slicing: total_cyclomatic grew \+15 \(hard max \+14 when total_cognitive drops -6\)/);
+	assert.match(
+		slicingFindings[0].message,
+		/micro-helper slicing: total_cyclomatic grew \+15 \(hard max \+14 when total_cognitive drops -6; Allow-Slicing trailer cannot bypass — inline single-caller helpers or unify parallel structs\/methods to cut >= 1 cyclomatic points\)/,
+	);
+	assert.equal(slicingFindings[0].details, undefined);
 	assert.equal(shouldBlock("strict", slicingFindings), true);
 	assert.equal(shouldBlock("refactor", slicingFindings), true);
 	assert.equal(shouldBlock("advisory", slicingFindings), false);
@@ -166,7 +170,7 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	const over30Findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: over30 }]);
 	assert.equal(over30Findings.length, 1);
 	assert.equal(over30Findings[0].severity, "universal");
-	assert.match(over30Findings[0].message, /total_cyclomatic grew \+21 \(hard max \+15 when total_cognitive drops -30\)/);
+	assert.match(over30Findings[0].message, /total_cyclomatic grew \+21 \(hard max \+15 when total_cognitive drops -30; Allow-Slicing trailer cannot bypass.*cut >= 6 cyclomatic points\)/);
 
 	const over35 = emptyDelta();
 	over35.delta.total_cognitive = -35;
@@ -174,7 +178,40 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	const over35Findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: over35 }]);
 	assert.equal(over35Findings.length, 1);
 	assert.equal(over35Findings[0].severity, "universal");
-	assert.match(over35Findings[0].message, /total_cyclomatic grew \+26 \(hard max \+18 when total_cognitive drops -35\)/);
+	assert.match(over35Findings[0].message, /total_cyclomatic grew \+26 \(hard max \+18 when total_cognitive drops -35; Allow-Slicing trailer cannot bypass.*cut >= 8 cyclomatic points\)/);
+
+	// Lists top <= 8 added functions sorted descending by cyclomatic (tie-break ascending lines).
+	const heavySlice = emptyDelta();
+	heavySlice.delta.total_cognitive = -39;
+	heavySlice.delta.total_cyclomatic = 35;
+	heavySlice.functions.added = [
+		fn({ file: "a.go", line: 10, name: "tinyA", cyclomatic: 2, lines: 5 }),
+		fn({ file: "a.go", line: 20, name: "bigB", cyclomatic: 6, lines: 18 }),
+		fn({ file: "a.go", line: 30, name: "bigA", cyclomatic: 6, lines: 9 }),
+		fn({ file: "a.go", line: 40, name: "midC", cyclomatic: 4, lines: 14 }),
+		fn({ file: "a.go", line: 50, name: "midA", cyclomatic: 4, lines: 7 }),
+		fn({ file: "a.go", line: 60, name: "midB", cyclomatic: 4, lines: 11 }),
+		fn({ file: "a.go", line: 70, name: "topFn", cyclomatic: 8, lines: 22 }),
+		fn({ file: "a.go", line: 80, name: "lowB", cyclomatic: 3, lines: 12 }),
+		fn({ file: "a.go", line: 90, name: "lowA", cyclomatic: 3, lines: 6 }),
+		fn({ file: "a.go", line: 100, name: "dropMe", cyclomatic: 1, lines: 4 }),
+	];
+	const heavyFindings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: heavySlice }]);
+	assert.equal(heavyFindings.length, 1);
+	assert.match(
+		heavyFindings[0].message,
+		/total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; Allow-Slicing trailer cannot bypass — inline single-caller helpers or unify parallel structs\/methods to cut >= 15 cyclomatic points\)/,
+	);
+	assert.deepEqual(heavyFindings[0].details, [
+		"a.go:70 topFn (+8 cyc, 22 lines)",
+		"a.go:30 bigA (+6 cyc, 9 lines)",
+		"a.go:20 bigB (+6 cyc, 18 lines)",
+		"a.go:50 midA (+4 cyc, 7 lines)",
+		"a.go:60 midB (+4 cyc, 11 lines)",
+		"a.go:40 midC (+4 cyc, 14 lines)",
+		"a.go:90 lowA (+3 cyc, 6 lines)",
+		"a.go:80 lowB (+3 cyc, 12 lines)",
+	]);
 });
 
 test("diffs summaries, added directives, and function changes", () => {

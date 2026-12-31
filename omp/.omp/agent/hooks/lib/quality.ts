@@ -43,6 +43,7 @@ export interface FunctionMetric {
 	file: string;
 	name: string;
 	line: number;
+	lines?: number;
 	cyclomatic: number;
 	cognitive: number;
 	paramCount: number;
@@ -713,11 +714,24 @@ export function evaluateCombinedRefactorDelta(
 	}
 	const hardMax = maxRefactorCyclomaticDelta(totalCog);
 	if (totalCog < 0 && totalCyc > hardMax) {
+		const excess = totalCyc - hardMax;
+		const added = reports.flatMap(({ diff }) => diff.functions.added);
+		added.sort(
+			(a, b) =>
+				b.cyclomatic - a.cyclomatic ||
+				(a.lines ?? Number.MAX_SAFE_INTEGER) - (b.lines ?? Number.MAX_SAFE_INTEGER),
+		);
+		const details = added.slice(0, 8).map(fn =>
+			fn.lines !== undefined
+				? `${fn.file}:${fn.line} ${fn.name} (+${fn.cyclomatic} cyc, ${fn.lines} lines)`
+				: `${fn.file}:${fn.line} ${fn.name} (+${fn.cyclomatic} cyc)`,
+		);
 		findings.push({
 			pkg: label,
 			severity: "universal",
 			category: "slicing",
-			message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${hardMax} when total_cognitive drops ${totalCog}); consolidate single-caller guard wrappers and unify duplicate branches`,
+			message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${hardMax} when total_cognitive drops ${totalCog}; Allow-Slicing trailer cannot bypass — inline single-caller helpers or unify parallel structs/methods to cut >= ${excess} cyclomatic points)`,
+			...(details.length > 0 ? { details } : {}),
 		});
 	}
 	return findings;

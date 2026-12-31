@@ -18,6 +18,7 @@ import {
 	extractHighConfidenceAdvisories,
 	formatFindings,
 	makeQualityReport,
+	maxRefactorCyclomaticDelta,
 	parseGateMode,
 	rankAndCapAdvisories,
 	shouldBlock,
@@ -293,7 +294,8 @@ function checkSlicingPause(reports: Array<{ pkg: string; diff: QualityDelta }>):
 		totalCog += diff.delta.total_cognitive;
 	}
 	const softMax = softRefactorCyclomaticDelta(totalCog);
-	if (totalCog >= 0 || totalCyc <= softMax) return null;
+	const hardMax = maxRefactorCyclomaticDelta(totalCog);
+	if (totalCog >= 0 || totalCyc <= softMax || totalCyc > hardMax) return null;
 	return (
 		`${GATE_TAG} Micro-helper slicing check: total_cyclomatic grew +${totalCyc} (max +${softMax}) while total_cognitive dropped ${totalCog}.\n` +
 		`Consolidate single-caller micro-helpers and unify duplicate branches, or include "Allow-Slicing: <reason>" in the commit message.`

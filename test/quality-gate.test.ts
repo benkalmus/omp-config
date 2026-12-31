@@ -626,6 +626,92 @@ test("pauses once on missing tests and micro-helper slicing without re-pausing o
 	}
 });
 
+test("suppresses Allow-Slicing prompt above hard ceiling (+35 cyc / -39 cog) and pauses only in soft window (+16 cyc / -39 cog)", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/app\n\ngo 1.22\n",
+		"pkg/a/a.go": "package a\nfunc Run() {}\n",
+		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\n`,
+	});
+	try {
+		const baseFuncs = [
+			{ name: "Run", file: "pkg/a/a.go", line: 2, lines: 80, cyclomatic: 5, cognitive: 40, exported: true, param_count: 0 },
+		];
+		let curFuncs = [
+			{ name: "Run", file: "pkg/a/a.go", line: 2, lines: 15, cyclomatic: 4, cognitive: 1, exported: true, param_count: 0 },
+			...Array.from({ length: 9 }, (_, i) => ({
+				name: `helper${i}`,
+				file: "pkg/a/a.go",
+				line: 20 + i * 10,
+				lines: 6 + i,
+				cyclomatic: 4,
+				cognitive: 0,
+				exported: false,
+				param_count: 0,
+			})),
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => {
+				const isBase = args.some(a => a.includes("quality-rev-"));
+				return {
+					code: 0,
+					stdout: JSON.stringify(astReport({ functions: isBase ? baseFuncs : curFuncs })),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc Run() { _ = 1 }\n");
+		stageRepoFile(repo, "pkg/a/a_test.go", `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\nfunc TestRun2(t *testing.T) { Run() }\n`);
+
+		// Above hardMax (+35 cyc > +20 hardMax with -39 cog): universal hard block with added-function details, NO Allow-Slicing prompt.
+		const hardRes = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(hardRes?.block, true);
+		assert.match(hardRes?.reason ?? "", /Blocked git commit in "strict" mode/);
+		assert.match(
+			hardRes?.reason ?? "",
+			/\[universal\] pkg\/a: micro-helper slicing: total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; Allow-Slicing trailer cannot bypass — inline single-caller helpers or unify parallel structs\/methods to cut >= 15 cyclomatic points\)/,
+		);
+		assert.match(hardRes?.reason ?? "", /pkg\/a\/a\.go:20 helper0 \(\+4 cyc, 6 lines\)/);
+		assert.doesNotMatch(hardRes?.reason ?? "", /Micro-helper slicing check:/);
+		assert.doesNotMatch(hardRes?.reason ?? "", /or include "Allow-Slicing:/);
+
+		// Inside soft window (+16 cyc in (14, 20] with -39 cog): checkSlicingPause pauses once, and Allow-Slicing unblocks.
+		curFuncs = [
+			{ name: "Run", file: "pkg/a/a.go", line: 2, lines: 15, cyclomatic: 5, cognitive: 1, exported: true, param_count: 0 },
+			...Array.from({ length: 4 }, (_, i) => ({
+				name: `softHelper${i}`,
+				file: "pkg/a/a.go",
+				line: 20 + i * 10,
+				lines: 8,
+				cyclomatic: 4,
+				cognitive: 0,
+				exported: false,
+				param_count: 0,
+			})),
+		];
+		const softPause = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(softPause?.block, true);
+		assert.match(softPause?.reason ?? "", /Micro-helper slicing check: total_cyclomatic grew \+16 \(max \+14\) while total_cognitive dropped -39/);
+		assert.match(softPause?.reason ?? "", /or include "Allow-Slicing: <reason>" in the commit message/);
+
+		const softUnblocked = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Slicing: shared helpers across handlers'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(softUnblocked, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
 test("flags thin new Go package, over-exported symbols (pre-commit pause), and go.mod-scoped internal import fanout", async () => {
 	const repo = initRepo({
 		"go.mod": "module example.com/app\n\ngo 1.22\n",

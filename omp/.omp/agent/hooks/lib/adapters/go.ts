@@ -126,6 +126,7 @@ function mapReport(parsed: RawReport): QualityReport {
 		file: fn.file,
 		name: fn.name,
 		line: fn.line,
+		...(fn.lines !== undefined ? { lines: fn.lines } : {}),
 		cyclomatic: fn.cyclomatic ?? 0,
 		cognitive: fn.cognitive ?? 0,
 		paramCount: fn.param_count ?? 0,
