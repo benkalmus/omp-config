@@ -14,6 +14,7 @@ import {
 	type LanguageAdapter,
 } from "../lib/adapters.ts";
 import {
+	AnalysisError,
 	clusterAdvisoryDupFindings,
 	diffReports,
 	evaluateCombinedRefactorDelta,
@@ -104,8 +105,8 @@ function deadlineSkipFinding(pkg: string, checkName: string): GateFinding {
 	};
 }
 
-function isTimeoutErrorMessage(msg?: string): boolean {
-	return Boolean(msg && isExecTimeout(1, msg, 0, 0));
+function isSnapshotDeadlineError(msg?: string): boolean {
+	return msg === "snapshot timed out (commit gate deadline reached)";
 }
 
 interface CommitScope {
@@ -719,18 +720,20 @@ async function tryAnalyze(
 	pi: ExtensionAPI,
 	unit: TouchedUnit,
 	req: Parameters<LanguageAdapter["analyze"]>[1],
-): Promise<{ report?: Awaited<ReturnType<LanguageAdapter["analyze"]>>; error?: string }> {
+): Promise<{ report?: Awaited<ReturnType<LanguageAdapter["analyze"]>>; error?: string; timedOut?: boolean }> {
 	try {
 		const report = await unit.adapter.analyze(pi, req);
 		return { report };
 	} catch (err) {
-		return { error: err instanceof Error ? err.message : String(err) };
+		return {
+			error: err instanceof Error ? err.message : String(err),
+			timedOut: err instanceof AnalysisError ? err.timedOut : false,
+		};
 	}
 }
 
 function timeoutOrUniversalError(pkg: string, checkName: string, message: string, timedOut = false): GateFinding {
-	if (timedOut || isTimeoutErrorMessage(message)) return deadlineSkipFinding(pkg, checkName);
-	return { pkg, severity: "universal", message };
+	return timedOut ? deadlineSkipFinding(pkg, checkName) : { pkg, severity: "universal", message };
 }
 
 function downgradeAdvisory(
@@ -869,7 +872,7 @@ async function analyzeUnit(
 	);
 	if (current.error || !current.report) {
 		return {
-			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} analysis`, current.error ?? "current analyze failed")],
+			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} analysis`, current.error ?? "current analyze failed", current.timedOut)],
 			reports: [],
 			hasBaseTests: false,
 			baseTestFiles: [],
@@ -885,7 +888,7 @@ async function analyzeUnit(
 	);
 	if (base.error || !base.report) {
 		return {
-			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} base analysis`, base.error ?? "base analyze failed")],
+			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} base analysis`, base.error ?? "base analyze failed", base.timedOut)],
 			reports: [],
 			hasBaseTests: false,
 			baseTestFiles: [],
@@ -916,7 +919,7 @@ async function analyzeCommit(
 		currentSnapshot = await snapshotUnits(pi, scope.repoRoot, { kind: scope.source }, specs, scope.deadlineMs);
 	} catch (err) {
 		const detail = err instanceof Error ? err.message : String(err);
-		const findings = isTimeoutErrorMessage(detail)
+		const findings = isSnapshotDeadlineError(detail)
 			? [deadlineSkipFinding(".", "commit-snapshot")]
 			: units.map(unit => ({
 				pkg: unit.relDir,
@@ -1028,7 +1031,7 @@ async function execAstcheckJson<T>(
 		res = await pi.exec("astcheck", args, { cwd, timeout });
 	} catch (err) {
 		const error = err instanceof Error ? err.message : String(err);
-		return { error, timedOut: isExecTimeout(1, error, 0, 0) };
+		return { error, timedOut: isExecTimeout(-1, error, Date.now() - startedAt, timeout) };
 	}
 	const elapsedMs = Date.now() - startedAt;
 	if (res.code !== 0 || !res.stdout.trim()) {

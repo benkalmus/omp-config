@@ -27,8 +27,9 @@ export class AnalysisError extends Error {
 	readonly detail: string;
 	readonly exitCode?: number;
 	readonly command?: string;
+	readonly timedOut: boolean;
 
-	constructor(tool: string, detail: string, command?: string, exitCode?: number) {
+	constructor(tool: string, detail: string, command?: string, exitCode?: number, timedOut = false) {
 		const suffix = exitCode === undefined ? "" : ` exit=${exitCode}`;
 		const prefix = command ? `${tool} failed (${detail}; command=${command}${suffix})` : `${tool} failed (${detail})`;
 		super(prefix);
@@ -37,6 +38,7 @@ export class AnalysisError extends Error {
 		this.detail = detail;
 		this.command = command;
 		this.exitCode = exitCode;
+		this.timedOut = timedOut;
 	}
 }
 

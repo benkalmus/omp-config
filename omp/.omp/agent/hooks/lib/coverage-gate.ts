@@ -13,7 +13,7 @@ import {
 	type PrivateHelperSpan,
 	type RootTestCoverage,
 } from "./coverage-fanin.ts";
-import { isExecTimeout } from "./index-compile.ts";
+import { isExecTimeout, type IndexCompileScope } from "./index-compile.ts";
 import type { FunctionMetric, GateFinding, QualityDelta, RuleFinding } from "./quality.ts";
 import type { QualityReferenceConfig } from "./reference.ts";
 import { extractTestCases } from "./test-cases.ts";
@@ -38,10 +38,8 @@ const MIN_SUBTEST_REMAINING_MS = 6_000;
 const DIFF_COV_TIMEOUT_CAP_MS = 8_000;
 const LEAF_TEST_TIMEOUT_CAP_MS = 5_000;
 
-export interface CoverageGateScope {
-	repoRoot: string;
+export interface CoverageGateScope extends IndexCompileScope {
 	baseRev: string;
-	source: "index" | "worktree";
 	startedAtMs?: number;
 }
 
@@ -947,7 +945,8 @@ export async function collectCoverageGateFindings(
 	cfg: QualityReferenceConfig,
 ): Promise<CoverageGateResult> {
 	if (cfg.coverageGate === "off" || goPkgs.length === 0) return { findings: [], advisoryRules: [] };
-	const deadlineMs = (scope.startedAtMs ?? Date.now()) + COVERAGE_WALL_BUDGET_MS;
+	const fallbackDeadline = (scope.startedAtMs ?? Date.now()) + COVERAGE_WALL_BUDGET_MS;
+	const deadlineMs = scope.deadlineMs !== undefined ? Math.min(scope.deadlineMs, fallbackDeadline) : fallbackDeadline;
 	const remainingMs = () => deadlineMs - Date.now();
 	if (remainingMs() < MIN_DIFF_COV_REMAINING_MS) return { findings: [], advisoryRules: [] };
 	const modPath = readGoModulePath(scope.repoRoot);

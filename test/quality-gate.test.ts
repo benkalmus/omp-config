@@ -2208,3 +2208,118 @@ test("iter14-coverage-gate-skipped-on-static-block-or-exhausted-deadline", async
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("iter14-real-go-test-and-compile-failures-with-timeout-identifiers-hard-block", async () => {
+	const cases = [
+		{
+			name: "go-test-failure-named-TestRequestTimeout",
+			dirtyWorktree: false,
+			mockExec(cmd: string, args: string[]) {
+				if (cmd === "go" && args[0] === "test" && args.some(a => a.startsWith("-coverprofile="))) {
+					return { code: 1, stdout: "--- FAIL: TestRequestTimeout (0.01s)\nFAIL\texample.com/t/pkg\t0.012s\n", stderr: "" };
+				}
+				return undefined;
+			},
+			wantReason: /go test failed in touched package\(s\):[\s\S]*--- FAIL: TestRequestTimeout/,
+			forbidReason: /coverage-skipped|timed out/i,
+		},
+		{
+			name: "index-compile-undefined-timeoutMs",
+			dirtyWorktree: true,
+			mockExec(cmd: string, args: string[]) {
+				if (cmd === "go" && args[0] === "test" && args[1] === "-c") {
+					return { code: 2, stdout: "", stderr: "pkg/calc.go:2:12: undefined: timeoutMs\n" };
+				}
+				return undefined;
+			},
+			wantReason: /staged index snapshot fails to compile[\s\S]*undefined: timeoutMs/,
+			forbidReason: /index-compile-skipped|timed out/i,
+		},
+	];
+
+	for (const tc of cases) {
+		const repo = initRepo({
+			"go.mod": "module example.com/t\n\ngo 1.22\n",
+			".omp-quality.json": JSON.stringify({ coverageGate: "strict" }),
+			"pkg/calc.go": "package pkg\nfunc Add(a, b int) int {\n\tif a > 0 { return a + b }\n\treturn b\n}\n",
+			"pkg/calc_test.go": 'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal("bad") } }\n',
+		});
+		try {
+			stageRepoFile(repo, "pkg/calc.go", "package pkg\nfunc Add(a, b int) int {\n\tif a >= 0 { return a + b }\n\treturn b\n}\n");
+			stageRepoFile(
+				repo,
+				"pkg/calc_test.go",
+				'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal("bad") } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal("bad") } }\n',
+			);
+			if (tc.dirtyWorktree) {
+				writeRepoFile(repo, "pkg/calc.go", "package pkg\nfunc Add(a, b int) int { return a + b + 1 }\n");
+			}
+			const { pi, handlers } = makePi({
+				exec: tc.mockExec,
+				astcheck(args) {
+					const dir = args[1] ?? "";
+					const cog = dir.includes("quality-rev-") ? 2 : 3;
+					return {
+						code: 0,
+						stdout: JSON.stringify(astReport({
+							functions: [{ name: "Add", file: "calc.go", line: 2, cyclomatic: cog, cognitive: cog, exported: true, param_count: 2 }],
+						})),
+						stderr: "",
+					};
+				},
+			});
+			qualityGate(pi as never);
+			const res = (await handlers.get("tool_call")!(
+				{ toolName: "bash", input: { command: "git commit -m 'update Add' -m 'Allow-Test-Edit: test'" } },
+				{ cwd: repo, hasUI: false, ui: { notify() {} } },
+			)) as { block?: boolean; reason?: string };
+
+			assert.equal(res?.block, true, `${tc.name}: expected hard block, got=${JSON.stringify(res)}`);
+			assert.match(res?.reason ?? "", tc.wantReason, tc.name);
+			assert.doesNotMatch(res?.reason ?? "", tc.forbidReason, tc.name);
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+		}
+	}
+});
+
+test("iter14-snapshot-git-timeout-allows-commit-with-skipped-advisory", async () => {
+	const cases = [
+		{ name: "git-show-timeout", subcmd: "show" },
+		{ name: "git-ls-tree-timeout", subcmd: "ls-tree" },
+	];
+
+	for (const tc of cases) {
+		const repo = initRepo({
+			"go.mod": "module example.com/snaptout\n\ngo 1.22\n",
+			"pkg/a.go": "package pkg\n//nolint:gocyclo\nfunc Run(x int) int { return x }\n",
+			"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { _ = Run(1) }\n',
+		});
+		try {
+			stageRepoFile(repo, "pkg/a.go", "package pkg\n//nolint:gocyclo\nfunc Run(x int) int { return x + 1 }\n");
+			stageRepoFile(
+				repo,
+				"pkg/a_test.go",
+				'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { _ = Run(1) }\nfunc TestRun2(t *testing.T) { _ = Run(2) }\n',
+			);
+			const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+			const event = { toolName: "bash", input: { command: "git commit -m 'update Run' -m 'Allow-Test-Edit: test'" } };
+			const { pi, handlers } = makePi({
+				exec(cmd, args) {
+					if (cmd === "git" && args[0] === tc.subcmd) {
+						return { code: -1, stdout: "", stderr: "ETIMEDOUT" };
+					}
+					return undefined;
+				},
+			});
+			qualityGate(pi as never);
+			const pre = (await handlers.get("tool_call")!(event, ctx)) as { block?: boolean; reason?: string } | undefined;
+			const post = (await handlers.get("tool_result")!(event, ctx)) as { additionalContext?: string } | undefined;
+
+			assert.notEqual(pre?.block, true, `${tc.name}: expected snapshot timeout not to block, got=${JSON.stringify(pre)}`);
+			assert.match(post?.additionalContext ?? "", /skipped commit-snapshot \(commit gate deadline reached\)/, tc.name);
+		} finally {
+			rmSync(repo, { recursive: true, force: true });
+		}
+	}
+});

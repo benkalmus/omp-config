@@ -332,15 +332,20 @@ async function runPycheck(
 	const referenceRoot = req.referenceRoot ?? req.unitDir;
 	const unit = relative(referenceRoot, req.unitDir).replace(/\\/g, "/") || ".";
 	const analyzerTimeout = boundedDeadlineTimeout(req.deadlineMs, config.analysisTimeoutMs);
+	const execTimeout = analyzerTimeout + 1_000;
 	const args = pycheckArgs(referenceRoot, unit, req.fileFilter, { ...config, analysisTimeoutMs: analyzerTimeout });
+	const startedAt = Date.now();
 	let res;
 	try {
-		res = await pi.exec(resolveExecutable("pycheck") ?? "pycheck", args, { cwd: req.cwd, timeout: analyzerTimeout + 1_000 });
+		res = await pi.exec(resolveExecutable("pycheck") ?? "pycheck", args, { cwd: req.cwd, timeout: execTimeout });
 	} catch (err) {
-		throw new AnalysisError("pycheck", `missing executable; install or refresh pycheck with make install-tools in omp-config, or put $(go env GOPATH)/bin on PATH. ${err instanceof Error ? err.message : String(err)}`, "pycheck analyze");
+		const raw = err instanceof Error ? err.message : String(err);
+		const timedOut = isExecTimeout(-1, raw, Date.now() - startedAt, execTimeout);
+		throw new AnalysisError("pycheck", `missing executable; install or refresh pycheck with make install-tools in omp-config, or put $(go env GOPATH)/bin on PATH. ${raw}`, "pycheck analyze", undefined, timedOut);
 	}
 	if (res.code !== 0 || !res.stdout.trim()) {
-		throw new AnalysisError("pycheck", executableDetail(res), "pycheck analyze", res.code);
+		const detail = executableDetail(res);
+		throw new AnalysisError("pycheck", detail, "pycheck analyze", res.code, isExecTimeout(res.code, detail, Date.now() - startedAt, execTimeout));
 	}
 	return parsePycheckReport(res.stdout);
 }

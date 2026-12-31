@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { boundedDeadlineTimeout, remainingDeadlineMs, type SnapshotSettings } from "./adapters.ts";
+import { isExecTimeout } from "./index-compile.ts";
 
 const SNAPSHOT_CONCURRENCY = 16;
 const SNAPSHOT_GIT_CAP_MS = 10_000;
@@ -71,7 +72,7 @@ interface ExecResult {
 }
 
 function execError(err: unknown): ExecResult {
-	return { code: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
+	return { code: -1, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
 }
 
 async function execSnapshotGit(
@@ -84,11 +85,14 @@ async function execSnapshotGit(
 	if (remaining !== undefined && remaining <= 250) {
 		throw new Error("snapshot timed out (commit gate deadline reached)");
 	}
-	const opts =
-		deadlineMs === undefined
-			? { cwd: repoRoot }
-			: { cwd: repoRoot, timeout: boundedDeadlineTimeout(deadlineMs, SNAPSHOT_GIT_CAP_MS) };
-	return pi.exec("git", args, opts).catch(execError);
+	const timeout = deadlineMs === undefined ? 0 : boundedDeadlineTimeout(deadlineMs, SNAPSHOT_GIT_CAP_MS);
+	const opts = deadlineMs === undefined ? { cwd: repoRoot } : { cwd: repoRoot, timeout };
+	const startedAt = Date.now();
+	const res = await pi.exec("git", args, opts).catch(execError);
+	if (isExecTimeout(res.code, `${res.stderr}\n${res.stdout}`, Date.now() - startedAt, timeout)) {
+		throw new Error("snapshot timed out (commit gate deadline reached)");
+	}
+	return res;
 }
 
 async function verifyRev(pi: ExtensionAPI, repoRoot: string, rev: string, deadlineMs?: number): Promise<void> {
