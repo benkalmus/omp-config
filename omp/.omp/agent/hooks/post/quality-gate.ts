@@ -1725,6 +1725,9 @@ function partitionFindings(
 const HEADLESS_RETRY_FOOTER =
 	"Fix the blocking findings above and retry git commit (headless mode: do not stop uncommitted, do not present Option A/B/C choices, and do not ask for a waiver; combine small helper pairs into cohesive cyc<=9/cog<=14 helpers or unify duplicates across files until the gate passes, then commit now).";
 
+const HEADLESS_PAUSE_FOOTER =
+	"Headless mode (0 hard-blocking findings — 1-shot confirmation pause): address any valid item above, or re-run your commit command now (including any required Allow-*/No-Tests trailer named above; Advisory review items are already marked reviewed and pass immediately on retry). Do not stop with an uncommitted worktree.";
+
 function formatGateBlock(
 	mode: GateMode,
 	ctx: { hasUI: boolean },
@@ -1745,7 +1748,7 @@ function formatGateBlock(
 
 function formatPauseBlock(ctx: { hasUI: boolean }, combinedPause: string, hints: string): string {
 	if (ctx.hasUI) return `${combinedPause}${hints}`;
-	return `${combinedPause}${hints}\n${HEADLESS_RETRY_FOOTER}`;
+	return `${combinedPause}${hints}\n${HEADLESS_PAUSE_FOOTER}`;
 }
 
 async function readAmendHeadMessage(pi: ExtensionAPI, repoRoot: string, baseRev: string): Promise<string> {
