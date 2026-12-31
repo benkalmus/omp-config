@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import {
 	AdjudicatorCache,
 	OnnxWorkerDecisionClient,
 	adjudicateGuardReport,
 	adjudicateNewFindings,
+	adjudicatorUnavailableReason,
 	defaultAdjudicatorConfig,
 	parseAdjudicatorConfig,
 	redactCodeSecrets,
+	resolveBundledModelDir,
+	writeAdjudicatorModeConfig,
 	type AdjudicatorConfig,
 	type AdjudicatorProbabilities,
 	type AdjudicatorRequest,
@@ -380,6 +384,8 @@ test("adjudicator-broken-worker-exit-2-preserves-finding-and-logs-failure-withou
 });
 
 test("adjudicator-live-int8-onnx-worker-roundtrip", async () => {
+	const cfg = defaultAdjudicatorConfig();
+	if (adjudicatorUnavailableReason(cfg)) return;
 	const modelDir = resolveDefaultModelDir();
 	const onnxFile = join(modelDir, "adjudicator_int8.onnx");
 	assert.equal(existsSync(onnxFile), true, `expected quantized ONNX model at ${onnxFile}`);
@@ -446,5 +452,58 @@ test("adjudicator-supports-bash-shcheck-dup-code-spans", async () => {
 		assert.equal(kept.length, 0, "expected low-domain-logic shcheck repeated-guard advisory to be suppressed");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("adjudicator-disables-when-artifacts-missing", async () => {
+	const dir = makeTempWorkspace({
+		"a.go": "package p\nfunc funcA() int { return 1 }\n",
+		"b.go": "package p\nfunc funcB() int { return 2 }\n",
+	});
+	const emptyModelDir = mkdtempSync(join(tmpdir(), "adj-empty-model-"));
+	try {
+		const cfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress", modelDir: emptyModelDir };
+		assert.match(adjudicatorUnavailableReason(cfg) ?? "", /adjudicator model missing/);
+		const finding = makeDupFinding({ severity: "error", source: "astcheck:dup-code:parallel-method" });
+		const untouched = await adjudicateNewFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			cache: new AdjudicatorCache(),
+		});
+		assert.deepEqual(untouched, [finding]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(emptyModelDir, { recursive: true, force: true });
+	}
+});
+
+test("adjudicator-bundled-model-matches-manifest-sha256-and-config-helper-merges-cleanly", () => {
+	const bundledDir = resolveBundledModelDir();
+	assert.ok(bundledDir, "expected bundled tools/adjudicator/model directory");
+	const manifestPath = resolve(bundledDir, "../model-manifest.json");
+	const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+		onnx_sha256: string;
+		tokenizer_sha256: string;
+		calibration_sha256: string;
+	};
+	const sha256Of = (fileName: string) =>
+		createHash("sha256").update(readFileSync(join(bundledDir, fileName))).digest("hex");
+	assert.equal(sha256Of("adjudicator_int8.onnx"), manifest.onnx_sha256);
+	assert.equal(sha256Of("tokenizer.json"), manifest.tokenizer_sha256);
+	assert.equal(sha256Of("calibration.json"), manifest.calibration_sha256);
+	assert.equal(existsSync(join(bundledDir, "eval_summary.json")), false);
+
+	const repoDir = mkdtempSync(join(tmpdir(), "adj-cfg-"));
+	try {
+		writeFileSync(join(repoDir, ".omp-quality.json"), JSON.stringify({ dupInterfaces: false }, null, 2), "utf8");
+		const cfgPath = writeAdjudicatorModeConfig(repoDir, "suppress");
+		const merged = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
+		assert.equal(merged.dupInterfaces, false);
+		assert.deepEqual(merged.adjudicator, { mode: "suppress" });
+		writeAdjudicatorModeConfig(repoDir, "off");
+		const disabled = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
+		assert.deepEqual(disabled.adjudicator, { mode: "off" });
+	} finally {
+		rmSync(repoDir, { recursive: true, force: true });
 	}
 });

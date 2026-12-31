@@ -43,8 +43,18 @@ import {
 	type QualityReport,
 	type RuleFinding,
 } from "../lib/quality.ts";
-import { adjudicateNewFindings } from "../lib/adjudicator.ts";
-import { defaultReferenceConfig, parseReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
+import {
+	adjudicateNewFindings,
+	adjudicatorUnavailableReason,
+	writeAdjudicatorModeConfig,
+	type AdjudicatorMode,
+} from "../lib/adjudicator.ts";
+import {
+	defaultReferenceConfig,
+	loadReferenceConfig,
+	parseReferenceConfig,
+	type QualityReferenceConfig,
+} from "../lib/reference.ts";
 import { diffTestCases, extractTestCases, formatTestCaseDiff, type TestCaseEntry } from "../lib/test-cases.ts";
 import { isAdvisoryCategory } from "../lib/quality.ts";
 import {
@@ -1802,6 +1812,33 @@ async function resolveCommitContext(
 	return { scope: { repoRoot, baseRev, source, commitText }, listed };
 }
 
+function handleAdjudicatorCommand(
+	rawArgs: string,
+	ctx: { cwd: string; ui: { notify(msg: string, level?: "info" | "warning" | "error"): void } },
+): void {
+	const trimmed = rawArgs.trim().toLowerCase();
+	const ref = loadReferenceConfig(ctx.cwd);
+	if (!trimmed || trimmed === "status") {
+		const unavailable = adjudicatorUnavailableReason(ref.adjudicator);
+		const ready = unavailable ? `unavailable (${unavailable})` : "ready";
+		ctx.ui.notify(`${GATE_TAG} adjudicator mode=${ref.adjudicator.mode}, status=${ready}`, "info");
+		return;
+	}
+	if (trimmed !== "off" && trimmed !== "shadow" && trimmed !== "suppress") {
+		ctx.ui.notify(`${GATE_TAG} unknown adjudicator mode "${trimmed}". Use: suppress | shadow | off | status`, "error");
+		return;
+	}
+	const nextMode = trimmed as AdjudicatorMode;
+	process.env.OMP_ADJUDICATOR_MODE = nextMode;
+	const cfgPath = writeAdjudicatorModeConfig(ctx.cwd, nextMode);
+	const unavailable = adjudicatorUnavailableReason({ ...ref.adjudicator, mode: nextMode });
+	if (nextMode !== "off" && unavailable) {
+		ctx.ui.notify(`${GATE_TAG} saved adjudicator.mode="${nextMode}" in ${cfgPath}, but ${unavailable}`, "warning");
+		return;
+	}
+	ctx.ui.notify(`${GATE_TAG} adjudicator.mode="${nextMode}" active and saved in ${cfgPath}`, "info");
+}
+
 export default function qualityGate(pi: ExtensionAPI): void {
 	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE || process.env.OMP_GO_GATE_MODE || "") ?? "strict";
 	let pendingAdvisory: string | null = null;
@@ -1824,6 +1861,11 @@ export default function qualityGate(pi: ExtensionAPI): void {
 			mode = parsed;
 			ctx.ui.notify(`${GATE_TAG} mode set to ${mode}`, "info");
 		},
+	});
+
+	pi.registerCommand("adjudicator", {
+		description: "Configure ONNX dup-code adjudicator in .omp-quality.json: /adjudicator [suppress|shadow|off|status]",
+		handler: async (args, ctx) => handleAdjudicatorCommand(args, ctx),
 	});
 
 	pi.on("session_start", async () => {
