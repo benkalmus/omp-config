@@ -127,6 +127,25 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	assert.match(findings[0].message, /total_cognitive grew \(\+6, max \+5\)/);
 	assert.equal(shouldBlock("strict", findings), false);
 	assert.equal(shouldBlock("refactor", findings), true);
+
+	// Hard anti-slicing: total_cognitive < 0 and total_cyclomatic > 14 blocks in both strict and refactor modes.
+	const sliced = emptyDelta();
+	sliced.delta.total_cognitive = -6;
+	sliced.delta.total_cyclomatic = 15;
+	const slicingFindings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: sliced }]);
+	assert.equal(slicingFindings.length, 1);
+	assert.equal(slicingFindings[0].severity, "universal");
+	assert.equal(slicingFindings[0].category, "slicing");
+	assert.match(slicingFindings[0].message, /micro-helper slicing: total_cyclomatic grew \+15 \(hard max \+14 when total_cognitive drops -6\)/);
+	assert.equal(shouldBlock("strict", slicingFindings), true);
+	assert.equal(shouldBlock("refactor", slicingFindings), true);
+	assert.equal(shouldBlock("advisory", slicingFindings), false);
+
+	// Boundary: total_cyclomatic === 14 does not trigger hard anti-slicing.
+	const atLimit = emptyDelta();
+	atLimit.delta.total_cognitive = -6;
+	atLimit.delta.total_cyclomatic = 14;
+	assert.deepEqual(evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: atLimit }]), []);
 });
 
 test("diffs summaries, added directives, and function changes", () => {

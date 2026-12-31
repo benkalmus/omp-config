@@ -59,7 +59,7 @@ var (
 )
 
 func (g *pkgRuleGraph) findTestLayerRuleFindings(tests []testFuncInfo) []RuleFinding {
-	out := g.findDuplicateStandaloneTests(tests)
+	out := findDuplicateStandaloneTests(tests)
 	zeroCallee := indexZeroCalleeTests(tests)
 	for _, pf := range g.pkg.testFiles {
 		out = append(out, g.scanTestFileLayerRules(pf, zeroCallee)...)
@@ -145,7 +145,7 @@ func evalStandalonePair(t1, t2 testFuncInfo) (RuleFinding, bool) {
 	}, true
 }
 
-func (g *pkgRuleGraph) findDuplicateStandaloneTests(tests []testFuncInfo) []RuleFinding {
+func findDuplicateStandaloneTests(tests []testFuncInfo) []RuleFinding {
 	var standalone []testFuncInfo
 	for _, tf := range tests {
 		if !tf.isMatrix && len(tf.tokens) >= standaloneTestMinTokens {

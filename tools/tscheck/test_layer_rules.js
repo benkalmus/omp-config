@@ -539,10 +539,321 @@ function buildProdSymbolSets(modules, prodById, isTestFile) {
   return { prodClassIds, prodMethodNames };
 }
 
+function hasModifier(node, kind) {
+  return Boolean(node.modifiers && node.modifiers.some((m) => m.kind === kind));
+}
+
+function isNestedThisScope(node) {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isClassExpression(node)
+  );
+}
+
+function bodyUsesThis(body) {
+  let found = false;
+  const walk = (n) => {
+    if (found) return;
+    if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword) {
+      found = true;
+      return;
+    }
+    if (n !== body && isNestedThisScope(n)) return;
+    ts.forEachChild(n, walk);
+  };
+  walk(body);
+  return found;
+}
+
+function isPrivateNonStaticMethod(m) {
+  if (!ts.isMethodDeclaration(m) || !m.body || m.body.statements.length < 2) return false;
+  if (hasModifier(m, ts.SyntaxKind.StaticKeyword)) return false;
+  return ts.isPrivateIdentifier(m.name) || hasModifier(m, ts.SyntaxKind.PrivateKeyword);
+}
+
+function evalClassUnusedReceivers(cls, sf, file) {
+  if (cls.heritageClauses && cls.heritageClauses.length > 0) return [];
+  const clsName = cls.name ? cls.name.text : "<class>";
+  const out = [];
+  for (const m of cls.members) {
+    if (!isPrivateNonStaticMethod(m) || bodyUsesThis(m.body)) continue;
+    const sym = `${clsName}.${m.name.getText(sf)}`;
+    out.push({
+      file,
+      line: lineOf(m, sf),
+      rule: "unused-receiver",
+      message: `method ${sym} never uses receiver this; make it a plain function`,
+      source: "tscheck:unused-receiver",
+      severity: "error",
+      symbol: sym,
+      value: 1,
+    });
+  }
+  return out;
+}
+
+function collectUnusedReceivers(reportedModules, stripUnit, isTestFile) {
+  const out = [];
+  for (const mod of reportedModules) {
+    if (isTestFile(mod.relFile)) continue;
+    const sf = mod.sourceFile;
+    const file = stripUnit(mod.relFile);
+    const walk = (n) => {
+      if (ts.isClassDeclaration(n) || ts.isClassExpression(n)) {
+        out.push(...evalClassUnusedReceivers(n, sf, file));
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return out;
+}
+
+function isNestedFunctionNode(n) {
+  return (
+    ts.isFunctionDeclaration(n) ||
+    ts.isFunctionExpression(n) ||
+    ts.isArrowFunction(n) ||
+    ts.isMethodDeclaration(n) ||
+    ts.isClassDeclaration(n) ||
+    ts.isClassExpression(n)
+  );
+}
+
+function collectDirectReturns(body) {
+  const out = [];
+  const walk = (n) => {
+    if (n !== body && isNestedFunctionNode(n)) return;
+    if (ts.isReturnStatement(n)) {
+      out.push(n);
+      return;
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(body);
+  return out;
+}
+
+function isNullOrUndefinedExpr(expr, unwrapTsExpr) {
+  if (!expr) return true;
+  const u = unwrapTsExpr(expr);
+  return u.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(u) && u.text === "undefined");
+}
+
+function isNewErrorExpr(expr, unwrapTsExpr) {
+  if (!expr) return false;
+  const u = unwrapTsExpr(expr);
+  if (!ts.isNewExpression(u)) return false;
+  if (ts.isIdentifier(u.expression)) return u.expression.text.endsWith("Error");
+  if (ts.isPropertyAccessExpression(u.expression)) return u.expression.name.text.endsWith("Error");
+  return false;
+}
+
+function isErrorOrNullHelper(fn, unwrapTsExpr) {
+  const rets = collectDirectReturns(fn.body);
+  if (rets.length === 0) return false;
+  let sawErr = false;
+  for (const r of rets) {
+    if (isNewErrorExpr(r.expression, unwrapTsExpr)) sawErr = true;
+    else if (!isNullOrUndefinedExpr(r.expression, unwrapTsExpr)) return false;
+  }
+  return sawErr;
+}
+
+function isNullCompareOp(kind) {
+  return (
+    kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+    kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+    kind === ts.SyntaxKind.EqualsEqualsToken ||
+    kind === ts.SyntaxKind.ExclamationEqualsToken
+  );
+}
+
+function nullComparedCallName(bin, unwrapTsExpr) {
+  if (!isNullCompareOp(bin.operatorToken.kind)) return "";
+  let other = null;
+  if (isNullOrUndefinedExpr(bin.left, unwrapTsExpr)) other = unwrapTsExpr(bin.right);
+  else if (isNullOrUndefinedExpr(bin.right, unwrapTsExpr)) other = unwrapTsExpr(bin.left);
+  if (other && ts.isCallExpression(other) && ts.isIdentifier(other.expression)) {
+    return other.expression.text;
+  }
+  return "";
+}
+
+function isUnexportedFnDecl(stmt) {
+  return ts.isFunctionDeclaration(stmt) && Boolean(stmt.name && stmt.body) && !hasModifier(stmt, ts.SyntaxKind.ExportKeyword);
+}
+
+function indexErrorHelpers(modules, isTestFile, unwrapTsExpr) {
+  const helpers = new Set();
+  for (const mod of modules) {
+    if (isTestFile(mod.relFile)) continue;
+    for (const stmt of mod.sourceFile.statements) {
+      if (isUnexportedFnDecl(stmt) && isErrorOrNullHelper(stmt, unwrapTsExpr)) {
+        helpers.add(stmt.name.text);
+      }
+    }
+  }
+  return helpers;
+}
+
+function collectErrorAsPredicate(modules, reportedModules, stripUnit, deps) {
+  const helpers = indexErrorHelpers(modules, deps.isTestFile, deps.unwrapTsExpr);
+  if (helpers.size === 0) return [];
+  const out = [];
+  for (const mod of reportedModules) {
+    if (deps.isTestFile(mod.relFile)) continue;
+    const sf = mod.sourceFile;
+    const file = stripUnit(mod.relFile);
+    const walk = (n) => {
+      if (ts.isBinaryExpression(n)) {
+        const name = nullComparedCallName(n, deps.unwrapTsExpr);
+        if (name && helpers.has(name)) {
+          out.push({
+            file,
+            line: lineOf(n, sf),
+            rule: "error-as-predicate",
+            message: `call to error-returning helper ${name} used as boolean predicate (===/!== null|undefined), discarding constructed error; return/propagate the error or use a bool predicate`,
+            source: "tscheck:error-as-predicate",
+            severity: "error",
+            symbol: name,
+            value: 1,
+          });
+        }
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return out;
+}
+
+function returnsNonNullSlot0(fn, unwrapTsExpr) {
+  for (const ret of collectDirectReturns(fn.body)) {
+    if (isNullOrUndefinedExpr(ret.expression, unwrapTsExpr)) continue;
+    const u = unwrapTsExpr(ret.expression);
+    if (ts.isArrayLiteralExpression(u)) {
+      if (u.elements.length > 0 && !ts.isOmittedExpression(u.elements[0]) && !isNullOrUndefinedExpr(u.elements[0], unwrapTsExpr)) {
+        return true;
+      }
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function isIgnoredElem(elem) {
+  if (ts.isOmittedExpression(elem)) return true;
+  if (ts.isIdentifier(elem)) return elem.text === "_";
+  return ts.isBindingElement(elem) && ts.isIdentifier(elem.name) && elem.name.text === "_";
+}
+
+function isDiscardedSlot0Binding(lhs) {
+  if (ts.isIdentifier(lhs)) return lhs.text === "_";
+  if ((ts.isArrayBindingPattern(lhs) || ts.isArrayLiteralExpression(lhs)) && lhs.elements.length > 0) {
+    return isIgnoredElem(lhs.elements[0]);
+  }
+  return false;
+}
+
+function isCallDiscarded(call, unwrapTsExpr) {
+  const parent = call.parent;
+  if (!parent) return false;
+  if (ts.isExpressionStatement(parent) && unwrapTsExpr(parent.expression) === call) return true;
+  if (ts.isVariableDeclaration(parent) && parent.initializer && unwrapTsExpr(parent.initializer) === call) {
+    return isDiscardedSlot0Binding(parent.name);
+  }
+  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && unwrapTsExpr(parent.right) === call) {
+    return isDiscardedSlot0Binding(parent.left);
+  }
+  return false;
+}
+
+function isNonValueIdent(id) {
+  const p = id.parent;
+  if (!p) return false;
+  if (ts.isFunctionDeclaration(p) && p.name === id) return true;
+  if (ts.isPropertyAccessExpression(p) && p.name === id) return true;
+  if (ts.isPropertyAssignment(p) && p.name === id) return true;
+  if (ts.isImportSpecifier(p)) return true;
+  return false;
+}
+
+function collectModIgnoredCandidates(mod, prod, file, counts, raw, unwrapTsExpr) {
+  const sf = mod.sourceFile;
+  for (const stmt of sf.statements) {
+    if (!ts.isFunctionDeclaration(stmt) || !stmt.name || !stmt.body) continue;
+    const name = stmt.name.text;
+    counts.set(name, (counts.get(name) || 0) + 1);
+    if (prod && isUnexportedFnDecl(stmt) && returnsNonNullSlot0(stmt, unwrapTsExpr)) {
+      raw.push({ file, line: lineOf(stmt, sf), name, usedAsValue: false, totalCalls: 0, discardedCalls: 0 });
+    }
+  }
+}
+
+function indexTsIgnoredCandidates(modules, stripUnit, deps) {
+  const counts = new Map();
+  const raw = [];
+  for (const mod of modules) {
+    collectModIgnoredCandidates(mod, !deps.isTestFile(mod.relFile), stripUnit(mod.relFile), counts, raw, deps.unwrapTsExpr);
+  }
+  const cands = new Map();
+  for (const item of raw) {
+    if (counts.get(item.name) === 1) cands.set(item.name, item);
+  }
+  return cands;
+}
+
+function scanTsIgnoredMod(sf, cands, unwrapTsExpr) {
+  const walk = (n) => {
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && cands.has(n.expression.text)) {
+      const st = cands.get(n.expression.text);
+      st.totalCalls += 1;
+      if (isCallDiscarded(n, unwrapTsExpr)) st.discardedCalls += 1;
+    } else if (ts.isIdentifier(n) && cands.has(n.text) && !isNonValueIdent(n)) {
+      const isCallFun = ts.isCallExpression(n.parent) && n.parent.expression === n;
+      if (!isCallFun) cands.get(n.text).usedAsValue = true;
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(sf);
+}
+
+function collectIgnoredReturns(modules, reportedProd, stripUnit, deps) {
+  const cands = indexTsIgnoredCandidates(modules, stripUnit, deps);
+  if (cands.size === 0) return [];
+  for (const mod of modules) scanTsIgnoredMod(mod.sourceFile, cands, deps.unwrapTsExpr);
+  const out = [];
+  for (const st of cands.values()) {
+    if (!reportedProd.has(st.file) || st.usedAsValue || st.totalCalls < 1 || st.discardedCalls !== st.totalCalls) continue;
+    out.push({
+      file: st.file,
+      line: st.line,
+      rule: "ignored-return",
+      message: `return value of ${st.name} is discarded at all ${st.totalCalls} call site(s); remove the unused return value`,
+      source: "tscheck:ignored-return",
+      severity: "error",
+      symbol: st.name,
+      value: st.totalCalls,
+    });
+  }
+  return out;
+}
+
 function collectIter2RuleFindings(analysis, deps) {
   const { modules, reportedModules, allFunctions, corpus, stripUnit } = analysis;
   const reportedAll = new Set(reportedModules.map((m) => stripUnit(m.relFile)));
-  const findings = [...collectHardcodedPaths(reportedModules, stripUnit, deps)];
+  const reportedProd = new Set(reportedModules.filter((m) => !deps.isTestFile(m.relFile)).map((m) => stripUnit(m.relFile)));
+  const findings = [
+    ...collectHardcodedPaths(reportedModules, stripUnit, deps),
+    ...collectUnusedReceivers(reportedModules, stripUnit, deps.isTestFile),
+    ...collectErrorAsPredicate(modules, reportedModules, stripUnit, deps),
+    ...collectIgnoredReturns(modules, reportedProd, stripUnit, deps),
+  ];
   const testMods = modules.filter((m) => deps.isTestFile(m.relFile));
   if (testMods.length === 0) return findings;
   const graph = deps.buildTsProdCallGraph(allFunctions);

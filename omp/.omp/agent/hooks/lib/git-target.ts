@@ -6,6 +6,7 @@ const GIT_VAL = `(?:"[^"]*"|'[^']*'|[^\\s"'])+`;
 const GIT_OPT = `(?:-[Cc]\\s+${GIT_VAL}|--(?:git-dir|work-tree|namespace)\\s+${GIT_VAL}|--[\\w-]+(?:=${GIT_VAL})?|-[A-Za-z])`;
 const GIT_COMMIT_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*commit(?=\\s|$)`);
 const GIT_COMMIT_ALL_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*commit\\b[^\\n&|;]*(?:\\s-[a-zA-Z]*a[a-zA-Z]*\\b|\\s--all\\b)`);
+const GIT_COMMIT_ARGS_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*commit\\b([^\\n&|;]*)`);
 const GIT_ADD_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*add(?=\\s|$)`);
 const EVAL_COMMIT_RE = new RegExp(`\\.commit\\s*\\(|["']git["']\\s*,[^\\n\\]]*["']commit["']|\\bgit\\s+(?:${GIT_OPT}\\s+)*commit(?=\\s|$)`);
 const CD_CMD_RE = /(?:^|(?:&&|;|\n)\s*)cd\s+(?:-[LPe@]+\s+)*(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))(?=\s*(?:&&|;|\n))/g;
@@ -33,6 +34,16 @@ export function isGitCommitCommand(toolName: string, input: unknown): boolean {
 		return EVAL_COMMIT_RE.test(String(input.code ?? ""));
 	}
 	return false;
+}
+
+export function isAmendWithoutMessage(toolName: string, input: unknown): boolean {
+	const cmd = bashCommandInput(toolName, input);
+	if (!cmd) return false;
+	const match = GIT_COMMIT_ARGS_RE.exec(cmd);
+	if (!match) return false;
+	const args = match[1] ?? "";
+	if (!/(?:^|\s)--amend(?=\s|$)/.test(args)) return false;
+	return !/(?:^|\s)(?:-[a-zA-Z]*[mF]|--(?:message|file)(?:=|\s|$))/.test(args);
 }
 
 function bashCommandInput(toolName: string, input: unknown): string | null {

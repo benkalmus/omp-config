@@ -4,10 +4,12 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import toolLoopGuard, {
 	IDENTICAL_CALL_LIMIT,
 	MAX_LOOP_RECOVERIES,
+	MULTI_FILE_EDIT_STREAK_LIMIT,
 	READ_STREAK_DISCOVERY_LIMIT,
 	READ_STREAK_IMPL_LIMIT,
 	RECOVERY_MARKER,
 	UNCHANGED_RESULT_LIMIT,
+	UNVERIFIED_EDIT_STREAK_LIMIT,
 	createGuardState,
 	isReadOnlyToolCall,
 	observeToolResult,
@@ -804,4 +806,90 @@ test("headless main sessions steer up to MAX_LOOP_RECOVERIES then abort and rese
 	assert.match(runaway.reason ?? "", /Runaway tool-call loop/);
 	assert.equal(h.aborted.length, 1);
 	assert.equal(await onToolCall({ toolName: "bash", input }, h.ctx), undefined);
+});
+
+test("nudges on unverified code edit streaks and resets on bash or eval verification", () => {
+	const state = createGuardState();
+
+	// Non-code edits and failed edits do not increment editStreak.
+	for (let i = 1; i <= 4; i += 1) {
+		const md = observeToolResult(state, {
+			toolName: "edit",
+			input: { path: `docs/note${i}.md`, input: `change ${i}` },
+			content: [{ type: "text", text: "ok" }],
+			isError: false,
+		});
+		assert.equal(md.nudge, undefined);
+	}
+	const failedEdit = observeToolResult(state, {
+		toolName: "edit",
+		input: { path: "pkg/a.go", input: "bad" },
+		content: [{ type: "text", text: "failed" }],
+		isError: true,
+	});
+	assert.equal(failedEdit.nudge, undefined);
+
+	// 6 edits across 3 code files triggers MULTI_FILE_EDIT_STREAK_LIMIT.
+	const files = ["pkg/a.go", "pkg/b.go", "pkg/c.go"];
+	for (let i = 1; i < MULTI_FILE_EDIT_STREAK_LIMIT; i += 1) {
+		const res = observeToolResult(state, {
+			toolName: i % 2 === 0 ? "write" : "edit",
+			input: { path: files[(i - 1) % files.length], content: `v${i}` },
+			content: [{ type: "text", text: `ok ${i}` }],
+			isError: false,
+		});
+		assert.equal(res.stop, false);
+		assert.equal(res.nudge, undefined);
+	}
+	const multiNudge = observeToolResult(state, {
+		toolName: "edit",
+		input: { path: "./pkg/c.go", content: "v6" },
+		content: [{ type: "text", text: "ok 6" }],
+		isError: false,
+	});
+	assert.equal(multiNudge.stop, false);
+	assert.match(multiNudge.nudge ?? "", /6 code edits across 3 file\(s\) without compiling or running tests/);
+
+	// Verification via bash resets the streak.
+	const verifyBash = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test ./pkg/..." },
+		content: [{ type: "text", text: "ok" }],
+		isError: false,
+	});
+	assert.equal(verifyBash.nudge, undefined);
+
+	// 8 edits across 2 code files does not trigger at 6, triggers at UNVERIFIED_EDIT_STREAK_LIMIT (8).
+	for (let i = 1; i < UNVERIFIED_EDIT_STREAK_LIMIT; i += 1) {
+		const res = observeToolResult(state, {
+			toolName: "edit",
+			input: { path: i % 2 === 0 ? "src/a.ts" : "src/b.ts", content: `s${i}` },
+			content: [{ type: "text", text: `ok ${i}` }],
+			isError: false,
+		});
+		assert.equal(res.nudge, undefined);
+	}
+	const streakNudge = observeToolResult(state, {
+		toolName: "edit",
+		input: { path: "src/a.ts", content: "s8" },
+		content: [{ type: "text", text: "ok 8" }],
+		isError: false,
+	});
+	assert.equal(streakNudge.stop, false);
+	assert.match(streakNudge.nudge ?? "", /8 code edits across 2 file\(s\) without compiling or running tests/);
+
+	// Verification via eval resets the streak as well.
+	observeToolResult(state, {
+		toolName: "eval",
+		input: { code: "await sh('npm run typecheck')" },
+		content: [{ type: "text", text: "ok" }],
+		isError: false,
+	});
+	const postReset = observeToolResult(state, {
+		toolName: "edit",
+		input: { path: "src/a.ts", content: "s9" },
+		content: [{ type: "text", text: "ok 9" }],
+		isError: false,
+	});
+	assert.equal(postReset.nudge, undefined);
 });

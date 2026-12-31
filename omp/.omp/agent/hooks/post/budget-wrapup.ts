@@ -2,14 +2,42 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const WRAPUP_TAG = "[budget-wrapup]";
 const CHECKPOINTS = [25, 50, 75, 90] as const;
+const TIME_CHECKPOINTS = [50, 75, 88] as const;
 
 export interface WrapupState {
 	sessionId: string;
 	budgetTokens: number;
+	budgetTimeSec?: number;
 	usedTokens: number;
 	startedAtMs: number;
 	fired: Set<number>;
+	firedTime?: Set<number>;
 	pendingNotice: string | null;
+}
+
+function parsePositiveSec(raw: string | undefined): number {
+	if (!raw) return 0;
+	const value = Number(raw.trim());
+	return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+export function parseWallBudgetSec(
+	argv: readonly string[] = process.argv,
+	env: Readonly<Record<string, string | undefined>> = process.env,
+): number {
+	const fromEnv = parsePositiveSec(env.OMP_WRAPUP_MAX_TIME_SEC);
+	if (fromEnv > 0) return fromEnv;
+	for (let i = 0; i < argv.length; i += 1) {
+		const arg = argv[i];
+		if (arg === "--max-time") {
+			const next = parsePositiveSec(argv[i + 1]);
+			if (next > 0) return next;
+		} else if (arg.startsWith("--max-time=")) {
+			const inline = parsePositiveSec(arg.slice("--max-time=".length));
+			if (inline > 0) return inline;
+		}
+	}
+	return 0;
 }
 
 export function parseTokenBudget(raw: string): number | null {
@@ -57,7 +85,13 @@ function checkpointGuidance(pct: number): string {
 	return "Finalize now: finish verification, commit/amend cleanly, and deliver.";
 }
 
-export function checkMilestones(state: WrapupState, nowMs: number): string | null {
+function timeCheckpointGuidance(pct: number): string {
+	if (pct === 50) return "Finish your current slice and run a fast scoped compile/test check soon.";
+	if (pct === 75) return "Stop expanding scope: compile, run scoped tests, and commit your working change now.";
+	return "Urgent: run final verification and git commit immediately before the time limit.";
+}
+
+function checkTokenMilestone(state: WrapupState, nowMs: number): string | null {
 	if (state.budgetTokens <= 0) return null;
 	const pct = (state.usedTokens / state.budgetTokens) * 100;
 	let highestNew: number | null = null;
@@ -72,13 +106,58 @@ export function checkMilestones(state: WrapupState, nowMs: number): string | nul
 	return `${WRAPUP_TAG} ${highestNew}% token checkpoint (${formatTokens(state.usedTokens)}/${formatTokens(state.budgetTokens)}, ${elapsedSec}s elapsed). ${checkpointGuidance(highestNew)}`;
 }
 
+function checkTimeMilestone(state: WrapupState, nowMs: number): string | null {
+	const budgetTimeSec = state.budgetTimeSec ?? 0;
+	if (budgetTimeSec <= 0) return null;
+	const firedTime = state.firedTime ?? (state.firedTime = new Set<number>());
+	const elapsedSec = Math.max(0, (nowMs - state.startedAtMs) / 1000);
+	const timePct = (elapsedSec / budgetTimeSec) * 100;
+	let highestNew: number | null = null;
+	for (const mark of TIME_CHECKPOINTS) {
+		if (timePct >= mark && !firedTime.has(mark)) {
+			firedTime.add(mark);
+			highestNew = mark;
+		}
+	}
+	if (highestNew === null) return null;
+	return `${WRAPUP_TAG} ${highestNew}% time checkpoint (${Math.round(elapsedSec)}s/${budgetTimeSec}s elapsed). ${timeCheckpointGuidance(highestNew)}`;
+}
+
+export function checkMilestones(state: WrapupState, nowMs: number): string | null {
+	const notices: string[] = [];
+	const tokenNotice = checkTokenMilestone(state, nowMs);
+	if (tokenNotice) notices.push(tokenNotice);
+	const timeNotice = checkTimeMilestone(state, nowMs);
+	if (timeNotice) notices.push(timeNotice);
+	return notices.length > 0 ? notices.join("\n") : null;
+}
+
+function formatWrapupStatus(state: WrapupState, nowMs: number): string {
+	const elapsedSec = Math.max(0, Math.round((nowMs - state.startedAtMs) / 1000));
+	const parts: string[] = [];
+	if (state.budgetTokens > 0) {
+		const pct = ((state.usedTokens / state.budgetTokens) * 100).toFixed(1);
+		const fired = [...state.fired].sort((a, b) => a - b).join(",") || "none";
+		parts.push(`${formatTokens(state.usedTokens)}/${formatTokens(state.budgetTokens)} (${pct}%, ${elapsedSec}s, fired=[${fired}])`);
+	}
+	const budgetTimeSec = state.budgetTimeSec ?? 0;
+	if (budgetTimeSec > 0) {
+		const timePct = ((elapsedSec / budgetTimeSec) * 100).toFixed(1);
+		const firedTime = [...(state.firedTime ?? [])].sort((a, b) => a - b).join(",") || "none";
+		parts.push(`time ${elapsedSec}s/${budgetTimeSec}s (${timePct}%, fired=[${firedTime}])`);
+	}
+	return `${WRAPUP_TAG} ${parts.join("; ")}`;
+}
+
 export default function budgetWrapup(pi: ExtensionAPI): void {
 	const state: WrapupState = {
 		sessionId: "",
 		budgetTokens: 0,
+		budgetTimeSec: parseWallBudgetSec(),
 		usedTokens: 0,
 		startedAtMs: Date.now(),
 		fired: new Set<number>(),
+		firedTime: new Set<number>(),
 		pendingNotice: null,
 	};
 
@@ -87,6 +166,7 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 		state.usedTokens = 0;
 		state.startedAtMs = Date.now();
 		state.fired.clear();
+		state.firedTime?.clear();
 		state.pendingNotice = null;
 	};
 
@@ -96,23 +176,19 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 			const arg = String(args ?? "").trim().toLowerCase() || "status";
 			if (arg === "off") {
 				state.budgetTokens = 0;
+				state.budgetTimeSec = 0;
 				state.fired.clear();
+				state.firedTime?.clear();
 				state.pendingNotice = null;
 				ctx.ui.notify(`${WRAPUP_TAG} Disabled (free-cooking / /goal mode uninterrupted).`, "info");
 				return;
 			}
 			if (arg === "status") {
-				if (state.budgetTokens <= 0) {
+				if (state.budgetTokens <= 0 && (state.budgetTimeSec ?? 0) <= 0) {
 					ctx.ui.notify(`${WRAPUP_TAG} off (used=${formatTokens(state.usedTokens)})`, "info");
 					return;
 				}
-				const pct = ((state.usedTokens / state.budgetTokens) * 100).toFixed(1);
-				const elapsedSec = Math.max(0, Math.round((Date.now() - state.startedAtMs) / 1000));
-				const fired = [...state.fired].sort((a, b) => a - b).join(",") || "none";
-				ctx.ui.notify(
-					`${WRAPUP_TAG} ${formatTokens(state.usedTokens)}/${formatTokens(state.budgetTokens)} (${pct}%, ${elapsedSec}s, fired=[${fired}])`,
-					"info",
-				);
+				ctx.ui.notify(formatWrapupStatus(state, Date.now()), "info");
 				return;
 			}
 			const parsed = parseTokenBudget(arg);
@@ -148,8 +224,9 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 	});
 
 	pi.on("tool_result", (_event, ctx) => {
-		if (ctx.agent?.kind === "sub" || !state.pendingNotice) return;
-		const notice = state.pendingNotice;
+		if (ctx.agent?.kind === "sub") return;
+		const notice = state.pendingNotice ?? checkMilestones(state, Date.now());
+		if (!notice) return;
 		state.pendingNotice = null;
 		return { additionalContext: notice };
 	});

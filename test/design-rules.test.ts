@@ -62,13 +62,14 @@ class _AmberBag:
     f1: int; f2: int; f3: int; f4: int; f5: int; f6: int; f7: int; f8: int; f9: int
 
 class _Svc:
+    base: int = 1
     def _bound(self, x: str, only_id: bool) -> int:
         if only_id:
-            return 1
+            return self.base
         return 0
     def _kwflag(self, x: str, *, strict: bool) -> int:
         if strict:
-            return 1
+            return self.base
         return 0
     def run(self, k: str) -> int:
         self._bound(k, True)
@@ -142,7 +143,7 @@ function checkPresent(val: unknown, err: Error): Error | null {
 	return err;
 }
 export function run(kind: string): number {
-	checkPresent(kind, new Error("eager"));
+	if (checkPresent(kind, new Error("eager"))) return -1;
 	return checkMode(kind, true) + checkMode(kind, false) + onlyImpl.fetch();
 }
 `,

@@ -7,10 +7,15 @@ export const MAX_LOOP_RECOVERIES = 10;
 export const OBSERVATION_WINDOW = 20;
 export const READ_STREAK_DISCOVERY_LIMIT = 18;
 export const READ_STREAK_IMPL_LIMIT = 12;
+export const UNVERIFIED_EDIT_STREAK_LIMIT = 8;
+export const MULTI_FILE_EDIT_STREAK_LIMIT = 6;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
 const MUTATING_FILE_TOOLS: Record<string, boolean> = { edit: true, write: true };
+const CODE_FILE_EXT_RE = /\.(?:go|py|tsx?|jsx?|mjs|cjs|rs)$/i;
+const VERIFY_CMD_RE =
+	/\b(?:go\s+(?:build|test|vet)|pytest|pyright|ruff|mypy|tsc|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:build|test|check|lint|typecheck))|cargo\s+(?:check|build|test)|make\s+(?:test|check|build|lint))\b/;
 const READONLY_TOOLS = new Set(["read", "grep", "glob", "find", "lsp", "ast_grep"]);
 const READONLY_BASH_CMDS = new Set([
 	"find", "fd", "rg", "grep", "ls", "ag", "ack",
@@ -42,6 +47,8 @@ interface GuardState {
 	pendingRecovery: string | null;
 	readStreak: number;
 	hasEdited: boolean;
+	editStreak: number;
+	editedFiles: Set<string>;
 }
 
 interface ToolObservation {
@@ -78,6 +85,8 @@ export function createGuardState(): GuardState {
 		pendingRecovery: null,
 		readStreak: 0,
 		hasEdited: false,
+		editStreak: 0,
+		editedFiles: new Set(),
 	};
 }
 
@@ -89,6 +98,8 @@ function resetRunState(state: GuardState): void {
 	state.pendingRecovery = null;
 	state.readStreak = 0;
 	state.hasEdited = false;
+	state.editStreak = 0;
+	state.editedFiles.clear();
 }
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
@@ -206,6 +217,35 @@ function updateReadStreak(state: GuardState, observation: ToolObservation): stri
 	return `${GUARD_TAG} You have run ${state.readStreak} consecutive read-only calls. Pause and reason about your plan: choose your next concrete edit or verification step, or keep exploring if you still need specific context.`;
 }
 
+function editedCodePathOf(input: unknown): string | null {
+	if (!input || typeof input !== "object" || !("path" in input) || typeof input.path !== "string") return null;
+	const normalized = input.path.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+	return CODE_FILE_EXT_RE.test(normalized) ? normalized : null;
+}
+
+function isVerificationToolCall(toolName: string, input: unknown): boolean {
+	if (toolName === "bash") return VERIFY_CMD_RE.test(bashCommandOf(input));
+	if (toolName !== "eval" || !input || typeof input !== "object" || !("code" in input)) return false;
+	return typeof input.code === "string" && VERIFY_CMD_RE.test(input.code);
+}
+
+function updateEditStreak(state: GuardState, observation: ToolObservation): string | undefined {
+	if (isVerificationToolCall(observation.toolName, observation.input)) {
+		state.editStreak = 0;
+		state.editedFiles.clear();
+		return undefined;
+	}
+	if (observation.isError || !MUTATING_FILE_TOOLS[observation.toolName]) return undefined;
+	const codePath = editedCodePathOf(observation.input);
+	if (!codePath) return undefined;
+	state.editStreak += 1;
+	state.editedFiles.add(codePath);
+	const multiFileHit = state.editStreak === MULTI_FILE_EDIT_STREAK_LIMIT && state.editedFiles.size >= 3;
+	const streakHit = state.editStreak > 0 && state.editStreak % UNVERIFIED_EDIT_STREAK_LIMIT === 0;
+	if (!multiFileHit && !streakHit) return undefined;
+	return `${GUARD_TAG} You have made ${state.editStreak} code edits across ${state.editedFiles.size} file(s) without compiling or running tests. Run a fast scoped build/typecheck/test check on your current slice before editing further.`;
+}
+
 // bashFamilyKey returns the executable of the first command segment that is neither a `cd` nor an assignment, so a `cd repo && cmd` prefix does not hide the command head.
 function bashFamilyKey(input: unknown): string {
 	const cmd = bashCommandOf(input).replace(HARMLESS_REDIR_RE, " ").trim();
@@ -316,7 +356,9 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 		state.readStreak = 0;
 		return loop;
 	}
-	const nudge = updateReadStreak(state, observation);
+	const readNudge = updateReadStreak(state, observation);
+	const editNudge = updateEditStreak(state, observation);
+	const nudge = readNudge ?? editNudge;
 	return nudge ? { stop: false, nudge } : loop;
 }
 

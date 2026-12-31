@@ -185,6 +185,7 @@ const GUARD_MAX_PARAMS = 6;
 const HOTSPOT_COGNITIVE = 15;
 const HOTSPOT_CYCLOMATIC = 15;
 const REFACTOR_MAX_COGNITIVE_DELTA = 5;
+const HARD_MAX_SLICING_CYCLOMATIC_DELTA = 14;
 const DEFAULT_MAX_FILE_COGNITIVE = 120;
 const DEFAULT_SPLIT_FILE_COGNITIVE = 60;
 const SPLIT_FILE_MAX_LINES = 450;
@@ -685,21 +686,32 @@ export function evaluateCombinedRefactorDelta(
 ): GateFinding[] {
 	if (reports.length === 0) return [];
 	let totalCog = 0;
+	let totalCyc = 0;
 	for (const { diff } of reports) {
 		totalCog += diff.delta.total_cognitive;
+		totalCyc += diff.delta.total_cyclomatic;
 	}
-	if (totalCog <= REFACTOR_MAX_COGNITIVE_DELTA) return [];
 	const label = reports.length === 1 ? reports[0].pkg : `combined (${reports.length} pkgs)`;
-	return [
-		{
+	const findings: GateFinding[] = [];
+	if (totalCog > REFACTOR_MAX_COGNITIVE_DELTA) {
+		findings.push({
 			pkg: label,
 			severity: "refactor",
 			message: `total_cognitive grew (+${totalCog}, max +${REFACTOR_MAX_COGNITIVE_DELTA})`,
 			details: reports
 				.filter(({ diff }) => diff.delta.total_cognitive > 0)
 				.map(({ pkg, diff }) => `${pkg}: +${diff.delta.total_cognitive} cognitive-complexity point(s)`),
-		},
-	];
+		});
+	}
+	if (totalCog < 0 && totalCyc > HARD_MAX_SLICING_CYCLOMATIC_DELTA) {
+		findings.push({
+			pkg: label,
+			severity: "universal",
+			category: "slicing",
+			message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${HARD_MAX_SLICING_CYCLOMATIC_DELTA} when total_cognitive drops ${totalCog}); consolidate single-caller guard wrappers and unify duplicate branches`,
+		});
+	}
+	return findings;
 }
 
 export function guardViolations(

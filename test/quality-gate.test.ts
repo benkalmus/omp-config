@@ -573,26 +573,23 @@ test("pauses once on missing tests and micro-helper slicing without re-pausing o
 		);
 		assert.equal(retryFeat, undefined);
 
-		// 2) Refactor slicing diff (cyc +20, cog -6) WITH test file: pauses once for slicing, NOT missing tests.
-		curFuncs = Array.from({ length: 5 }, (_, i) => ({
-			name: `h${i}`,
-			file: "pkg/a/a.go",
-			line: 2 + i * 5,
-			cyclomatic: 5,
-			cognitive: i === 0 ? 4 : 0,
-			exported: false,
-			param_count: 0,
-		}));
+		// 2) Soft refactor slicing diff (cyc +12, cog -6 -> in +10..+14 band) WITH test file: pauses for Allow-Slicing.
+		curFuncs = [
+			{ name: "h0", file: "pkg/a/a.go", line: 2, cyclomatic: 5, cognitive: 4, exported: false, param_count: 0 },
+			{ name: "h1", file: "pkg/a/a.go", line: 7, cyclomatic: 4, cognitive: 0, exported: false, param_count: 0 },
+			{ name: "h2", file: "pkg/a/a.go", line: 12, cyclomatic: 4, cognitive: 0, exported: false, param_count: 0 },
+			{ name: "h3", file: "pkg/a/a.go", line: 17, cyclomatic: 4, cognitive: 0, exported: false, param_count: 0 },
+		];
 		stageRepoFile(repo, "pkg/a/a_test.go", `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\nfunc TestRun2(t *testing.T) { Run() }\n`);
 		const slicePause = (await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		)) as { block?: boolean; reason?: string };
 		assert.equal(slicePause?.block, true);
-		assert.match(slicePause?.reason ?? "", /Micro-helper slicing check:/);
+		assert.match(slicePause?.reason ?? "", /Micro-helper slicing check:.*max \+9/);
 		assert.doesNotMatch(slicePause?.reason ?? "", /Missing-test check/);
 
-		// 3) Explicit Allow-Slicing trailer passes via both bash and eval d.commit(...).
+		// 3) Explicit Allow-Slicing trailer passes soft slicing via both bash and eval d.commit(...).
 		const withEvalTrailer = await toolCall(
 			{ toolName: "eval", input: { code: `await d.commit("refactor", ["Allow-Slicing: helpers shared across handlers"])` } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
@@ -603,6 +600,24 @@ test("pauses once on missing tests and micro-helper slicing without re-pausing o
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		);
 		assert.equal(withSliceTrailer, undefined);
+
+		// 4) Hard refactor slicing diff (cyc +20 > +14, cog -6): hard-blocked even with Allow-Slicing trailer.
+		curFuncs = Array.from({ length: 5 }, (_, i) => ({
+			name: `h${i}`,
+			file: "pkg/a/a.go",
+			line: 2 + i * 5,
+			cyclomatic: 5,
+			cognitive: i === 0 ? 4 : 0,
+			exported: false,
+			param_count: 0,
+		}));
+		const hardSlice = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Slicing: cannot override hard cap'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(hardSlice?.block, true);
+		assert.match(hardSlice?.reason ?? "", /Blocked git commit in "strict" mode/);
+		assert.match(hardSlice?.reason ?? "", /micro-helper slicing: total_cyclomatic grew \+20/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
@@ -1458,6 +1473,61 @@ test("coverageGate advisory and strict detect uncovered-diff-blocks and subsumed
 		assert.equal(strictBlock?.block, true);
 		assert.match(strictBlock?.reason ?? "", /Blocked git commit in "strict" mode/);
 		assert.match(strictBlock?.reason ?? "", /uncovered diff block/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("git commit --amend --no-edit preserves session Commit #1 trailers without inheriting pre-session baseRev trailers", async () => {
+	const repo = initRepo({
+		"pkg/a/a.go": "package a\nfunc Run() {}\n",
+		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\n`,
+	});
+	try {
+		// Pre-session commit already has a No-Tests trailer.
+		gitRun(repo, ["commit", "--amend", "-q", "-m", "init\n\nNo-Tests: pre-session baseline"]);
+
+		const baseFuncs = [{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 5, cognitive: 10, exported: true, param_count: 0 }];
+		const curFuncs = [{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 10, cognitive: 14, exported: true, param_count: 0 }];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => {
+				const isBase = args.some(a => a.includes("quality-rev-"));
+				return {
+					code: 0,
+					stdout: JSON.stringify(astReport({ functions: isBase ? baseFuncs : curFuncs })),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// 1) Amending pre-session baseRev (HEAD === baseRev) must NOT inherit its No-Tests trailer.
+		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc Run() { _ = 1 }\n");
+		const amendBase = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit --amend --no-edit" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(amendBase?.block, true);
+		assert.match(amendBase?.reason ?? "", /Missing-test check:/);
+
+		// 2) Create Commit #1 in this session with No-Tests trailer, then amend with --no-edit.
+		gitRun(repo, ["commit", "-q", "-m", "feat: slice 1\n\nNo-Tests: covered by integration suite"]);
+		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc Run() { _ = 2 }\n");
+		const amendSession = await toolCall(
+			{ toolName: "bash", input: { command: "git commit --amend --no-edit" } },
+			ctx,
+		);
+		assert.equal(amendSession, undefined);
+
+		// 3) Amending with -m replaces the message, so old trailer is NOT inherited.
+		const amendWithMsg = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit --amend -m 'feat: replaced msg'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(amendWithMsg?.block, true);
+		assert.match(amendWithMsg?.reason ?? "", /Missing-test check:/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

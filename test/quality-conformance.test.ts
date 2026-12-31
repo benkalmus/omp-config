@@ -1158,3 +1158,106 @@ test("iter2 cross-language conformance: all 6 test-efficiency, layer-ownership, 
 		}
 	}
 });
+
+test("iter3 cross-language conformance: unused-receiver, error-as-predicate, and ignored-return fire as blocking guardViolations in Go, Python, and TypeScript", async () => {
+	const iter3Rules = ["unused-receiver", "error-as-predicate", "ignored-return"] as const;
+	const fixturesByLang: Array<{ id: string; adapter: typeof goAdapter; files: Record<string, string> }> = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			files: {
+				"go.mod": "module example.com/iter3\n\ngo 1.24\n",
+				"app.go": [
+					"package iter3",
+					'import "errors"',
+					"type svc struct{ prefix string }",
+					"func (s *svc) format(a string) string {",
+					'\tout := a + "!"',
+					"\treturn out",
+					"}",
+					"func checkInput(s string) error {",
+					'\tif s == "" { return errors.New("empty") }',
+					"\treturn nil",
+					"}",
+					"func syncItem(x int) (int, error) {",
+					"\treturn x + 1, nil",
+					"}",
+					"func Run(s *svc, name string) (string, error) {",
+					"\tif checkInput(name) != nil { return \"\", nil }",
+					"\t_, err := syncItem(1)",
+					"\treturn s.format(name), err",
+					"}",
+				].join("\n"),
+			},
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			files: {
+				"app.py": [
+					"class Svc:",
+					"    def _format(self, a: str) -> str:",
+					'        out = a + "!"',
+					"        return out",
+					"def _check_input(s: str) -> ValueError | None:",
+					'    if not s: return ValueError("empty")',
+					"    return None",
+					"def _sync_item(x: int) -> tuple[int, str | None]:",
+					"    return (x + 1, None)",
+					"def run(name: str) -> str:",
+					"    if _check_input(name) is not None:",
+					'        return ""',
+					"    _, _err = _sync_item(1)",
+					"    return Svc()._format(name)",
+				].join("\n"),
+			},
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			files: {
+				"app.ts": [
+					"export class Svc {",
+					"\tprivate format(a: string): string {",
+					'\t\tconst out = a + "!";',
+					"\t\treturn out;",
+					"\t}",
+					"\tpublic run(name: string): string {",
+					'\t\tif (checkInput(name) !== null) return "";',
+					"\t\tconst [, err] = syncItem(1);",
+					'\t\tif (err) return "";',
+					"\t\treturn this.format(name);",
+					"\t}",
+					"}",
+					"function checkInput(s: string): Error | null {",
+					'\tif (!s) return new Error("empty");',
+					"\treturn null;",
+					"}",
+					"function syncItem(x: number): [number, string | null] {",
+					"\treturn [x + 1, null];",
+					"}",
+				].join("\n"),
+			},
+		},
+	];
+
+	for (const lang of fixturesByLang) {
+		const dir = mkdtempSync(join(tmpdir(), `iter3-conformance-${lang.id}-`));
+		try {
+			for (const [name, content] of Object.entries(lang.files)) {
+				writeFileSync(join(dir, name), content, "utf8");
+			}
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			const report = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			const guard = guardViolations(null, report, false).join("\n");
+			for (const rule of iter3Rules) {
+				const hit = report.ruleFindings.find(f => f.rule === rule);
+				assert.ok(hit, `${lang.id}: missing ${rule} in ${JSON.stringify(report.ruleFindings)}`);
+				assert.equal(hit.severity, "error", `${lang.id}:${rule} must be severity=error`);
+				assert.match(guard, new RegExp(rule), `${lang.id}: ${rule} missing from guardViolations: ${guard}`);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});

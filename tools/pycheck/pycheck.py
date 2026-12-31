@@ -2629,7 +2629,8 @@ class _SingleUseCounters:
         self._bump(self.result_type_refs, result_names)
         self._bump(self.body_type_users, self._body_name_set(func))
 
-    def _param_ref_names(self, args: ast.arguments) -> tuple[set[str], set[str]]:
+    @staticmethod
+    def _param_ref_names(args: ast.arguments) -> tuple[set[str], set[str]]:
         param_names: set[str] = set()
         direct_names: set[str] = set()
         for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):

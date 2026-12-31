@@ -14,6 +14,7 @@ from pycheck import (
     _py_callee_name,
     _py_control_token,
     _py_is_matrix_test,
+    _py_is_private_name,
     _py_jaccard,
     _py_ngrams,
     _py_preorder_nodes,
@@ -671,8 +672,282 @@ def _collect_hardcoded_paths(corpus: Corpus, selected_set: set[Path]) -> list[di
     return out
 
 
+
+
+def _non_docstring_stmts(body: list[ast.stmt]) -> list[ast.stmt]:
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        return body[1:]
+    return body
+
+
+def _first_param_name(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    params = fn.args.posonlyargs or fn.args.args
+    return params[0].arg if params else ""
+
+
+def _body_mentions_name(body: list[ast.stmt], target: str) -> bool:
+    for stmt in body:
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name) and node.id == target:
+                return True
+    return False
+
+
+def _collect_unused_receivers(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for path in corpus.unit_files:
+        if path not in selected_set or is_test_file(path) or path not in corpus.trees:
+            continue
+        rel = corpus.rel_to_unit(path)
+        for node in ast.walk(corpus.trees[path]):
+            if isinstance(node, ast.ClassDef) and not node.bases:
+                out.extend(_eval_class_unused_receivers(rel, node))
+    return out
+
+
+def _eval_class_unused_receivers(rel: str, cls: ast.ClassDef) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for item in cls.body:
+        if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if item.decorator_list or not _py_is_private_name(item.name):
+            continue
+        recv = _first_param_name(item)
+        if recv != "self" or len(_non_docstring_stmts(item.body)) < 2:
+            continue
+        if _body_mentions_name(item.body, recv):
+            continue
+        sym = f"{cls.name}.{item.name}"
+        out.append({
+            "file": rel,
+            "line": item.lineno,
+            "rule": "unused-receiver",
+            "message": f"method {sym} never uses receiver {recv}; make it a plain function",
+            "source": "pycheck:unused-receiver",
+            "severity": "error",
+            "symbol": sym,
+            "value": 1,
+        })
+    return out
+
+
+def _direct_body_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    out: list[ast.AST] = []
+    stack: list[ast.AST] = list(fn.body)
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        out.append(cur)
+        stack.extend(ast.iter_child_nodes(cur))
+    return out
+
+
+def _is_error_ctor_call(expr: ast.expr | None) -> bool:
+    if not isinstance(expr, ast.Call):
+        return False
+    name = dotted_name(expr.func)
+    if not name:
+        return False
+    leaf = name.rsplit(".", 1)[-1]
+    return leaf in {"Exception", "ValueError", "RuntimeError"} or leaf.endswith("Error") or leaf.endswith("Exception")
+
+
+def _is_none_const(expr: ast.expr | None) -> bool:
+    return expr is None or (isinstance(expr, ast.Constant) and expr.value is None)
+
+
+def _is_error_or_none_helper(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    returns = [n for n in _direct_body_nodes(fn) if isinstance(n, ast.Return)]
+    if not returns:
+        return False
+    saw_err = False
+    for ret in returns:
+        if _is_error_ctor_call(ret.value):
+            saw_err = True
+        elif not _is_none_const(ret.value):
+            return False
+    return saw_err
+
+
+def _compare_none_call_name(node: ast.Compare) -> str:
+    if len(node.ops) != 1 or len(node.comparators) != 1:
+        return ""
+    if not isinstance(node.ops[0], (ast.Is, ast.IsNot)):
+        return ""
+    other: ast.expr | None = None
+    if _is_none_const(node.left):
+        other = node.comparators[0]
+    elif _is_none_const(node.comparators[0]):
+        other = node.left
+    if isinstance(other, ast.Call) and isinstance(other.func, ast.Name):
+        return other.func.id
+    return ""
+
+
+def _collect_error_as_predicate(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for path in corpus.unit_files:
+        if path not in selected_set or is_test_file(path) or path not in corpus.trees:
+            continue
+        tree = corpus.trees[path]
+        helpers = {
+            stmt.name
+            for stmt in tree.body
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _py_is_private_name(stmt.name)
+            and _is_error_or_none_helper(stmt)
+        }
+        if not helpers:
+            continue
+        out.extend(_scan_py_error_predicates(corpus.rel_to_unit(path), tree, helpers))
+    return out
+
+
+def _scan_py_error_predicates(rel: str, tree: ast.Module, helpers: set[str]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Compare):
+            continue
+        name = _compare_none_call_name(node)
+        if name not in helpers:
+            continue
+        out.append({
+            "file": rel,
+            "line": node.lineno,
+            "rule": "error-as-predicate",
+            "message": f"call to error-returning helper {name} used as boolean predicate (is/is not None), discarding constructed error; return/propagate the error or use a bool predicate",
+            "source": "pycheck:error-as-predicate",
+            "severity": "error",
+            "symbol": name,
+            "value": 1,
+        })
+    return out
+
+
+def _returns_non_none_slot0(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    nodes = _direct_body_nodes(fn)
+    if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in nodes):
+        return False
+    for node in nodes:
+        if not isinstance(node, ast.Return) or _is_none_const(node.value):
+            continue
+        if isinstance(node.value, ast.Tuple):
+            if node.value.elts and not _is_none_const(node.value.elts[0]):
+                return True
+            continue
+        return True
+    return False
+
+
+def _is_discard_target(target: ast.expr) -> bool:
+    if isinstance(target, ast.Name) and target.id == "_":
+        return True
+    if isinstance(target, (ast.Tuple, ast.List)) and target.elts:
+        first = target.elts[0]
+        return isinstance(first, ast.Name) and first.id == "_"
+    return False
+
+
+def _discarded_call_id(node: ast.AST) -> int | None:
+    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+        return id(node.value)
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.value, ast.Call):
+        return id(node.value) if _is_discard_target(node.targets[0]) else None
+    if isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Call) and _is_discard_target(node.target):
+        return id(node.value)
+    return None
+
+
+def _collect_discarded_call_ids(tree: ast.Module) -> set[int]:
+    out: set[int] = set()
+    for node in ast.walk(tree):
+        cid = _discarded_call_id(node)
+        if cid is not None:
+            out.add(cid)
+    return out
+
+
+def _record_prod_fn_candidates(
+    rel: str,
+    tree: ast.Module,
+    counts: dict[str, int],
+    raw: list[tuple[str, int, str]],
+) -> None:
+    for stmt in tree.body:
+        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        counts[stmt.name] = counts.get(stmt.name, 0) + 1
+        if not stmt.decorator_list and _py_is_private_name(stmt.name) and _returns_non_none_slot0(stmt):
+            raw.append((rel, stmt.lineno, stmt.name))
+
+
+def _index_py_ignored_candidates(corpus: Corpus) -> dict[str, list[object]]:
+    counts: dict[str, int] = {}
+    raw: list[tuple[str, int, str]] = []
+    for path in corpus.unit_files:
+        if is_test_file(path) or path not in corpus.trees:
+            continue
+        _record_prod_fn_candidates(corpus.rel_to_unit(path), corpus.trees[path], counts, raw)
+    return {name: [rel, line, False, 0, 0] for rel, line, name in raw if counts.get(name, 0) == 1}
+
+
+def _record_py_ignored_node(
+    node: ast.AST,
+    cands: dict[str, list[object]],
+    discarded: set[int],
+    call_func_ids: set[int],
+) -> None:
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in cands:
+        st = cands[node.func.id]
+        st[3] = int(str(st[3])) + 1
+        if id(node) in discarded:
+            st[4] = int(str(st[4])) + 1
+        return
+    if isinstance(node, ast.Name) and node.id in cands and id(node) not in call_func_ids:
+        cands[node.id][2] = True
+        return
+    if isinstance(node, ast.Attribute) and node.attr in cands:
+        cands[node.attr][2] = True
+
+
+def _scan_py_ignored_tree(tree: ast.Module, cands: dict[str, list[object]]) -> None:
+    discarded = _collect_discarded_call_ids(tree)
+    call_func_ids = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    for node in ast.walk(tree):
+        _record_py_ignored_node(node, cands, discarded, call_func_ids)
+
+
+def _collect_ignored_returns(corpus: Corpus, selected_rels: set[str]) -> list[dict[str, object]]:
+    cands = _index_py_ignored_candidates(corpus)
+    if not cands:
+        return []
+    for path in corpus.unit_files:
+        tree = corpus.trees.get(path)
+        if tree is not None:
+            _scan_py_ignored_tree(tree, cands)
+    out: list[dict[str, object]] = []
+    for name, st in cands.items():
+        rel = str(st[0])
+        total = int(str(st[3]))
+        disc = int(str(st[4]))
+        if rel not in selected_rels or bool(st[2]) or total < 1 or disc != total:
+            continue
+        out.append({
+            "file": rel,
+            "line": int(str(st[1])),
+            "rule": "ignored-return",
+            "message": f"return value of {name} is discarded at all {total} call site(s); remove the unused return value",
+            "source": "pycheck:ignored-return",
+            "severity": "error",
+            "symbol": name,
+            "value": total,
+        })
+    return out
+
+
 def collect_iter2_rule_findings(corpus: Corpus, selected_set: set[Path], selected_rels: set[str]) -> list[dict[str, object]]:
-    """Collect iter2/iter3 test-quality and hardcoded-path findings for selected files."""
+    """Collect iter2/iter3 test-quality, hardcoded-path, and slop-precision findings."""
     return (
         _collect_duplicate_standalone_tests(corpus, selected_rels)
         + _collect_intra_table_duplicates(corpus, selected_rels)
@@ -680,4 +955,7 @@ def collect_iter2_rule_findings(corpus: Corpus, selected_set: set[Path], selecte
         + _collect_tautological_mock_matrices(corpus, selected_rels)
         + _collect_e2e_error_matrices(corpus, selected_rels)
         + _collect_hardcoded_paths(corpus, selected_set)
+        + _collect_unused_receivers(corpus, selected_set)
+        + _collect_error_as_predicate(corpus, selected_set)
+        + _collect_ignored_returns(corpus, selected_rels)
     )

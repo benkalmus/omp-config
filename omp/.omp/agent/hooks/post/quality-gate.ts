@@ -31,6 +31,7 @@ import { diffTestCases, extractTestCases, formatTestCaseDiff, type TestCaseEntry
 import { isAdvisoryCategory } from "../lib/quality.ts";
 import {
 	extractScopedAddPaths,
+	isAmendWithoutMessage,
 	isGitCommitCommand,
 	resolveTargetDetails,
 	resolveTargetDir,
@@ -236,6 +237,11 @@ async function readCurrentTestSource(pi: ExtensionAPI, scope: CommitScope, rel: 
 	return existsSync(abs) ? readFileSync(abs, "utf8") : null;
 }
 
+async function execGitTrimmed(pi: ExtensionAPI, repoRoot: string, args: string[]): Promise<string> {
+	const res = await pi.exec("git", args, { cwd: repoRoot }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	return res.code === 0 ? res.stdout.trim() : "";
+}
+
 async function resolveSessionBaseRev(
 	pi: ExtensionAPI,
 	repoRoot: string,
@@ -243,10 +249,7 @@ async function resolveSessionBaseRev(
 ): Promise<string> {
 	const existing = sessionBaseByRepo.get(repoRoot);
 	if (existing) return existing;
-	const res = await pi
-		.exec("git", ["rev-parse", "--verify", "HEAD"], { cwd: repoRoot })
-		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
-	const sha = res.code === 0 ? res.stdout.trim() : "";
+	const sha = await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", "HEAD"]);
 	if (!sha) return "HEAD";
 	sessionBaseByRepo.set(repoRoot, sha);
 	return sha;
@@ -273,7 +276,7 @@ async function collectCommitTestCaseDiff(
 	return { summary, signature: diff.signature };
 }
 
-const MAX_REFACTOR_CYCLOMATIC_DELTA = 14;
+const MAX_REFACTOR_CYCLOMATIC_DELTA = 9;
 
 
 function checkSlicingPause(reports: Array<{ pkg: string; diff: QualityDelta }>): string | null {
@@ -1090,6 +1093,12 @@ function formatGateBlock(mode: GateMode, ctx: { hasUI: boolean }, summary: strin
 	return `${GATE_TAG} Blocked git commit in "${mode}" mode:\n${summary}${hints}\n${tail}`;
 }
 
+async function readAmendHeadMessage(pi: ExtensionAPI, repoRoot: string, baseRev: string): Promise<string> {
+	const headSha = await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", "HEAD"]);
+	if (!headSha || headSha === baseRev) return "";
+	return execGitTrimmed(pi, repoRoot, ["log", "-1", "--format=%B", "HEAD"]);
+}
+
 async function resolveCommitContext(
 	pi: ExtensionAPI,
 	toolName: string,
@@ -1120,7 +1129,11 @@ async function resolveCommitContext(
 	const repoRoot = canonicalize(root);
 	const baseRev = await resolveSessionBaseRev(pi, repoRoot, sessionBaseByRepo);
 	const listed = await listTouchedUnits(pi, repoRoot, target.targetDir, source, extractScopedAddPaths(toolName, input));
-	const commitText = extractCommitText(input, target.targetDir);
+	let commitText = extractCommitText(input, target.targetDir);
+	if (isAmendWithoutMessage(toolName, input)) {
+		const headMsg = await readAmendHeadMessage(pi, repoRoot, baseRev);
+		if (headMsg) commitText = `${commitText}\n${headMsg}`;
+	}
 	return { scope: { repoRoot, baseRev, source, commitText }, listed };
 }
 

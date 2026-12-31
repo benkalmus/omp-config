@@ -632,7 +632,7 @@ func isEarlierTest(a, b testFuncInfo) bool {
 	return a.name < b.name
 }
 
-func (g *pkgRuleGraph) collectAncestorTests(
+func collectAncestorTests(
 	t1Idx int,
 	ancestors []int,
 	testsByCallee map[int][]int,
@@ -701,7 +701,7 @@ func (g *pkgRuleGraph) collectLayerTestFindings(
 		if g.testCallsExportedProd(t1) {
 			continue
 		}
-		ai, t2Idx, ancIDs := g.collectAncestorTests(t1Idx, ancestors, testsByCallee, tests)
+		ai, t2Idx, ancIDs := collectAncestorTests(t1Idx, ancestors, testsByCallee, tests)
 		if len(ancIDs) == 0 {
 			continue
 		}

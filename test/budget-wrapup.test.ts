@@ -5,6 +5,7 @@ import budgetWrapup, {
 	checkMilestones,
 	extractBillableTokens,
 	parseTokenBudget,
+	parseWallBudgetSec,
 } from "../omp/.omp/agent/hooks/post/budget-wrapup.ts";
 
 test("parses token budget strings and excludes cacheRead tokens", () => {
@@ -86,4 +87,93 @@ test("wires /wrapup command, message_end accounting, and tool_result context inj
 	await cmd("off", ctx);
 	onMsgEnd({ message: { role: "assistant", usage: { input: 90_000, output: 10_000 } } }, ctx);
 	assert.equal(onToolResult({}, ctx), undefined);
+});
+
+test("parseWallBudgetSec prefers env over argv flags and defaults to 0 when absent", () => {
+	assert.equal(parseWallBudgetSec(["node", "omp"], {}), 0);
+	assert.equal(parseWallBudgetSec(["node", "omp", "--max-time", "600"], {}), 600);
+	assert.equal(parseWallBudgetSec(["node", "omp", "--max-time=450"], {}), 450);
+	assert.equal(parseWallBudgetSec(["node", "omp", "--max-time", "600"], { OMP_WRAPUP_MAX_TIME_SEC: "300" }), 300);
+	assert.equal(parseWallBudgetSec(["node", "omp", "--max-time=-10"], { OMP_WRAPUP_MAX_TIME_SEC: "0" }), 0);
+	assert.equal(parseWallBudgetSec(["node", "omp", "--max-time", "bad"], { OMP_WRAPUP_MAX_TIME_SEC: "NaN" }), 0);
+});
+
+test("fires 50%, 75%, and 88% wall-time checkpoints once each and joins simultaneous token checkpoints", () => {
+	const state = {
+		sessionId: "s-time",
+		budgetTokens: 100_000,
+		budgetTimeSec: 100,
+		usedTokens: 0,
+		startedAtMs: 1_000,
+		fired: new Set<number>(),
+		pendingNotice: null,
+	};
+
+	assert.equal(checkMilestones(state, 50_000), null);
+
+	const t50 = checkMilestones(state, 51_000);
+	assert.ok(t50);
+	assert.match(t50, /50% time checkpoint \(50s\/100s elapsed\)/);
+	assert.equal(checkMilestones(state, 52_000), null);
+
+	state.usedTokens = 50_000;
+	const both = checkMilestones(state, 76_000);
+	assert.ok(both);
+	const lines = both.split("\n");
+	assert.equal(lines.length, 2);
+	assert.match(lines[0], /50% token checkpoint/);
+	assert.match(lines[1], /75% time checkpoint \(75s\/100s elapsed\)/);
+
+	const t88 = checkMilestones(state, 89_000);
+	assert.ok(t88);
+	assert.match(t88, /88% time checkpoint \(88s\/100s elapsed\)/);
+	assert.equal(checkMilestones(state, 95_000), null);
+});
+
+test("surfaces wall-time checkpoint on tool_result, reports status, and clears on /wrapup off", async () => {
+	const prevEnv = process.env.OMP_WRAPUP_MAX_TIME_SEC;
+	const realNow = Date.now;
+	let fakeNow = 10_000;
+	Date.now = () => fakeNow;
+	process.env.OMP_WRAPUP_MAX_TIME_SEC = "100";
+	try {
+		const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+		const notifications: string[] = [];
+
+		const pi = {
+			registerCommand(name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) {
+				commands.set(name, def.handler);
+			},
+			on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
+				handlers.set(event, handler);
+			},
+		} as unknown as ExtensionAPI;
+
+		budgetWrapup(pi);
+		const cmd = commands.get("wrapup")!;
+		const onToolResult = handlers.get("tool_result")!;
+		const ctx = {
+			agent: { kind: "main" },
+			sessionManager: { getSessionId: () => "sess-time" },
+			hasUI: true,
+			ui: { notify: (msg: string) => notifications.push(msg) },
+		};
+
+		fakeNow = 60_000;
+		const injected = onToolResult({}, ctx) as { additionalContext?: string } | undefined;
+		assert.match(injected?.additionalContext ?? "", /50% time checkpoint \(50s\/100s elapsed\)/);
+		assert.equal(onToolResult({}, ctx), undefined);
+
+		await cmd("status", ctx);
+		assert.match(notifications.at(-1) ?? "", /time 50s\/100s/);
+
+		await cmd("off", ctx);
+		fakeNow = 100_000;
+		assert.equal(onToolResult({}, ctx), undefined);
+	} finally {
+		Date.now = realNow;
+		if (prevEnv === undefined) delete process.env.OMP_WRAPUP_MAX_TIME_SEC;
+		else process.env.OMP_WRAPUP_MAX_TIME_SEC = prevEnv;
+	}
 });
