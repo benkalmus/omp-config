@@ -82,12 +82,28 @@ export function findExecutableIn(dirs: Array<string | null | undefined>, name: s
 	return null;
 }
 
+// goInstallDir returns the directory `go install` writes to: GOBIN, else the first GOPATH entry's bin, else ~/go/bin.
+export function goInstallDir(): string {
+	if (process.env.GOBIN) return process.env.GOBIN;
+	const gopath = (process.env.GOPATH ?? "").split(delimiter).find(Boolean);
+	return gopath ? join(gopath, "bin") : join(homedir(), "go", "bin");
+}
+
+// goInstallDirs lists every candidate Go bin directory, including each GOPATH entry and the default ~/go/bin.
+export function goInstallDirs(): string[] {
+	const dirs = [goInstallDir()];
+	for (const dir of (process.env.GOPATH ?? "").split(delimiter)) {
+		if (dir) dirs.push(join(dir, "bin"));
+	}
+	dirs.push(join(homedir(), "go", "bin"));
+	return dirs;
+}
+
 // resolveExecutable returns the bare name when PATH already finds it, otherwise pins the Go bin directory that holds it.
 export function resolveExecutable(name: string): string | null {
 	const onPath = findExecutableIn((process.env.PATH ?? "").split(delimiter), name);
 	if (onPath) return name;
-	const gopathDirs = (process.env.GOPATH ?? "").split(delimiter).map(dir => (dir ? join(dir, "bin") : ""));
-	return findExecutableIn([process.env.GOBIN, ...gopathDirs, join(homedir(), "go", "bin")], name);
+	return findExecutableIn(goInstallDirs(), name);
 }
 
 export function executableDetail(res: { code: number; stdout: string; stderr?: string }): string {

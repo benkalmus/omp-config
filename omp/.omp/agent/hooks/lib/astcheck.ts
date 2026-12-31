@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findExecutableIn } from "./adapters.ts";
+import { findExecutableIn, goInstallDirs } from "./adapters.ts";
 
 const FAILED_PREFIX = "[astcheck-install]";
 
@@ -33,8 +33,8 @@ function newestSourceMtime(dir: string): number {
 	return newest;
 }
 
-function findOnPath(): string | null {
-	return findExecutableIn((process.env.PATH ?? "").split(":"), "astcheck");
+function findInstalledAstcheck(): string | null {
+	return findExecutableIn([...(process.env.PATH ?? "").split(":"), ...goInstallDirs()], "astcheck");
 }
 
 export async function ensureAstcheck(pi: ExtensionAPI): Promise<string | null> {
@@ -42,7 +42,7 @@ export async function ensureAstcheck(pi: ExtensionAPI): Promise<string | null> {
 	if (!sourceDir) return null;
 
 	const sourceMtime = newestSourceMtime(sourceDir);
-	const binary = findOnPath();
+	const binary = findInstalledAstcheck();
 	if (binary) {
 		try {
 			if (statSync(binary).mtimeMs >= sourceMtime) return null;
@@ -62,8 +62,8 @@ export async function ensureAstcheck(pi: ExtensionAPI): Promise<string | null> {
 		const repoRoot = dirname(dirname(sourceDir));
 		return `${FAILED_PREFIX} failed to install astcheck: ${detail}. Run "make -C ${repoRoot} install-tools".`;
 	}
-	if (!findOnPath()) {
-		return `${FAILED_PREFIX} installed astcheck but it is not on PATH. Add "$(go env GOPATH)/bin" to PATH.`;
+	if (!findInstalledAstcheck()) {
+		return `${FAILED_PREFIX} installed astcheck but neither PATH nor the Go bin directory holds it.`;
 	}
 	return null;
 }

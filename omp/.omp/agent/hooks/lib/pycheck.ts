@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findExecutableIn, goInstallDir } from "./adapters.ts";
 
 const FAILED_PREFIX = "[pycheck-install]";
 
@@ -32,18 +33,10 @@ function newestSourceMtime(dir: string): number {
 	return newest;
 }
 
-function destinationFor(binary: string | null): string | null {
-	if (binary && binary.includes(join("go", "bin"))) return binary;
-	for (const dir of (process.env.PATH ?? "").split(":")) {
-		if (!dir) continue;
-		const candidate = join(dir, "pycheck");
-		if (existsSync(candidate)) return candidate;
-	}
-	const goBin = process.env.GOBIN;
-	if (goBin) return join(goBin, "pycheck");
-	const gopath = process.env.GOPATH;
-	if (gopath) return join(gopath, "bin", "pycheck");
-	return null;
+function destinationFor(): string {
+	const existing = findExecutableIn((process.env.PATH ?? "").split(":"), "pycheck");
+	if (existing) return existing;
+	return join(goInstallDir(), "pycheck");
 }
 
 function siblingModules(sourceDir: string): string[] {
@@ -81,12 +74,8 @@ export async function ensurePycheck(_pi: ExtensionAPI): Promise<string | null> {
 	const sourceDir = findSourceDir();
 	if (!sourceDir) return null;
 
-	const binary = destinationFor(null);
+	const destination = destinationFor();
 	const newest = newestSourceMtime(sourceDir);
-	if (binary && isDestinationFresh(binary, sourceDir, newest)) return null;
-	const destination = binary ?? destinationFor(binary);
-	if (!destination) {
-		return `${FAILED_PREFIX} cannot find a tools directory on PATH. Add "$(go env GOPATH)/bin" to PATH or set GOBIN.`;
-	}
+	if (isDestinationFresh(destination, sourceDir, newest)) return null;
 	return ensureCopied(sourceDir, destination);
 }

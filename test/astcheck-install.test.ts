@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -48,6 +48,25 @@ function makeBin(): { dir: string; binary: string } {
 	return { dir, binary };
 }
 
+async function withEmptyGoHome<T>(fn: (home: string) => Promise<T>): Promise<T> {
+	const home = mkdtempSync(join(tmpdir(), "astcheck-install-home-"));
+	const saved = { HOME: process.env.HOME, GOBIN: process.env.GOBIN, GOPATH: process.env.GOPATH };
+	process.env.HOME = home;
+	delete process.env.GOBIN;
+	delete process.env.GOPATH;
+	try {
+		return await fn(home);
+	} finally {
+		if (saved.HOME === undefined) delete process.env.HOME;
+		else process.env.HOME = saved.HOME;
+		if (saved.GOBIN === undefined) delete process.env.GOBIN;
+		else process.env.GOBIN = saved.GOBIN;
+		if (saved.GOPATH === undefined) delete process.env.GOPATH;
+		else process.env.GOPATH = saved.GOPATH;
+		rmSync(home, { recursive: true, force: true });
+	}
+}
+
 test("skips rebuild when the installed binary is newer than source", async () => {
 	const { dir, binary } = makeBin();
 	utimesSync(binary, new Date("2030-01-01T00:00:00Z"), new Date("2030-01-01T00:00:00Z"));
@@ -83,12 +102,39 @@ test("installs a missing binary during session start", async () => {
 
 	try {
 		await withPath(dir, async () => {
-			await sessionStart({}, ctx);
+			await withEmptyGoHome(async () => {
+				await sessionStart({}, ctx);
+			});
 		});
 		assert.deepEqual(calls, [["go", "-C", join(REPO_ROOT, "tools/astcheck"), "install", "."]]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("installs into the Go bin directory when PATH lacks astcheck", async () => {
+	await withEmptyGoHome(async home => {
+		const emptyBin = join(home, "empty-bin");
+		const goBin = join(home, "go", "bin");
+		mkdirSync(emptyBin, { recursive: true });
+		const installed = join(goBin, "astcheck");
+		const notes: string[] = [];
+		const pi = {
+			exec: async () => {
+				mkdirSync(goBin, { recursive: true });
+				writeFileSync(installed, "");
+				utimesSync(installed, new Date("2030-01-01T00:00:00Z"), new Date("2030-01-01T00:00:00Z"));
+				return { code: 0, stdout: "", stderr: "" };
+			},
+		};
+		const { sessionStart } = setupHook(pi);
+		const ctx = { hasUI: true, ui: { notify: (message: string) => notes.push(message) } };
+
+		await withPath(emptyBin, async () => {
+			await sessionStart({}, ctx);
+		});
+		assert.deepEqual(notes, []);
+	});
 });
 
 test("reports install failure with the make command", async () => {
