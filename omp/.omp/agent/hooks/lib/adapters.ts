@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, join, relative } from "node:path";
 import type { AnalyzerMetadata, FileBudgetStat, FunctionMetric, QualityReport, ReferenceCorpus } from "./quality.ts";
 import type { QualityReferenceConfig } from "./reference.ts";
 import { goAdapter } from "./adapters/go.ts";
@@ -70,6 +71,23 @@ export function isHandledPath(path: string): boolean {
 
 export function normalizePath(path: string): string {
 	return path.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+export function findExecutableIn(dirs: Array<string | null | undefined>, name: string): string | null {
+	for (const dir of dirs) {
+		if (!dir) continue;
+		const candidate = join(dir, name);
+		if (existsSync(candidate)) return candidate;
+	}
+	return null;
+}
+
+// resolveExecutable returns the bare name when PATH already finds it, otherwise pins the Go bin directory that holds it.
+export function resolveExecutable(name: string): string | null {
+	const onPath = findExecutableIn((process.env.PATH ?? "").split(delimiter), name);
+	if (onPath) return name;
+	const gopathDirs = (process.env.GOPATH ?? "").split(delimiter).map(dir => (dir ? join(dir, "bin") : ""));
+	return findExecutableIn([process.env.GOBIN, ...gopathDirs, join(homedir(), "go", "bin")], name);
 }
 
 export function executableDetail(res: { code: number; stdout: string; stderr?: string }): string {

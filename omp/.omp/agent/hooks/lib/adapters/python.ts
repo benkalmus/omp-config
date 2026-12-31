@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import { buildUnitFileStats, executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type SnapshotSettings } from "../adapters.ts";
+import { buildUnitFileStats, executableDetail, normalizePath, resolveExecutable, type AnalyzeRequest, type LanguageAdapter, type SnapshotSettings } from "../adapters.ts";
 import {
 	AnalysisError,
 	emptyQualityReport,
@@ -296,7 +296,7 @@ async function runPycheck(
 	const args = pycheckArgs(referenceRoot, unit, req.fileFilter, config);
 	let res;
 	try {
-		res = await pi.exec("pycheck", args, { cwd: req.cwd });
+		res = await pi.exec(resolveExecutable("pycheck") ?? "pycheck", args, { cwd: req.cwd });
 	} catch (err) {
 		throw new AnalysisError("pycheck", `missing executable; install or refresh pycheck with make install-tools in omp-config, or put $(go env GOPATH)/bin on PATH. ${err instanceof Error ? err.message : String(err)}`, "pycheck analyze");
 	}

@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findExecutableIn } from "./adapters.ts";
 
 const FAILED_PREFIX = "[astcheck-install]";
 
@@ -33,12 +34,7 @@ function newestSourceMtime(dir: string): number {
 }
 
 function findOnPath(): string | null {
-	for (const dir of (process.env.PATH ?? "").split(":")) {
-		if (!dir) continue;
-		const candidate = join(dir, "astcheck");
-		if (existsSync(candidate)) return candidate;
-	}
-	return null;
+	return findExecutableIn((process.env.PATH ?? "").split(":"), "astcheck");
 }
 
 export async function ensureAstcheck(pi: ExtensionAPI): Promise<string | null> {
