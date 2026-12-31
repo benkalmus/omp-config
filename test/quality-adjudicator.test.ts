@@ -440,7 +440,18 @@ test("adjudicator-disables-when-artifacts-missing", async () => {
 			snapshotDir: dir,
 			cache: new AdjudicatorCache(),
 		});
-		assert.deepEqual(untouched, [finding]);
+		assert.equal(untouched.length, 2);
+		assert.deepEqual(untouched[0], finding);
+		assert.equal(untouched[1].severity, "advisory");
+		assert.match(untouched[1].message, /adjudicator disabled: adjudicator model missing at/);
+		assert.ok(untouched[1].message.includes(modelDir), "note names the missing model directory");
+
+		const repeated = await adjudicateNewFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			cache: new AdjudicatorCache(),
+		});
+		assert.deepEqual(repeated, [finding]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 		rmSync(modelDir, { recursive: true, force: true });
