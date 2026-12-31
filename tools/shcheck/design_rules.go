@@ -958,8 +958,42 @@ func collectTopLevelVarRefs(topStmts []*syntax.Stmt) map[string]bool {
 	return vars
 }
 
+func collectReadBeforeWriteVars(body syntax.Node) map[string]bool {
+	firstRead := make(map[string]uint)
+	firstWrite := make(map[string]uint)
+	syntax.Walk(body, func(n syntax.Node) bool {
+		if n == nil {
+			return true
+		}
+		if _, isDecl := n.(*syntax.DeclClause); isDecl {
+			return true
+		}
+		if wName, _ := extractFuncVarWrite(n); wName != "" {
+			recordFirstOffset(firstWrite, wName, n.Pos().Offset())
+		}
+		if pe, ok := n.(*syntax.ParamExp); ok && pe.Param != nil {
+			recordFirstOffset(firstRead, pe.Param.Value, pe.Pos().Offset())
+		}
+		return true
+	})
+	out := make(map[string]bool)
+	for v, rOff := range firstRead {
+		if wOff, hasW := firstWrite[v]; hasW && rOff < wOff {
+			out[v] = true
+		}
+	}
+	return out
+}
+
+func recordFirstOffset(table map[string]uint, key string, off uint) {
+	if _, exists := table[key]; !exists {
+		table[key] = off
+	}
+}
+
 func checkFuncUnscopedVars(rel string, fd *syntax.FuncDecl, topVars map[string]bool) []RuleFinding {
 	locals := collectFuncLocalDecls(fd.Body)
+	readFirst := collectReadBeforeWriteVars(fd.Body)
 	reported := make(map[string]bool)
 	out := make([]RuleFinding, 0)
 	syntax.Walk(fd.Body, func(n syntax.Node) bool {
@@ -967,7 +1001,7 @@ func checkFuncUnscopedVars(rel string, fd *syntax.FuncDecl, topVars map[string]b
 			return false
 		}
 		varName, line := extractFuncVarWrite(n)
-		if varName == "" || !isLowerVarName(varName) || locals[varName] || topVars[varName] || reported[varName] {
+		if varName == "" || !isLowerVarName(varName) || locals[varName] || topVars[varName] || readFirst[varName] || reported[varName] {
 			return true
 		}
 		reported[varName] = true

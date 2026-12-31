@@ -531,8 +531,10 @@ func TestSafeExemptPatternsPass(t *testing.T) {
 		"source \"$SCRIPT_DIR/common.sh\"",
 		"resolve_account() { account=\"prod\"; region=\"eu\"; }",
 		"read_account() { local copied=\"$region\"; echo \"$account $copied\"; }",
+		"ensure_shard_input() { if [[ -z \"${shard_input:-}\" ]]; then shard_input=\"sh-0-1\"; fi; }",
 		"resolve_account",
 		"read_account",
+		"ensure_shard_input",
 		"work() { local item=1; echo \"$item\"; }",
 		"work",
 	}, "\n") + "\n"
