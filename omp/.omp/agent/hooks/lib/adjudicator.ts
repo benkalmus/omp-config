@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
 	OnnxWorkerDecisionClient,
 	SystemOneHttpDecisionClient,
+	resolveDefaultModelDir,
+	resolveWorkerScriptPath,
 	type AdjudicatorClientResult,
 	type AdjudicatorProbabilities,
 	type DecisionClient,
@@ -453,11 +455,21 @@ async function adjudicateSingleFinding(
 	return applyVerdictToFinding(rf, verdict);
 }
 
+// adjudicatorUnavailableReason reports why the local ONNX adjudicator cannot run, so a missing artifact disables it instead of failing per finding.
+export function adjudicatorUnavailableReason(cfg: AdjudicatorConfig): string | null {
+	if (cfg.provider !== "onnx") return null;
+	const modelFile = join(resolveDefaultModelDir(cfg.modelDir), "adjudicator_int8.onnx");
+	if (!existsSync(modelFile)) return `adjudicator model missing at ${modelFile}`;
+	if (!resolveWorkerScriptPath()) return "adjudicator_worker.py not found in the repo or cache";
+	return null;
+}
+
 export async function adjudicateNewFindings(
 	addedFindings: RuleFinding[],
 	opts: AdjudicateOptions,
 ): Promise<RuleFinding[]> {
 	if (opts.config.mode === "off" || addedFindings.length === 0) return addedFindings;
+	if (!opts.client && adjudicatorUnavailableReason(opts.config)) return addedFindings;
 	const client = opts.client ?? defaultClientFor(opts.config);
 	const cache = opts.cache ?? (opts.config.cachePath ? new AdjudicatorCache(opts.config.cachePath) : sharedDefaultCache);
 	const output: RuleFinding[] = [];

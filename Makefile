@@ -1,6 +1,9 @@
 PACKAGES := omp
 
-.PHONY: all stow unstow restow backup install-tools install-python collab
+# onnxruntime 1.32.0 ships wheels for Python <= 3.14; prefer an interpreter it supports.
+ADJUDICATOR_PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3.13 2>/dev/null || command -v python3.12 2>/dev/null || command -v python3)
+
+.PHONY: all stow unstow restow backup install-tools install-adjudicator install-python collab
 
 all: stow
 
@@ -46,6 +49,14 @@ install-tools:
 	install -m755 tools/pycheck/pycheck.py "$(TOOLS_BIN)/pycheck"
 	install -m644 tools/pycheck/_pycheck_test_rules.py "$(TOOLS_BIN)/_pycheck_test_rules.py"
 	npm --prefix tools/tscheck ci --no-audit --no-fund
+
+# Runtime deps for the local int8 ONNX adjudicator the quality gate can use when
+# .omp-quality.json sets adjudicator.mode. Runtime only; the trained model is
+# not in git. Training deps live in tools/adjudicator/requirements-train.txt.
+install-adjudicator:
+	$(ADJUDICATOR_PYTHON) -m venv --clear "$(HOME)/.cache/omp/adjudicator/venv"
+	"$(HOME)/.cache/omp/adjudicator/venv/bin/python" -m pip install --quiet --upgrade pip
+	"$(HOME)/.cache/omp/adjudicator/venv/bin/python" -m pip install --quiet -r tools/adjudicator/requirements.txt
 
 # Python, Ruff, and Pyright are the Python harness dependencies.
 # pycheck uses only the Python standard library and runs via python3.

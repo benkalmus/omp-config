@@ -379,11 +379,14 @@ test("adjudicator-broken-worker-exit-2-preserves-finding-and-logs-failure-withou
 	}
 });
 
-test("adjudicator-live-int8-onnx-worker-roundtrip", async () => {
-	const modelDir = resolveDefaultModelDir();
-	const onnxFile = join(modelDir, "adjudicator_int8.onnx");
-	assert.equal(existsSync(onnxFile), true, `expected quantized ONNX model at ${onnxFile}`);
+const liveModelDir = resolveDefaultModelDir();
+const liveOnnxFile = join(liveModelDir, "adjudicator_int8.onnx");
+const liveSkipReason = existsSync(liveOnnxFile)
+	? false
+	: `expected quantized ONNX model at ${liveOnnxFile}; run make install-adjudicator and place the trained model, or set OMP_ADJUDICATOR_MODEL_DIR`;
 
+test("adjudicator-live-int8-onnx-worker-roundtrip", { skip: liveSkipReason }, async () => {
+	const modelDir = resolveDefaultModelDir();
 	const client = new OnnxWorkerDecisionClient({ modelDir });
 	try {
 		const tpRes = await client.evaluate({
@@ -404,6 +407,43 @@ test("adjudicator-live-int8-onnx-worker-roundtrip", async () => {
 		assert.ok(warmRes.latencyMs < 1_000, `expected warm CPU ONNX inference < 1000ms under parallel suite load, got ${warmRes.latencyMs}ms`);
 	} finally {
 		client.close();
+	}
+});
+
+test("adjudicator-disables-when-artifacts-missing", async () => {
+	const dir = makeTempWorkspace({
+		"a.go": "package p\nfunc funcA() int { return 1 }\n",
+		"b.go": "package p\nfunc funcB() int { return 2 }\n",
+	});
+	const modelDir = mkdtempSync(join(tmpdir(), "adj-model-"));
+	try {
+		const cfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress", modelDir };
+		const finding = makeDupFinding({ severity: "error", source: "astcheck:dup-code:parallel-method" });
+		const downgradeClient: DecisionClient = {
+			async evaluate() {
+				return {
+					probabilities: { sameDomainLogic: 0.5, mergeNeedsModeFlag: 0.9, crossesLayerBoundary: 0.1 },
+					latencyMs: 1,
+				};
+			},
+		};
+		const changed = await adjudicateNewFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			client: downgradeClient,
+			cache: new AdjudicatorCache(),
+		});
+		assert.equal(changed[0].severity, "advisory");
+
+		const untouched = await adjudicateNewFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			cache: new AdjudicatorCache(),
+		});
+		assert.deepEqual(untouched, [finding]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(modelDir, { recursive: true, force: true });
 	}
 });
 

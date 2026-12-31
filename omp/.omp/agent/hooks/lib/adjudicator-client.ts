@@ -52,7 +52,7 @@ export function parseProbabilities(raw: Record<string, unknown>): AdjudicatorPro
 	return { sameDomainLogic: same, mergeNeedsModeFlag: mode, crossesLayerBoundary: layer };
 }
 
-function resolveWorkerScriptPath(): string | null {
+export function resolveWorkerScriptPath(): string | null {
 	const envWorker = process.env.OMP_ADJUDICATOR_WORKER?.trim();
 	if (envWorker && existsSync(envWorker)) return resolve(envWorker);
 	const here = dirname(fileURLToPath(import.meta.url));

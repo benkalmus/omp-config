@@ -1,11 +1,5 @@
-# Runtime inference dependencies (adjudicator_worker.py)
+# Runtime inference dependencies (adjudicator_worker.py).
+# onnxruntime 1.32.0 ships wheels for Python <= 3.14.
 numpy==2.4.0
 onnxruntime==1.32.0
 tokenizers==0.23.3
-
-# Offline training & ONNX quantization dependencies (train_export.py)
-onnx==1.21.0
-onnxscript==0.6.2
-scikit-learn==1.8.0
-torch==2.11.0
-transformers==5.5.4
