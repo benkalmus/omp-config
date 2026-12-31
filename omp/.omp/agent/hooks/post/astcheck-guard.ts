@@ -16,8 +16,15 @@ import { diffTestCases, extractTestCases, formatTestCaseDiff } from "../lib/test
 // Split so edit-tool header sanitization cannot insert U+200B into the literal prefix.
 const EDIT_OPEN_PREFIX = "@" + "@:open ";
 
+interface FileComplexityTotals {
+	cyc: number;
+	cog: number;
+}
+
 interface BaselineResult {
 	base: QualityReport | null;
+	unitCacheKey?: string;
+	unitReport?: QualityReport | null;
 	baseLines?: number;
 	baseSrc?: string;
 	error?: string;
@@ -180,6 +187,8 @@ async function loadHeadBaseline(
 	const baseSrc = unit.files.get(targetBase);
 	return {
 		base: unit.report ? scopeBaseReportForFile(unit.report, targetBase) : null,
+		unitCacheKey: cacheKey,
+		unitReport: unit.report,
 		baseSrc,
 		baseLines: baseSrc !== undefined ? countLines(baseSrc) : undefined,
 	};
@@ -276,12 +285,75 @@ function recordUnseenNotes(parts: string[], candidates: Array<string | null>, em
 	}
 }
 
+function seedUnitFileTotals(report: QualityReport): Map<string, FileComplexityTotals> {
+	const totals = new Map<string, FileComplexityTotals>();
+	for (const fn of report.functions) {
+		const file = basename(fn.file);
+		const prev = totals.get(file) ?? { cyc: 0, cog: 0 };
+		totals.set(file, { cyc: prev.cyc + fn.cyclomatic, cog: prev.cog + fn.cognitive });
+	}
+	return totals;
+}
+
+function computeSlicingDelta(
+	baseline: BaselineResult,
+	current: QualityReport,
+	targetBase: string,
+	unitLiveFiles: Map<string, Map<string, FileComplexityTotals>>,
+): { cycDelta: number; cogDelta: number } | null {
+	if (baseline.unitCacheKey && baseline.unitReport) {
+		let liveFiles = unitLiveFiles.get(baseline.unitCacheKey);
+		if (!liveFiles) {
+			liveFiles = seedUnitFileTotals(baseline.unitReport);
+			unitLiveFiles.set(baseline.unitCacheKey, liveFiles);
+		}
+		liveFiles.set(targetBase, {
+			cyc: current.summary.totalCyclomatic,
+			cog: current.summary.totalCognitive,
+		});
+		let liveCyc = 0;
+		let liveCog = 0;
+		for (const totals of liveFiles.values()) {
+			liveCyc += totals.cyc;
+			liveCog += totals.cog;
+		}
+		return {
+			cycDelta: liveCyc - baseline.unitReport.summary.totalCyclomatic,
+			cogDelta: liveCog - baseline.unitReport.summary.totalCognitive,
+		};
+	}
+	if (!baseline.base) return null;
+	return {
+		cycDelta: current.summary.totalCyclomatic - baseline.base.summary.totalCyclomatic,
+		cogDelta: current.summary.totalCognitive - baseline.base.summary.totalCognitive,
+	};
+}
+
+function collectEditViolations(
+	baseline: BaselineResult,
+	current: QualityReport,
+	targetBase: string,
+	isTestFile: boolean,
+	unitLiveFiles: Map<string, Map<string, FileComplexityTotals>>,
+): { violations: string[]; slicingDelta: { cycDelta: number; cogDelta: number } | null } {
+	const violations = guardViolations(baseline.base, current, isTestFile);
+	if (isTestFile) return { violations, slicingDelta: null };
+	const slicingDelta = computeSlicingDelta(baseline, current, targetBase, unitLiveFiles);
+	if (slicingDelta && slicingDelta.cogDelta < 0 && slicingDelta.cycDelta > 14) {
+		violations.push(
+			`micro-helper slicing: total_cyclomatic grew +${slicingDelta.cycDelta} (hard max +14 when total_cognitive drops ${slicingDelta.cogDelta}); merge single-caller guard/nil wrappers instead of adding more helpers`,
+		);
+	}
+	return { violations, slicingDelta };
+}
+
 async function processEditedPath(
 	pi: ExtensionAPI,
 	cwd: string,
 	rel: string,
 	sessionBaseByRepo: Map<string, string>,
 	emittedNotes: Set<string>,
+	unitLiveFiles: Map<string, Map<string, FileComplexityTotals>>,
 ): Promise<string | null> {
 	const absPath = resolve(cwd, rel);
 	if (!existsSync(absPath)) return null;
@@ -292,10 +364,11 @@ async function processEditedPath(
 	if ("error" in loaded) return loaded.error;
 
 	const { current, baseline, referenceConfig } = loaded;
-	const isTestFile = adapter.isTestFile(basename(realAbs));
+	const targetBase = basename(realAbs);
+	const isTestFile = adapter.isTestFile(targetBase);
 	const src = readFileSync(realAbs, "utf8");
 	const parts: string[] = [];
-	const violations = guardViolations(baseline.base, current, isTestFile);
+	const { violations, slicingDelta } = collectEditViolations(baseline, current, targetBase, isTestFile, unitLiveFiles);
 	if (violations.length > 0) {
 		parts.push(violationNote(rel, current.summary, violations, isTestFile ? "" : prodLineInfo(baseline, src)));
 	}
@@ -304,19 +377,24 @@ async function processEditedPath(
 		parts,
 		[
 			advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null,
-			isTestFile ? testCaseNote(rel, baseline.baseSrc, src) : cyclomaticSlicingNote(rel, baseline.base, current),
+			isTestFile ? testCaseNote(rel, baseline.baseSrc, src) : cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
 		],
 		emittedNotes,
 	);
 	return parts.length > 0 ? parts.join("\n- ") : null;
 }
 
-function cyclomaticSlicingNote(rel: string, base: QualityReport | null, current: QualityReport): string | null {
-	if (!base) return null;
-	const cycDelta = current.summary.totalCyclomatic - base.summary.totalCyclomatic;
-	const cogDelta = current.summary.totalCognitive - base.summary.totalCognitive;
-	if (cycDelta <= 8 || cogDelta >= 0) return null;
-	return `NOTE ${rel}: total_cyclomatic grew +${cycDelta} vs HEAD (${current.summary.funcCount} funcs vs ${base.summary.funcCount}) while total_cognitive dropped ${cogDelta} — prefer unifying duplicate branches over slicing into single-caller micro-helpers`;
+function cyclomaticSlicingNote(
+	rel: string,
+	base: QualityReport | null,
+	current: QualityReport,
+	slicingDelta: { cycDelta: number; cogDelta: number } | null,
+): string | null {
+	if (!slicingDelta || slicingDelta.cogDelta >= 0) return null;
+	const { cycDelta, cogDelta } = slicingDelta;
+	if (cycDelta < 9 || cycDelta > 14) return null;
+	const funcNote = base ? ` (${current.summary.funcCount} funcs vs ${base.summary.funcCount})` : "";
+	return `NOTE ${rel}: total_cyclomatic grew +${cycDelta} vs HEAD${funcNote} while total_cognitive dropped ${cogDelta} — prefer unifying duplicate branches over slicing into single-caller micro-helpers`;
 }
 
 function testCaseNote(rel: string, baseSrc: string | undefined, src: string): string | null {
@@ -329,10 +407,12 @@ function testCaseNote(rel: string, baseSrc: string | undefined, src: string): st
 export default function astcheckGuard(pi: ExtensionAPI): void {
 	const sessionBaseByRepo = new Map<string, string>();
 	const emittedNotes = new Set<string>();
+	const unitLiveFiles = new Map<string, Map<string, FileComplexityTotals>>();
 
 	pi.on("session_start", async () => {
 		sessionBaseByRepo.clear();
 		emittedNotes.clear();
+		unitLiveFiles.clear();
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
@@ -344,7 +424,7 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 
 		const notes: string[] = [];
 		for (const rel of paths) {
-			const note = await processEditedPath(pi, ctx.cwd, rel, sessionBaseByRepo, emittedNotes);
+			const note = await processEditedPath(pi, ctx.cwd, rel, sessionBaseByRepo, emittedNotes, unitLiveFiles);
 			if (note) notes.push(note);
 		}
 

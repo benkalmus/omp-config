@@ -893,3 +893,28 @@ test("nudges on unverified code edit streaks and resets on bash or eval verifica
 	});
 	assert.equal(postReset.nudge, undefined);
 });
+
+test("tracks real edit tool @@open inputs across 3 files and fires multi-file edit streak nudge", () => {
+	const state = createGuardState();
+	const openPrefix = "@" + "@:open ";
+	const files = ["pkg/a.go", "pkg/b.go", "pkg/c.go"];
+	for (let i = 1; i < MULTI_FILE_EDIT_STREAK_LIMIT; i += 1) {
+		const target = files[(i - 1) % files.length];
+		const res = observeToolResult(state, {
+			toolName: "edit",
+			input: { input: `${openPrefix}${target}\n// edit ${i}` },
+			content: [{ type: "text", text: `ok ${i}` }],
+			isError: false,
+		});
+		assert.equal(res.stop, false);
+		assert.equal(res.nudge, undefined);
+	}
+	const nudge = observeToolResult(state, {
+		toolName: "edit",
+		input: { input: `${openPrefix}./pkg/c.go\n// edit 6` },
+		content: [{ type: "text", text: "ok 6" }],
+		isError: false,
+	});
+	assert.equal(nudge.stop, false);
+	assert.match(nudge.nudge ?? "", /6 code edits across 3 file\(s\) without compiling or running tests/);
+});

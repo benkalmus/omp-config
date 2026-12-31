@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const WRAPUP_TAG = "[budget-wrapup]";
 const CHECKPOINTS = [25, 50, 75, 90] as const;
-const TIME_CHECKPOINTS = [50, 75, 88] as const;
+const TIME_CHECKPOINTS = [45, 68, 82] as const;
 
 export interface WrapupState {
 	sessionId: string;
@@ -86,8 +86,8 @@ function checkpointGuidance(pct: number): string {
 }
 
 function timeCheckpointGuidance(pct: number): string {
-	if (pct === 50) return "Finish your current slice and run a fast scoped compile/test check soon.";
-	if (pct === 75) return "Stop expanding scope: compile, run scoped tests, and commit your working change now.";
+	if (pct === 45) return "Finish your current slice and run a fast scoped compile/test check soon.";
+	if (pct === 68) return "Stop expanding scope: compile, run scoped tests, and commit your working change now.";
 	return "Urgent: run final verification and git commit immediately before the time limit.";
 }
 
@@ -219,15 +219,16 @@ export default function budgetWrapup(pi: ExtensionAPI): void {
 
 		const notice = checkMilestones(state, Date.now());
 		if (!notice) return;
-		state.pendingNotice = notice;
+		state.pendingNotice = state.pendingNotice ? `${state.pendingNotice}\n${notice}` : notice;
 		if (ctx.hasUI) ctx.ui.notify(notice, "warning");
 	});
 
 	pi.on("tool_result", (_event, ctx) => {
 		if (ctx.agent?.kind === "sub") return;
-		const notice = state.pendingNotice ?? checkMilestones(state, Date.now());
-		if (!notice) return;
+		const live = checkMilestones(state, Date.now());
+		const combined = [state.pendingNotice, live].filter(Boolean).join("\n");
 		state.pendingNotice = null;
-		return { additionalContext: notice };
+		if (!combined) return;
+		return { additionalContext: combined };
 	});
 }

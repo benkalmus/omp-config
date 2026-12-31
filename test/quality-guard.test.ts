@@ -319,6 +319,75 @@ test("deduplicates unchanged advisory NOTEs per session while continuing to emit
 	}
 });
 
+test("tracks cross-file micro-helper slicing across a package and emits FIX when cycDelta > 14 with cogDelta < 0", async () => {
+	const repo = initRepo({
+		"pkg/a/alpha.go": "package a\n",
+		"pkg/a/beta.go": "package a\n",
+	});
+	try {
+		const unitBase = astReport({
+			functions: [
+				rawFn({ file: "alpha.go", name: "Alpha", cyclomatic: 8, cognitive: 12 }),
+				rawFn({ file: "beta.go", name: "Beta", cyclomatic: 8, cognitive: 12 }),
+			],
+		});
+		// Editing alpha.go adds +10 cyc and drops -6 cog -> unit cycDelta=+10, cogDelta=-6 -> NOTE (9..14).
+		const alphaAfter = astReport({
+			functions: [
+				rawFn({ file: "alpha.go", name: "Alpha", cyclomatic: 6, cognitive: 4 }),
+				rawFn({ file: "alpha.go", name: "a1", cyclomatic: 4, cognitive: 1 }),
+				rawFn({ file: "alpha.go", name: "a2", cyclomatic: 4, cognitive: 1 }),
+				rawFn({ file: "alpha.go", name: "a3", cyclomatic: 4, cognitive: 0 }),
+			],
+		});
+		// Editing beta.go adds +7 cyc and drops -5 cog -> unit cycDelta=+17 (>14), cogDelta=-11 (<0) -> FIX!
+		const betaAfter = astReport({
+			functions: [
+				rawFn({ file: "beta.go", name: "Beta", cyclomatic: 5, cognitive: 4 }),
+				rawFn({ file: "beta.go", name: "b1", cyclomatic: 5, cognitive: 2 }),
+				rawFn({ file: "beta.go", name: "b2", cyclomatic: 5, cognitive: 1 }),
+			],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) return { code: 0, stdout: JSON.stringify(unitBase), stderr: "" };
+				const target = args.includes("beta.go") ? betaAfter : alphaAfter;
+				return { code: 0, stdout: JSON.stringify(target), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const sessionStart = handlers.get("session_start")!;
+
+		const first = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/alpha.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(first?.additionalContext ?? "", /NOTE pkg\/a\/alpha\.go: total_cyclomatic grew \+10 vs HEAD/);
+		assert.doesNotMatch(first?.additionalContext ?? "", /FIX pkg\/a\/alpha\.go/);
+
+		const second = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/beta.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(
+			second?.additionalContext ?? "",
+			/FIX pkg\/a\/beta\.go.*micro-helper slicing: total_cyclomatic grew \+17 \(hard max \+14 when total_cognitive drops -11\)/,
+		);
+
+		// session_start resets live unit file totals so beta.go alone (+7) does not trigger FIX.
+		await sessionStart({}, { cwd: repo });
+		const afterReset = await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/beta.go" } },
+			{ cwd: repo },
+		);
+		assert.equal(afterReset, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
 test("emits advisory NOTE when a table-driven Go test case is dropped or edited", async () => {
 	const before = `package a\nimport "testing"\nfunc TestF(t *testing.T) {\n\ttests := []struct{ name string; want int }{\n\t\t{ name: "keep-row", want: 1 },\n\t\t{ name: "drop-row", want: 2 },\n\t}\n\t_ = tests\n}\n`;
 	const after = `package a\nimport "testing"\nfunc TestF(t *testing.T) {\n\ttests := []struct{ name string; want int }{\n\t\t{ name: "keep-row", want: 9 },\n\t}\n\t_ = tests\n}\n`;

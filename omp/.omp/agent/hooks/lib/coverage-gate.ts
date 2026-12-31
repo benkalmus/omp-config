@@ -10,15 +10,20 @@ const COVER_LINE_RE = /^(.+):(\d+)\.\d+,(\d+)\.\d+\s+(\d+)\s+(\d+)$/;
 const HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
 const GO_TEST_FUNC_RE = /^func\s+(Test\w+)\s*\(/;
 const GO_LITERAL_OR_COMMENT_RE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|\/\/.*$/g;
-const MAX_SUBTEST_LEAVES = 10;
+const MAX_SUBTEST_LEAVES = 4;
 const MIN_COVERED_RATIO = 0.85;
 const MIN_UNCOVERED_BLOCKS = 2;
-const COVERAGE_TIMEOUT_CAP_MS = 60_000;
+const COVERAGE_WALL_BUDGET_MS = 21_000;
+const MIN_DIFF_COV_REMAINING_MS = 4_000;
+const MIN_SUBTEST_REMAINING_MS = 6_000;
+const DIFF_COV_TIMEOUT_CAP_MS = 8_000;
+const LEAF_TEST_TIMEOUT_CAP_MS = 5_000;
 
 export interface CoverageGateScope {
 	repoRoot: string;
 	baseRev: string;
 	source: "index" | "worktree";
+	startedAtMs?: number;
 }
 
 export interface CoverageGateResult {
@@ -303,27 +308,13 @@ function collectNewLeaves(parent: string, leaves: string[], beforeNames: Set<str
 async function prepareWorkDir(
 	pi: ExtensionAPI,
 	scope: CoverageGateScope,
-): Promise<{ workDir: string; cleanup: () => void }> {
-	if (scope.source !== "index") {
-		return { workDir: scope.repoRoot, cleanup: () => {} };
-	}
-	const dirty = await pi.exec("git", ["diff", "--name-only"], { cwd: scope.repoRoot }).catch(() => ({
-		code: 1,
-		stdout: "",
-		stderr: "",
-	}));
-	if (dirty.code === 0 && dirty.stdout.trim() === "") {
-		return { workDir: scope.repoRoot, cleanup: () => {} };
-	}
-	const tmpDir = mkdtempSync(join(tmpdir(), "omp-cov-work-"));
-	const checkout = await pi
-		.exec("git", ["checkout-index", "-a", "-f", `--prefix=${tmpDir}/`], { cwd: scope.repoRoot })
+	goPkgs: string[],
+): Promise<string | null> {
+	if (scope.source !== "index") return scope.repoRoot;
+	const dirty = await pi
+		.exec("git", ["diff", "--name-only", "--", ...goPkgs], { cwd: scope.repoRoot })
 		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
-	if (checkout.code !== 0) {
-		rmSync(tmpDir, { recursive: true, force: true });
-		return { workDir: scope.repoRoot, cleanup: () => {} };
-	}
-	return { workDir: tmpDir, cleanup: () => rmSync(tmpDir, { recursive: true, force: true }) };
+	return dirty.code === 0 && dirty.stdout.trim() === "" ? scope.repoRoot : null;
 }
 
 class CoverageRunner {
@@ -332,7 +323,7 @@ class CoverageRunner {
 	private readonly workDir: string;
 	private readonly modPath: string;
 	private readonly cfg: QualityReferenceConfig;
-	private readonly timeout: number;
+	private readonly deadlineMs: number;
 
 	constructor(
 		pi: ExtensionAPI,
@@ -340,13 +331,22 @@ class CoverageRunner {
 		workDir: string,
 		modPath: string,
 		cfg: QualityReferenceConfig,
+		deadlineMs: number,
 	) {
 		this.pi = pi;
 		this.scope = scope;
 		this.workDir = workDir;
 		this.modPath = modPath;
 		this.cfg = cfg;
-		this.timeout = Math.min(Math.max(cfg.analysisTimeoutMs, 15_000), COVERAGE_TIMEOUT_CAP_MS);
+		this.deadlineMs = deadlineMs;
+	}
+
+	private remainingMs(): number {
+		return this.deadlineMs - Date.now();
+	}
+
+	private boundedTimeout(capMs: number): number {
+		return Math.min(Math.max(this.remainingMs() - 500, 1_000), capMs);
 	}
 
 	async runDiffCoverage(
@@ -360,7 +360,7 @@ class CoverageRunner {
 			await this.pi
 				.exec("go", ["test", "-count=1", `-coverpkg=${patterns.join(",")}`, `-coverprofile=${coverFile}`, ...patterns], {
 					cwd: this.workDir,
-					timeout: this.timeout,
+					timeout: this.boundedTimeout(DIFF_COV_TIMEOUT_CAP_MS),
 				})
 				.catch(() => ({ code: 1, stdout: "", stderr: "" }));
 			if (!existsSync(coverFile)) return { findings: [], advisoryRules: [] };
@@ -373,6 +373,7 @@ class CoverageRunner {
 	}
 
 	async checkPkgSubsumedSubtests(pkg: string, pkgTestFiles: string[]): Promise<CoverageGateResult> {
+		if (this.remainingMs() < MIN_SUBTEST_REMAINING_MS) return { findings: [], advisoryRules: [] };
 		const { touchedParents, beforeNames } = await this.collectTouchedSubtestInfo(pkgTestFiles);
 		if (touchedParents.size === 0) return { findings: [], advisoryRules: [] };
 		const pkgPattern = goPkgPattern(pkg);
@@ -380,7 +381,7 @@ class CoverageRunner {
 		const jsonRes = await this.pi
 			.exec("go", ["test", "-count=1", "-json", "-run", runPattern, pkgPattern], {
 				cwd: this.workDir,
-				timeout: this.timeout,
+				timeout: this.boundedTimeout(LEAF_TEST_TIMEOUT_CAP_MS),
 			})
 			.catch(() => ({ code: 1, stdout: "", stderr: "" }));
 		const findings: GateFinding[] = [];
@@ -389,6 +390,7 @@ class CoverageRunner {
 			if (leaves.length < 2 || leaves.length > MAX_SUBTEST_LEAVES) continue;
 			const newLeaves = collectNewLeaves(parent, leaves, beforeNames);
 			if (newLeaves.size === 0) continue;
+			if (this.remainingMs() < 1_500) break;
 			const coveredByLeaf = await this.measureLeafBlockSets(pkgPattern, leaves);
 			const testFile = touchedParents.get(parent) ?? pkgTestFiles[0];
 			this.appendSubsumedFindings(pkg, testFile, findSubsumedSubtests(leaves, newLeaves, coveredByLeaf), findings, advisoryRules);
@@ -455,29 +457,37 @@ class CoverageRunner {
 		return { touchedParents, beforeNames };
 	}
 
+	private async measureSingleLeaf(
+		pkgPattern: string,
+		leaf: string,
+		coverFile: string,
+		timeout: number,
+	): Promise<[string, Set<string> | null]> {
+		const runArg = leaf
+			.split("/")
+			.map(seg => `^${seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`)
+			.join("/");
+		await this.pi
+			.exec("go", ["test", "-count=1", "-run", runArg, `-coverpkg=${pkgPattern}`, `-coverprofile=${coverFile}`, pkgPattern], {
+				cwd: this.workDir,
+				timeout,
+			})
+			.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+		if (!existsSync(coverFile)) return [leaf, null];
+		const blocks = parseCoverProfile(readFileSync(coverFile, "utf8"), this.modPath);
+		return [leaf, new Set(blocks.filter(b => b.count > 0).map(b => `${b.file}:${b.startLine}-${b.endLine}`))];
+	}
+
 	private async measureLeafBlockSets(pkgPattern: string, leaves: string[]): Promise<Map<string, Set<string>>> {
 		const tmpDir = mkdtempSync(join(tmpdir(), "omp-cov-leaf-"));
 		const coveredByLeaf = new Map<string, Set<string>>();
 		try {
-			for (let i = 0; i < leaves.length; i += 1) {
-				const leaf = leaves[i];
-				const coverFile = join(tmpDir, `leaf-${i}.out`);
-				const runArg = leaf
-					.split("/")
-					.map(seg => `^${seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`)
-					.join("/");
-				await this.pi
-					.exec("go", ["test", "-count=1", "-run", runArg, `-coverpkg=${pkgPattern}`, `-coverprofile=${coverFile}`, pkgPattern], {
-						cwd: this.workDir,
-						timeout: this.timeout,
-					})
-					.catch(() => ({ code: 1, stdout: "", stderr: "" }));
-				if (!existsSync(coverFile)) continue;
-				const blocks = parseCoverProfile(readFileSync(coverFile, "utf8"), this.modPath);
-				coveredByLeaf.set(
-					leaf,
-					new Set(blocks.filter(b => b.count > 0).map(b => `${b.file}:${b.startLine}-${b.endLine}`)),
-				);
+			const leafTimeout = this.boundedTimeout(LEAF_TEST_TIMEOUT_CAP_MS);
+			const results = await Promise.all(
+				leaves.map((leaf, i) => this.measureSingleLeaf(pkgPattern, leaf, join(tmpDir, `leaf-${i}.out`), leafTimeout)),
+			);
+			for (const [leaf, blocks] of results) {
+				if (blocks) coveredByLeaf.set(leaf, blocks);
 			}
 			return coveredByLeaf;
 		} finally {
@@ -537,29 +547,30 @@ export async function collectCoverageGateFindings(
 	cfg: QualityReferenceConfig,
 ): Promise<CoverageGateResult> {
 	if (cfg.coverageGate === "off" || goPkgs.length === 0) return { findings: [], advisoryRules: [] };
+	const deadlineMs = (scope.startedAtMs ?? Date.now()) + COVERAGE_WALL_BUDGET_MS;
+	const remainingMs = () => deadlineMs - Date.now();
+	if (remainingMs() < MIN_DIFF_COV_REMAINING_MS) return { findings: [], advisoryRules: [] };
 	const modPath = readGoModulePath(scope.repoRoot);
 	if (!modPath) return { findings: [], advisoryRules: [] };
-	const work = await prepareWorkDir(pi, scope);
-	try {
-		const runner = new CoverageRunner(pi, scope, work.workDir, modPath, cfg);
-		const findings: GateFinding[] = [];
-		const advisoryRules: RuleFinding[] = [];
-		const diffByPkg = new Map(reports.map(r => [r.pkg, r.diff]));
-		const eligible = goPkgs
-			.map(pkg => ({ pkg, fns: diffByPkg.has(pkg) ? cog2Functions(diffByPkg.get(pkg)!) : [] }))
-			.filter(entry => entry.fns.length > 0);
-		if (eligible.length > 0) {
-			const diffCov = await runner.runDiffCoverage(eligible, files);
-			findings.push(...diffCov.findings);
-			advisoryRules.push(...diffCov.advisoryRules);
-		}
-		for (const [pkg, pkgTestFiles] of groupTouchedGoTests(goPkgs, files)) {
-			const sub = await runner.checkPkgSubsumedSubtests(pkg, pkgTestFiles);
-			findings.push(...sub.findings);
-			advisoryRules.push(...sub.advisoryRules);
-		}
-		return { findings, advisoryRules };
-	} finally {
-		work.cleanup();
+	const workDir = await prepareWorkDir(pi, scope, goPkgs);
+	if (!workDir) return { findings: [], advisoryRules: [] };
+	const runner = new CoverageRunner(pi, scope, workDir, modPath, cfg, deadlineMs);
+	const findings: GateFinding[] = [];
+	const advisoryRules: RuleFinding[] = [];
+	const diffByPkg = new Map(reports.map(r => [r.pkg, r.diff]));
+	const eligible = goPkgs
+		.map(pkg => ({ pkg, fns: diffByPkg.has(pkg) ? cog2Functions(diffByPkg.get(pkg)!) : [] }))
+		.filter(entry => entry.fns.length > 0);
+	if (eligible.length > 0) {
+		const diffCov = await runner.runDiffCoverage(eligible, files);
+		findings.push(...diffCov.findings);
+		advisoryRules.push(...diffCov.advisoryRules);
 	}
+	for (const [pkg, pkgTestFiles] of groupTouchedGoTests(goPkgs, files)) {
+		if (remainingMs() < MIN_SUBTEST_REMAINING_MS) break;
+		const sub = await runner.checkPkgSubsumedSubtests(pkg, pkgTestFiles);
+		findings.push(...sub.findings);
+		advisoryRules.push(...sub.advisoryRules);
+	}
+	return { findings, advisoryRules };
 }

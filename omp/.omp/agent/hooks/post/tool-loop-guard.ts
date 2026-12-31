@@ -14,6 +14,8 @@ const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
 const MUTATING_FILE_TOOLS: Record<string, boolean> = { edit: true, write: true };
 const CODE_FILE_EXT_RE = /\.(?:go|py|tsx?|jsx?|mjs|cjs|rs)$/i;
+// Split so edit-tool header sanitization cannot insert U+200B into the literal prefix.
+const EDIT_OPEN_PREFIX = "@" + "@:open ";
 const VERIFY_CMD_RE =
 	/\b(?:go\s+(?:build|test|vet)|pytest|pyright|ruff|mypy|tsc|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:build|test|check|lint|typecheck))|cargo\s+(?:check|build|test)|make\s+(?:test|check|build|lint))\b/;
 const READONLY_TOOLS = new Set(["read", "grep", "glob", "find", "lsp", "ast_grep"]);
@@ -217,10 +219,30 @@ function updateReadStreak(state: GuardState, observation: ToolObservation): stri
 	return `${GUARD_TAG} You have run ${state.readStreak} consecutive read-only calls. Pause and reason about your plan: choose your next concrete edit or verification step, or keep exploring if you still need specific context.`;
 }
 
-function editedCodePathOf(input: unknown): string | null {
-	if (!input || typeof input !== "object" || !("path" in input) || typeof input.path !== "string") return null;
-	const normalized = input.path.trim().replace(/\\/g, "/").replace(/^\.\//, "");
-	return CODE_FILE_EXT_RE.test(normalized) ? normalized : null;
+function collectRawEditPaths(input: Record<string, unknown>): string[] {
+	const raw: string[] = [];
+	if (typeof input.path === "string") raw.push(input.path);
+	if (Array.isArray(input.paths)) {
+		for (const entry of input.paths) {
+			if (typeof entry === "string") raw.push(entry);
+		}
+	}
+	if (typeof input.input === "string") {
+		for (const line of input.input.split("\n")) {
+			if (line.startsWith(EDIT_OPEN_PREFIX)) raw.push(line.slice(EDIT_OPEN_PREFIX.length));
+		}
+	}
+	return raw;
+}
+
+function editedCodePathsOf(input: unknown): string[] {
+	if (!input || typeof input !== "object") return [];
+	const paths: string[] = [];
+	for (const raw of collectRawEditPaths(input as Record<string, unknown>)) {
+		const normalized = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+		if (CODE_FILE_EXT_RE.test(normalized)) paths.push(normalized);
+	}
+	return paths;
 }
 
 function isVerificationToolCall(toolName: string, input: unknown): boolean {
@@ -236,12 +258,12 @@ function updateEditStreak(state: GuardState, observation: ToolObservation): stri
 		return undefined;
 	}
 	if (observation.isError || !MUTATING_FILE_TOOLS[observation.toolName]) return undefined;
-	const codePath = editedCodePathOf(observation.input);
-	if (!codePath) return undefined;
+	const codePaths = editedCodePathsOf(observation.input);
+	if (codePaths.length === 0) return undefined;
 	state.editStreak += 1;
-	state.editedFiles.add(codePath);
+	for (const codePath of codePaths) state.editedFiles.add(codePath);
 	const multiFileHit = state.editStreak === MULTI_FILE_EDIT_STREAK_LIMIT && state.editedFiles.size >= 3;
-	const streakHit = state.editStreak > 0 && state.editStreak % UNVERIFIED_EDIT_STREAK_LIMIT === 0;
+	const streakHit = state.editStreak % UNVERIFIED_EDIT_STREAK_LIMIT === 0;
 	if (!multiFileHit && !streakHit) return undefined;
 	return `${GUARD_TAG} You have made ${state.editStreak} code edits across ${state.editedFiles.size} file(s) without compiling or running tests. Run a fast scoped build/typecheck/test check on your current slice before editing further.`;
 }

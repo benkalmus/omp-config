@@ -79,6 +79,7 @@ interface CommitScope {
 	baseRev: string;
 	source: "index" | "worktree";
 	commitText: string;
+	startedAtMs?: number;
 }
 
 function collectTouchedUnits(files: string[]): TouchedUnit[] {
@@ -1170,8 +1171,10 @@ export default function qualityGate(pi: ExtensionAPI): void {
 	pi.on("tool_call", async (event, ctx) => {
 		if (ctx.agent?.kind === "sub" || mode === "off") return;
 		if (!isGitCommitCommand(event.toolName, event.input)) return;
+		const startedAtMs = Date.now();
 
 		const { scope, listed } = await resolveCommitContext(pi, event.toolName, event.input, ctx.cwd, sessionBaseByRepo);
+		scope.startedAtMs = startedAtMs;
 		const collected = await collectCommitGateFindings(pi, scope, listed);
 		if (!collected) return;
 

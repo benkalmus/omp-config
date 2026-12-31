@@ -98,7 +98,7 @@ test("parseWallBudgetSec prefers env over argv flags and defaults to 0 when abse
 	assert.equal(parseWallBudgetSec(["node", "omp", "--max-time", "bad"], { OMP_WRAPUP_MAX_TIME_SEC: "NaN" }), 0);
 });
 
-test("fires 50%, 75%, and 88% wall-time checkpoints once each and joins simultaneous token checkpoints", () => {
+test("fires 45%, 68%, and 82% wall-time checkpoints once each and joins simultaneous token checkpoints", () => {
 	const state = {
 		sessionId: "s-time",
 		budgetTokens: 100_000,
@@ -109,28 +109,28 @@ test("fires 50%, 75%, and 88% wall-time checkpoints once each and joins simultan
 		pendingNotice: null,
 	};
 
-	assert.equal(checkMilestones(state, 50_000), null);
+	assert.equal(checkMilestones(state, 45_000), null);
 
-	const t50 = checkMilestones(state, 51_000);
-	assert.ok(t50);
-	assert.match(t50, /50% time checkpoint \(50s\/100s elapsed\)/);
-	assert.equal(checkMilestones(state, 52_000), null);
+	const t45 = checkMilestones(state, 46_000);
+	assert.ok(t45);
+	assert.match(t45, /45% time checkpoint \(45s\/100s elapsed\)/);
+	assert.equal(checkMilestones(state, 47_000), null);
 
 	state.usedTokens = 50_000;
-	const both = checkMilestones(state, 76_000);
+	const both = checkMilestones(state, 69_000);
 	assert.ok(both);
 	const lines = both.split("\n");
 	assert.equal(lines.length, 2);
 	assert.match(lines[0], /50% token checkpoint/);
-	assert.match(lines[1], /75% time checkpoint \(75s\/100s elapsed\)/);
+	assert.match(lines[1], /68% time checkpoint \(68s\/100s elapsed\)/);
 
-	const t88 = checkMilestones(state, 89_000);
-	assert.ok(t88);
-	assert.match(t88, /88% time checkpoint \(88s\/100s elapsed\)/);
+	const t82 = checkMilestones(state, 83_000);
+	assert.ok(t82);
+	assert.match(t82, /82% time checkpoint \(82s\/100s elapsed\)/);
 	assert.equal(checkMilestones(state, 95_000), null);
 });
 
-test("surfaces wall-time checkpoint on tool_result, reports status, and clears on /wrapup off", async () => {
+test("surfaces wall-time checkpoint on tool_result, merges pending and live notices, and clears on /wrapup off", async () => {
 	const prevEnv = process.env.OMP_WRAPUP_MAX_TIME_SEC;
 	const realNow = Date.now;
 	let fakeNow = 10_000;
@@ -152,6 +152,8 @@ test("surfaces wall-time checkpoint on tool_result, reports status, and clears o
 
 		budgetWrapup(pi);
 		const cmd = commands.get("wrapup")!;
+		const onSessionStart = handlers.get("session_start")!;
+		const onMsgEnd = handlers.get("message_end")!;
 		const onToolResult = handlers.get("tool_result")!;
 		const ctx = {
 			agent: { kind: "main" },
@@ -160,16 +162,26 @@ test("surfaces wall-time checkpoint on tool_result, reports status, and clears o
 			ui: { notify: (msg: string) => notifications.push(msg) },
 		};
 
-		fakeNow = 60_000;
-		const injected = onToolResult({}, ctx) as { additionalContext?: string } | undefined;
-		assert.match(injected?.additionalContext ?? "", /50% time checkpoint \(50s\/100s elapsed\)/);
+		// Two message_end notices accumulate without dropping, and a live tool_result milestone appends too.
+		onSessionStart({}, ctx);
+		await cmd("100k", ctx);
+		fakeNow = 56_000;
+		onMsgEnd({ message: { role: "assistant", usage: { input: 25_000, output: 0 } } }, ctx);
+		onMsgEnd({ message: { role: "assistant", usage: { input: 25_000, output: 0 } } }, ctx);
+		fakeNow = 79_000;
+		const combined = onToolResult({}, ctx) as { additionalContext?: string } | undefined;
+		const text = combined?.additionalContext ?? "";
+		assert.match(text, /25% token checkpoint/);
+		assert.match(text, /45% time checkpoint/);
+		assert.match(text, /50% token checkpoint/);
+		assert.match(text, /68% time checkpoint/);
 		assert.equal(onToolResult({}, ctx), undefined);
 
 		await cmd("status", ctx);
-		assert.match(notifications.at(-1) ?? "", /time 50s\/100s/);
+		assert.match(notifications.at(-1) ?? "", /time 69s\/100s/);
 
 		await cmd("off", ctx);
-		fakeNow = 100_000;
+		fakeNow = 110_000;
 		assert.equal(onToolResult({}, ctx), undefined);
 	} finally {
 		Date.now = realNow;
