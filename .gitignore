@@ -1,4 +1,5 @@
 *.bak.*
+node_modules
 node_modules/
 .env
 /omp/.omp/agent/config.yml.lock

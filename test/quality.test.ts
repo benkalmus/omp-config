@@ -5,6 +5,7 @@ import {
 	diffReports,
 	evaluateCombinedRefactorDelta,
 	evaluateGateDelta,
+	extractHighConfidenceAdvisories,
 	guardAdvisories,
 	guardViolations,
 	makeQualityReport,
@@ -247,7 +248,7 @@ test("evaluates function and directive regressions against baseline", () => {
 	assert.deepEqual(violations, [
 		"a.go:10 newComplex (cyc=12, cog=3)",
 		"a.go:30 worseComplex (cyc=13, cog=3)",
-		"a.go:40 tooManyParams (params=7, max 6; use cohesive scope struct or Options/Config struct)",
+		"a.go:40 tooManyParams (params=7, max 6; reuse an existing package struct or extract a cohesive scope struct with <= 10 fields and >= 1 method — no 0-method one-shot parameter bags)",
 		"a.go:60 wrapped (pass-through wrapper)",
 		"a.go:2 FreshBag (single-use type with 0 methods and 3 sig ref; remove one-shot parameter bag or give it cohesive methods)",
 		"a.go:4 freshDead (unused private function in unit)",
@@ -417,40 +418,18 @@ test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components, pr
 	assert.equal(gateErr[0].details?.length, 2);
 });
 
-test("micro-slicing ratchet blocks new leaf under shrunk caller, allows resized leaf, new caller, and pure predicates", () => {
+test("single-caller-leaf commit-hint is never promoted to a universal hard blocker", () => {
 	const base = report({
 		functions: [
 			fn({ name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
 		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
-		],
 	});
-
-	// (a) New leaf under shrunk functions.changed caller blocks.
 	const microSliced = report({
 		functions: [
 			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
 			fn({ name: "extractStep", line: 50, cyclomatic: 2, cognitive: 1 }),
 		],
 		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
 			{
 				file: "a.go",
 				line: 50,
@@ -462,169 +441,9 @@ test("micro-slicing ratchet blocks new leaf under shrunk caller, allows resized 
 			},
 		],
 	});
-	const blocked = evaluateGateDelta("pkg/a", diffReports(base, microSliced));
-	assert.equal(blocked.length, 1);
-	assert.equal(blocked[0].severity, "universal");
-	assert.match(blocked[0].message, /single-caller-leaf/);
-	assert.equal(shouldBlock("strict", blocked), true);
-
-	// (b) Resized existing leaf (same symbol, message changes 4->5 lines) does NOT block.
-	const resizedLeaf = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 5 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, resizedLeaf)), []);
-
-	// (b2) Pre-existing helper in both reports' functions (e.g. dropped from 2 callers to 1) does NOT block.
-	const baseTwoCallers = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
-			fn({ name: "existingHelper", line: 60, cyclomatic: 2, cognitive: 1 }),
-		],
-	});
-	const afterCallerDeleted = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ name: "existingHelper", line: 60, cyclomatic: 2, cognitive: 1 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 60,
-				rule: "single-caller-leaf",
-				message: "existingHelper has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingHelper",
-				caller: "handleReq",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(baseTwoCallers, afterCallerDeleted)), []);
-
-	// (b3) Moving an existing helper from a.go to b.go while caller shrinks does NOT block.
-	const baseBeforeMove = report({
-		functions: [
-			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
-			fn({ file: "a.go", name: "movedHelper", line: 60, cyclomatic: 2, cognitive: 1 }),
-		],
-	});
-	const afterMove = report({
-		functions: [
-			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ file: "b.go", name: "movedHelper", line: 15, cyclomatic: 2, cognitive: 1 }),
-		],
-		ruleFindings: [
-			{
-				file: "b.go",
-				line: 15,
-				rule: "single-caller-leaf",
-				message: "movedHelper has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "movedHelper",
-				caller: "handleReq",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(baseBeforeMove, afterMove)), []);
-
-	// (b4) Removing unrelated Old.parse does NOT exempt a brand-new bare parse leaf under a shrunk caller.
-	const baseWithOldMethod = report({
-		functions: [
-			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
-			fn({ file: "old.go", name: "Old.parse", line: 20, cyclomatic: 3, cognitive: 2 }),
-		],
-	});
-	const afterNewBareLeaf = report({
-		functions: [
-			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ file: "a.go", name: "parse", line: 55, cyclomatic: 2, cognitive: 1 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 55,
-				rule: "single-caller-leaf",
-				message: "parse has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "parse",
-				caller: "handleReq",
-			},
-		],
-	});
-	const blockedDespiteOldMethod = evaluateGateDelta("pkg/a", diffReports(baseWithOldMethod, afterNewBareLeaf));
-	assert.equal(blockedDespiteOldMethod.length, 1);
-	assert.equal(blockedDespiteOldMethod[0].severity, "universal");
-
-	// (c) New leaf under brand-new functions.added caller does NOT block.
-	const newCallerLeaf = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ name: "brandNewFlow", line: 60, cyclomatic: 3, cognitive: 2 }),
-			fn({ name: "helperStep", line: 70, cyclomatic: 1, cognitive: 0 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
-			{
-				file: "a.go",
-				line: 70,
-				rule: "single-caller-leaf",
-				message: "helperStep has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "helperStep",
-				caller: "brandNewFlow",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, newCallerLeaf)), []);
-
-	// (d) Pure boolean predicate isValid under shrunk caller does NOT block.
-	const predicateLeaf = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ name: "isValid", line: 80, cyclomatic: 2, cognitive: 1 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
-			{
-				file: "a.go",
-				line: 80,
-				rule: "single-caller-leaf",
-				message: "isValid has 1 caller, 3 lines",
-				severity: "commit-hint",
-				symbol: "isValid",
-				caller: "handleReq",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, predicateLeaf)), []);
+	const findings = evaluateGateDelta("pkg/a", diffReports(base, microSliced));
+	assert.deepEqual(findings, []);
+	assert.equal(shouldBlock("strict", findings), false);
 });
 
 test("scoreRuleFinding produces deterministic monotonic scores and boosts", () => {
@@ -913,4 +732,182 @@ test("file-complexity-growth emits its own GateFinding even when advisoryMaxItem
 	assert.deepEqual(findings[1].details, [
 		"big.go:1 [76%] file-complexity-growth: file big.go grew by +15 cognitive complexity (110 -> 125, ceiling 120); extract a cohesive type or subsystem (>= 12 cognitive)",
 	]);
+});
+
+test("Option B dynamic scoring differentiates confidence tiers for parallel-method, duplicate-interface, duplicate-enum, and mode-param", () => {
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "parallel (overlap=0.72)",
+			source: "astcheck:dup-code:parallel-method", severity: "advisory",
+		}),
+		88,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "parallel (overlap=0.48)",
+			source: "astcheck:dup-code:parallel-method", severity: "advisory",
+		}),
+		65,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "exact interface",
+			source: "astcheck:dup-code:duplicate-interface", severity: "error",
+		}),
+		95,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "partial interface (overlap=0.80)",
+			source: "astcheck:dup-code:duplicate-interface", severity: "advisory",
+		}),
+		85,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "partial enum (overlap=0.75)",
+			source: "astcheck:dup-code:duplicate-enum", severity: "advisory",
+		}),
+		84,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "mode-param", message: "literal call args",
+			source: "astcheck:mode-param", severity: "error",
+		}),
+		85,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "mode-param", message: "caller-computed",
+			source: "astcheck:mode-param", severity: "advisory",
+		}),
+		78,
+	);
+});
+
+test("guardViolations suppresses mid-edit fragment-file, premature-file-split, and new-file deadPrivate while commit gate enforces them", () => {
+	const base = report({
+		functions: [fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 3, cognitive: 10 })],
+	});
+	const current = report({
+		functions: [
+			fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 3, cognitive: 10 }),
+			fn({ file: "helper.go", name: "step", line: 5, cyclomatic: 2, cognitive: 3 }),
+		],
+		deadPrivate: [
+			{ file: "helper.go", line: 5, name: "step" },
+		],
+		ruleFindings: [
+			{
+				file: "helper.go", line: 1, rule: "fragment-file", severity: "error",
+				symbol: "helper.go", message: "private-only file helper.go has cognitive complexity 3 (< 12)",
+			},
+			{
+				file: "helper.go", line: 1, rule: "premature-file-split", severity: "error",
+				symbol: "helper.go",
+				message: "private-only file helper.go split prematurely while caller file(s) main.go are below split budget (cognitive < 60, lines < 450); keep helpers in main.go",
+			},
+		],
+	});
+
+	// Mid-edit guard stays silent on whole-slice rules and brand-new file deadPrivate.
+	assert.deepEqual(guardViolations(base, current, false), []);
+
+	// Commit gate still blocks fragment-file, premature-file-split (calm caller), and deadPrivate.
+	const gateFindings = evaluateGateDelta("pkg/a", diffReports(base, current));
+	assert.equal(gateFindings.some(f => f.category === "dead-private"), true);
+	assert.equal(gateFindings.some(f => f.category === "rule" && f.message.includes("fragment-file")), true);
+	assert.equal(gateFindings.some(f => f.category === "rule" && f.message.includes("premature-file-split")), true);
+
+	// When caller file already had >= splitFileCognitive OR >= 450 lines in before, premature-file-split is suppressed!
+	const busyCogBase = report({
+		functions: [fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 10, cognitive: 65 })],
+	});
+	assert.equal(
+		diffReports(busyCogBase, current, { splitFileCognitive: 60 }).added_rule_findings.some(f => f.rule === "premature-file-split"),
+		false,
+	);
+
+	const busyLinesBase = report({
+		fileStats: { "main.go": { lines: 500, cognitive: 20 } },
+		functions: [fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 3, cognitive: 20 })],
+	});
+	assert.equal(
+		diffReports(busyLinesBase, current, { splitFileCognitive: 60 }).added_rule_findings.some(f => f.rule === "premature-file-split"),
+		false,
+	);
+
+	// 10 trivial getters (< 450 lines, cog < 60) in base caller MUST STILL block premature-file-split!
+	const tenGettersBase = report({
+		fileStats: { "main.go": { lines: 45, cognitive: 0 } },
+		functions: Array.from({ length: 10 }, (_, i) =>
+			fn({ file: "main.go", name: `Get${i}`, line: i + 1, cyclomatic: 1, cognitive: 0 }),
+		),
+	});
+	assert.equal(
+		diffReports(tenGettersBase, current, { splitFileCognitive: 60 }).added_rule_findings.some(f => f.rule === "premature-file-split"),
+		true,
+	);
+});
+
+test("guardAdvisories suppresses redundant-layer-test when one test existed in baseline and extractHighConfidenceAdvisories filters >= 80%", () => {
+	const layerAdv: RuleFinding = {
+		file: "source_config_test.go",
+		line: 12,
+		rule: "redundant-layer-test",
+		severity: "advisory",
+		symbol: "layer-test:source_config_test.go:TestHelper|mainsearch_test.go:TestMainSearch",
+		message: "TestHelper tests private helper; double-check whether helper is already exercised",
+		value: 1,
+	};
+	const before = report({
+		testFunctions: [{ file: "mainsearch_test.go", line: 10, name: "TestMainSearch" }],
+	});
+	const after = report({
+		testFunctions: [
+			{ file: "mainsearch_test.go", line: 10, name: "TestMainSearch" },
+			{ file: "source_config_test.go", line: 12, name: "TestHelper" },
+		],
+		ruleFindings: [layerAdv],
+	});
+	assert.deepEqual(guardAdvisories(before, after), []);
+
+	// When an old ancestor sorts first (TestACaller) AND a new ancestor (TestZCaller) is added alongside TestHelper, it MUST still report!
+	const mixedAncAdv: RuleFinding = {
+		file: "source_config_test.go",
+		line: 12,
+		rule: "redundant-layer-test",
+		severity: "advisory",
+		symbol: "layer-test:source_config_test.go:TestHelper|mainsearch_test.go:TestACaller,source_config_test.go:TestZCaller",
+		message: "TestHelper tests private helper; double-check whether helper is already exercised",
+		value: 1,
+	};
+	const beforeWithA = report({
+		testFunctions: [{ file: "mainsearch_test.go", line: 10, name: "TestACaller" }],
+	});
+	const afterWithAZ = report({
+		testFunctions: [
+			{ file: "mainsearch_test.go", line: 10, name: "TestACaller" },
+			{ file: "source_config_test.go", line: 12, name: "TestHelper" },
+			{ file: "source_config_test.go", line: 24, name: "TestZCaller" },
+		],
+		ruleFindings: [mixedAncAdv],
+	});
+	assert.equal(guardAdvisories(beforeWithA, afterWithAZ).length, 1);
+
+	const extracted = extractHighConfidenceAdvisories([
+		layerAdv,
+		{
+			file: "a.go", line: 20, rule: "mode-param", severity: "advisory",
+			source: "astcheck:mode-param", symbol: "check", message: "caller-computed", value: 1,
+		},
+		{
+			file: "a.go", line: 30, rule: "single-caller-leaf", severity: "commit-hint",
+			symbol: "tiny", message: "tiny has 1 caller", value: 1,
+		},
+	]);
+	assert.equal(extracted.length, 1);
+	assert.equal(extracted[0].key, `redundant-layer-test|${layerAdv.symbol}`);
+	assert.equal(extracted[0].score, 88);
 });

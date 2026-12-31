@@ -62,8 +62,9 @@ type unexportedFuncInfo struct {
 }
 
 type paramEvidence struct {
-	literals     map[string]bool
-	localBoolArg bool
+	literals        map[string]bool
+	literalBoolArg  bool
+	computedBoolArg bool
 }
 
 type prodFuncDecl struct {
@@ -113,6 +114,9 @@ func filterRuleFindingsByFile(items []RuleFinding, filter string) []RuleFinding 
 func prodFuncDecls(pkg *packageData) []prodFuncDecl {
 	var out []prodFuncDecl
 	for _, pf := range pkg.prodFiles {
+		if ast.IsGenerated(pf.file) {
+			continue
+		}
 		for _, decl := range pf.file.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
 				out = append(out, prodFuncDecl{rel: pf.rel, fn: fn})
@@ -125,15 +129,23 @@ func prodFuncDecls(pkg *packageData) []prodFuncDecl {
 func prodTypeDecls(pkg *packageData) []prodTypeDecl {
 	var out []prodTypeDecl
 	for _, pf := range pkg.prodFiles {
-		for _, decl := range pf.file.Decls {
-			gd, ok := decl.(*ast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range gd.Specs {
-				if ts, ok := spec.(*ast.TypeSpec); ok {
-					out = append(out, prodTypeDecl{rel: pf.rel, spec: ts})
-				}
+		if ast.IsGenerated(pf.file) {
+			continue
+		}
+		out = appendFileTypeDecls(pf, out)
+	}
+	return out
+}
+
+func appendFileTypeDecls(pf parsedFile, out []prodTypeDecl) []prodTypeDecl {
+	for _, decl := range pf.file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			if ts, ok := spec.(*ast.TypeSpec); ok {
+				out = append(out, prodTypeDecl{rel: pf.rel, spec: ts})
 			}
 		}
 	}
@@ -216,12 +228,12 @@ func (ev *paramEvidence) recordArg(p funcParamSpec, arg ast.Expr, callerParams m
 	if lit, isLit := literalKey(arg); isLit {
 		ev.literals[lit] = true
 		if p.kind == "bool" {
-			ev.localBoolArg = true
+			ev.literalBoolArg = true
 		}
 		return
 	}
 	if p.kind == "bool" && !isForwardedParam(arg, callerParams) {
-		ev.localBoolArg = true
+		ev.computedBoolArg = true
 	}
 }
 
@@ -232,25 +244,29 @@ func (info *unexportedFuncInfo) eval(byParam map[int]*paramEvidence) []RuleFindi
 		if ev == nil || !info.branchVars[p.name] {
 			continue
 		}
-		if len(ev.literals) >= 2 {
+		if len(ev.literals) >= 2 || (p.kind == "bool" && ev.literalBoolArg) {
 			out = append(out, RuleFinding{
 				File:     info.file,
 				Line:     info.line,
 				Rule:     "mode-param",
-				Message:  fmt.Sprintf("%s branches on %s param %q called with split literals; split into focused helpers", info.name, p.kind, p.name),
+				Message:  fmt.Sprintf("%s branches on %s param '%s' (literal call args); split into focused helpers", info.name, p.kind, p.name),
 				Source:   "astcheck:mode-param",
 				Severity: "error",
+				Symbol:   info.name,
+				Value:    1,
 			})
 			continue
 		}
-		if p.kind == "bool" && ev.localBoolArg {
+		if p.kind == "bool" && ev.computedBoolArg {
 			out = append(out, RuleFinding{
 				File:     info.file,
 				Line:     info.line,
 				Rule:     "mode-param",
-				Message:  fmt.Sprintf("%s branches on bool mode param %q (caller-computed or literal); split into two focused helpers", info.name, p.name),
+				Message:  fmt.Sprintf("%s branches on bool param '%s' (caller-computed); double-check whether two focused entrypoints are clearer than a boolean mode flag", info.name, p.name),
 				Source:   "astcheck:mode-param",
-				Severity: "error",
+				Severity: "advisory",
+				Symbol:   info.name,
+				Value:    1,
 			})
 		}
 	}
@@ -271,18 +287,30 @@ func ensureParamEvidence(m map[string]map[int]*paramEvidence, name string, idx i
 
 func funcParamNames(fn *ast.FuncDecl) map[string]bool {
 	out := make(map[string]bool)
-	if fn.Type.Params == nil {
-		return out
+	addFieldNames(fn.Recv, out)
+	addFieldNames(fn.Type.Params, out)
+	return out
+}
+
+func addFieldNames(fl *ast.FieldList, out map[string]bool) {
+	if fl == nil {
+		return
 	}
-	for _, field := range fn.Type.Params.List {
+	for _, field := range fl.List {
 		for _, name := range field.Names {
 			out[name.Name] = true
 		}
 	}
-	return out
 }
 
 func isForwardedParam(arg ast.Expr, callerParams map[string]bool) bool {
+	for {
+		sel, ok := arg.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		arg = sel.X
+	}
 	ident, ok := arg.(*ast.Ident)
 	return ok && callerParams[ident.Name]
 }
@@ -731,6 +759,9 @@ func isOneShotNamedCandidate(ts *ast.TypeSpec, pkg *packageData, enumTypes map[s
 func collectConstTypedNames(pkg *packageData) map[string]bool {
 	out := make(map[string]bool)
 	for _, pf := range pkg.prodFiles {
+		if ast.IsGenerated(pf.file) {
+			continue
+		}
 		recordConstTypedInFile(pf.file, out)
 	}
 	return out
@@ -838,6 +869,9 @@ func collectTypeMethodSets(pkg *packageData) map[string]map[string]bool {
 	allFiles := append([]parsedFile{}, pkg.prodFiles...)
 	allFiles = append(allFiles, pkg.testFiles...)
 	for _, pf := range allFiles {
+		if ast.IsGenerated(pf.file) {
+			continue
+		}
 		recordMethodSetsInFile(pf.file, out)
 	}
 	return out
@@ -903,15 +937,100 @@ func implementsAll(required []string, methods map[string]bool) bool {
 
 // --- Rule 4: redundant-receiver-param ---
 
+type methodCallSite struct {
+	recvExpr string
+	args     []ast.Expr
+}
+
+func (s methodCallSite) sameRecvField(paramIdx int) (string, bool) {
+	sel, ok := s.args[paramIdx].(*ast.SelectorExpr)
+	if !ok || types.ExprString(sel.X) != s.recvExpr {
+		return "", false
+	}
+	return sel.Sel.Name, true
+}
+
+func collectMethodCalls(pkg *packageData) map[string][]methodCallSite {
+	out := make(map[string][]methodCallSite)
+	for _, pf := range pkg.prodFiles {
+		if ast.IsGenerated(pf.file) {
+			continue
+		}
+		recordMethodCallsInFile(pf.file, importAliases(pf.file), out)
+	}
+	return out
+}
+
+func recordMethodCallsInFile(file *ast.File, imports map[string]bool, out map[string][]methodCallSite) {
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			recordMethodCallNode(n, imports, out)
+			return true
+		})
+	}
+}
+
+func recordMethodCallNode(n ast.Node, imports map[string]bool, out map[string][]methodCallSite) {
+	call, ok := n.(*ast.CallExpr)
+	if !ok {
+		return
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	if id, ok := sel.X.(*ast.Ident); ok && imports[id.Name] {
+		return
+	}
+	out[sel.Sel.Name] = append(out[sel.Sel.Name], methodCallSite{
+		recvExpr: types.ExprString(sel.X),
+		args:     call.Args,
+	})
+}
+
+func commonRecvFieldArg(sites []methodCallSite, paramIdx, totalParams int) (string, bool) {
+	commonField := ""
+	matched := 0
+	for _, site := range sites {
+		if len(site.args) != totalParams {
+			continue
+		}
+		matched++
+		field, ok := site.sameRecvField(paramIdx)
+		if !ok {
+			return "", false
+		}
+		if commonField == "" {
+			commonField = field
+		} else if commonField != field {
+			return "", false
+		}
+	}
+	return commonField, matched >= 1 && commonField != ""
+}
+
+func countFieldListParams(fl *ast.FieldList) int {
+	total := 0
+	for _, f := range fl.List {
+		total += max(len(f.Names), 1)
+	}
+	return total
+}
+
 func findRedundantReceiverParamFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
 	fieldsByStruct := collectStructFieldTypes(pkg)
+	methodCalls := collectMethodCalls(pkg)
 	var findings []RuleFinding
 	for _, item := range prodFuncDecls(pkg) {
 		fn := item.fn
 		if fn.Recv == nil || len(fn.Recv.List) == 0 || fn.Type.Params == nil || ast.IsExported(fn.Name.Name) {
 			continue
 		}
-		findings = append(findings, evalRedundantReceiverParams(fset, item, fieldsByStruct)...)
+		findings = append(findings, evalRedundantReceiverParams(fset, item, fieldsByStruct, methodCalls[fn.Name.Name])...)
 	}
 	return findings
 }
@@ -920,12 +1039,13 @@ func evalRedundantReceiverParams(
 	fset *token.FileSet,
 	item prodFuncDecl,
 	fieldsByStruct map[string]map[string]string,
+	sites []methodCallSite,
 ) []RuleFinding {
 	fn := item.fn
 	recvField := fn.Recv.List[0]
 	recvType := receiverBaseName(recvField.Type)
 	structFields := fieldsByStruct[recvType]
-	if len(structFields) == 0 {
+	if len(structFields) == 0 || len(sites) == 0 {
 		return nil
 	}
 	recvVar := ""
@@ -933,19 +1053,31 @@ func evalRedundantReceiverParams(
 		recvVar = recvField.Names[0].Name
 	}
 	assigned := collectAssignedRecvFields(fn.Body, recvVar)
+	totalParams := countFieldListParams(fn.Type.Params)
 	var out []RuleFinding
+	paramIdx := 0
 	for _, field := range fn.Type.Params.List {
+		if len(field.Names) == 0 {
+			paramIdx++
+			continue
+		}
 		ptype := types.ExprString(field.Type)
 		for _, pname := range field.Names {
-			if ftype, ok := structFields[pname.Name]; ok && ftype == ptype && !assigned[pname.Name] {
+			fieldName, ok := commonRecvFieldArg(sites, paramIdx, totalParams)
+			paramIdx++
+			if !ok || assigned[fieldName] {
+				continue
+			}
+			if _, exists := structFields[fieldName]; exists {
 				out = append(out, RuleFinding{
 					File:     item.rel,
 					Line:     fset.Position(fn.Pos()).Line,
 					Rule:     "redundant-receiver-param",
-					Message:  fmt.Sprintf("method (%s).%s takes param %q (%s) which already exists on %s", recvType, fn.Name.Name, pname.Name, ptype, recvType),
+					Message:  fmt.Sprintf("method (%s).%s takes param %q (%s) which every call passes as receiver field %s", recvType, fn.Name.Name, pname.Name, ptype, fieldName),
 					Source:   "astcheck:redundant-receiver-param",
 					Severity: "error",
 					Symbol:   recvType + "." + fn.Name.Name + ":" + pname.Name,
+					Value:    1,
 				})
 			}
 		}
@@ -1002,8 +1134,39 @@ func recordRecvAssignments(lhs []ast.Expr, recvVar string, out map[string]bool) 
 
 // --- Rule 5: single-caller-leaf (commit-hint) ---
 
+func collectUnexportedFuncNames(pkg *packageData) map[string]bool {
+	out := make(map[string]bool)
+	for _, item := range prodFuncDecls(pkg) {
+		if !ast.IsExported(item.fn.Name.Name) {
+			out[item.fn.Name.Name] = true
+		}
+	}
+	return out
+}
+
+func callsSharedUnexportedCore(fn *ast.FuncDecl, unexported map[string]bool, callers map[string]map[string]bool) bool {
+	shared := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if shared {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		callee := calleeName(call.Fun)
+		if callee != "" && callee != fn.Name.Name && unexported[callee] && len(callers[callee]) >= 2 {
+			shared = true
+			return false
+		}
+		return true
+	})
+	return shared
+}
+
 func findSingleCallerLeafFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
 	callers := buildCallerSets(pkg)
+	unexported := collectUnexportedFuncNames(pkg)
 	var findings []RuleFinding
 	for _, item := range prodFuncDecls(pkg) {
 		fn := item.fn
@@ -1013,6 +1176,9 @@ func findSingleCallerLeafFindings(fset *token.FileSet, pkg *packageData) []RuleF
 		startLine := fset.Position(fn.Pos()).Line
 		lines := fset.Position(fn.End()).Line - startLine + 1
 		if lines > singleCallerLeafMaxLines || calcCyclomatic(fn.Body) > singleCallerLeafMaxCyc {
+			continue
+		}
+		if callsSharedUnexportedCore(fn, unexported, callers) {
 			continue
 		}
 		var soleCaller string
@@ -1028,6 +1194,7 @@ func findSingleCallerLeafFindings(fset *token.FileSet, pkg *packageData) []RuleF
 			Severity: "commit-hint",
 			Symbol:   fn.Name.Name,
 			Caller:   soleCaller,
+			Value:    1,
 		})
 	}
 	return findings
@@ -1038,6 +1205,9 @@ func findSingleCallerLeafFindings(fset *token.FileSet, pkg *packageData) []RuleF
 func findSingleUseGlobalFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
 	var findings []RuleFinding
 	for _, pf := range pkg.prodFiles {
+		if ast.IsGenerated(pf.file) {
+			continue
+		}
 		findings = append(findings, findSingleUseGlobalsInFile(fset, pf, pkg)...)
 	}
 	return findings

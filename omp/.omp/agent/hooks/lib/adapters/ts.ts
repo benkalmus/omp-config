@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
+import { buildUnitFileStats, executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
 import {
 	AnalysisError,
 	emptyQualityReport,
@@ -178,6 +178,7 @@ const tsAdapter: LanguageAdapter = {
 		const rawSummary = parsed.summary as (QualitySummary & { elapsedMs?: number }) | undefined;
 		return {
 			...report,
+			fileStats: buildUnitFileStats(req.unitDir, unitFiles, report.functions),
 			metadata: {
 				language: unitFiles.some(name => /\.(ts|tsx|mts|cts)$/i.test(name)) ? "typescript" : "javascript",
 				analyzer: "tscheck",

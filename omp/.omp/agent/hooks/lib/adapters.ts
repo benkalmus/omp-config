@@ -1,5 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import type { AnalyzerMetadata, FunctionMetric, QualityReport, ReferenceCorpus } from "./quality.ts";
+import { readFileSync } from "node:fs";
+import { relative } from "node:path";
+import type { AnalyzerMetadata, FileBudgetStat, FunctionMetric, QualityReport, ReferenceCorpus } from "./quality.ts";
 import type { QualityReferenceConfig } from "./reference.ts";
 import { goAdapter } from "./adapters/go.ts";
 import { pythonAdapter } from "./adapters/python.ts";
@@ -78,5 +80,34 @@ export function executableDetail(res: { code: number; stdout: string; stderr?: s
 export function adapterReferenceSpecs(adapter: LanguageAdapter, repoRoot: string, unitRel: string): (SnapshotSettings & { relDir: string })[] {
 	const fallback = { relDir: unitRel, ...adapter.snapshotSpec() };
 	return (adapter.referenceSpecs?.(repoRoot, unitRel) ?? [fallback]).map(spec => ({ ...spec }));
+}
+
+function countSourceLines(absPath: string): number {
+	try {
+		const src = readFileSync(absPath, "utf8");
+		if (src.length === 0) return 0;
+		const parts = src.split("\n");
+		return src.endsWith("\n") ? parts.length - 1 : parts.length;
+	} catch {
+		return 0;
+	}
+}
+
+export function buildUnitFileStats(
+	unitDir: string,
+	unitFiles: string[],
+	functions: FunctionMetric[],
+): Record<string, FileBudgetStat> {
+	const cogByFile = new Map<string, number>();
+	for (const fn of functions) {
+		cogByFile.set(fn.file, (cogByFile.get(fn.file) ?? 0) + fn.cognitive);
+	}
+	const out: Record<string, FileBudgetStat> = {};
+	for (const absPath of unitFiles) {
+		const rel = relative(unitDir, absPath).replace(/\\/g, "/");
+		if (!rel || rel.startsWith("..")) continue;
+		out[rel] = { lines: countSourceLines(absPath), cognitive: cogByFile.get(rel) ?? 0 };
+	}
+	return out;
 }
 

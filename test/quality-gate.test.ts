@@ -818,7 +818,7 @@ func TestTable(t *testing.T) {
 	}
 });
 
-test("capped advisory budget: 1 advisory passes, >=2 advisories pauses once per session", async () => {
+test("per-finding advisory review pauses once per unseen >=80% advisory, ignores commit-hints, and pauses on new >=80% findings", async () => {
 	const repo = initRepo({
 		"pkg/a/a.go": "package a\nfunc Run() {}\n",
 		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestRun(t *testing.T) { Run() }\n`,
@@ -826,6 +826,8 @@ test("capped advisory budget: 1 advisory passes, >=2 advisories pauses once per 
 	try {
 		let curRuleFindings: Array<Record<string, unknown>> = [
 			{ file: "pkg/a/a.go", line: 2, rule: "eager-error-arg", message: "hint 1", severity: "commit-hint" },
+			{ file: "pkg/a/a.go", line: 5, rule: "single-caller-leaf", message: "leaf 1", severity: "commit-hint", symbol: "leaf1" },
+			{ file: "pkg/a/a.go", line: 8, rule: "mode-param", source: "astcheck:mode-param", message: "caller-computed", severity: "advisory", symbol: "check" },
 		];
 		const { pi, handlers } = makePi({
 			astcheck: (args: string[]) => ({
@@ -840,31 +842,109 @@ test("capped advisory budget: 1 advisory passes, >=2 advisories pauses once per 
 		const toolCall = handlers.get("tool_call")!;
 
 		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc Run() { _ = 1 }\n");
-		// 1 advisory does NOT pause.
-		const single = await toolCall(
+		// commit-hints and <80% advisories do NOT trigger or consume Advisory review.
+		const noPause = await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		);
-		assert.equal(single, undefined);
+		assert.equal(noPause, undefined);
 
-		// 2 advisories pauses ONCE pre-commit.
+		// First >=80% advisory pauses once with double-check guidance.
 		curRuleFindings = [
-			{ file: "pkg/a/a.go", line: 2, rule: "eager-error-arg", message: "hint 1", severity: "commit-hint" },
-			{ file: "pkg/a/a.go", line: 5, rule: "single-caller-leaf", message: "leaf 1", severity: "commit-hint" },
+			...curRuleFindings,
+			{
+				file: "pkg/a/a.go", line: 12, rule: "dup-code",
+				source: "astcheck:dup-code:parallel-method", severity: "advisory", symbol: "pair:A.Run|B.Run",
+				message: "parallel methods A.Run and B.Run (overlap=0.72); double-check whether shared logic can be extracted",
+				value: 1,
+			},
 		];
-		const paused = (await toolCall(
+		const firstPause = (await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		)) as { block?: boolean; reason?: string };
-		assert.equal(paused?.block, true);
-		assert.match(paused?.reason ?? "", /Advisory review \(capped at 1 pause\/session; 2 advisories\)/);
+		assert.equal(firstPause?.block, true);
+		assert.match(firstPause?.reason ?? "", /Advisory review \(1 high-confidence advisory finding\(s\) >= 80%\)/);
+		assert.match(firstPause?.reason ?? "", /Double-check each finding above/);
 
-		// Budget exhausted: next commit attempt in the same session passes cleanly.
-		const second = await toolCall(
+		// Unchanged retry proceeds cleanly.
+		const retryOk = await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		);
-		assert.equal(second, undefined);
+		assert.equal(retryOk, undefined);
+
+		// A brand-new >=80% advisory in a later commit/amend pauses once again.
+		curRuleFindings = [
+			...curRuleFindings,
+			{
+				file: "pkg/a/a.go", line: 30, rule: "dup-code",
+				source: "astcheck:dup-code:duplicate-struct", severity: "advisory", symbol: "pair:CfgA|CfgB",
+				message: "duplicate structs CfgA and CfgB (jaccard=0.80); double-check whether they share one domain lifecycle",
+				value: 1,
+			},
+		];
+		const secondPause = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit --amend -m 'refactor'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(secondPause?.block, true);
+		assert.match(secondPause?.reason ?? "", /pair:CfgA\|CfgB|CfgA and CfgB/);
+		assert.doesNotMatch(secondPause?.reason ?? "", /A\.Run and B\.Run/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("checkThinNewPackagePause gates on total_cognitive < 12 instead of production_lines < 40", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/thin\n\ngo 1.22\n",
+		"pkg/a/a.go": "package a\nfunc Run() {}\n",
+	});
+	try {
+		let curFuncs = [
+			{ name: "a", file: "pkg/newpkg/p.go", line: 2, cyclomatic: 3, cognitive: 2, exported: false, param_count: 0 },
+			{ name: "b", file: "pkg/newpkg/p.go", line: 10, cyclomatic: 3, cognitive: 3, exported: false, param_count: 0 },
+			{ name: "c", file: "pkg/newpkg/p.go", line: 20, cyclomatic: 3, cognitive: 3, exported: false, param_count: 0 },
+		];
+		let curLines = 80;
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(
+					args.some(a => a.includes("quality-rev-"))
+						? astReport()
+						: astReport({ production_lines: curLines, functions: curFuncs }),
+				),
+				stderr: "",
+			}),
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+
+		stageRepoFile(repo, "pkg/newpkg/p.go", "package newpkg\nfunc a() {}\nfunc b() {}\nfunc c() {}\n");
+		stageRepoFile(repo, "pkg/newpkg/p_test.go", `package newpkg\nimport "testing"\nfunc TestP(t *testing.T) { a(); b(); c() }\n`);
+
+		// 3 funcs, 80 prod lines, total_cognitive = 8 (< 12) -> pauses!
+		const lowCog = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'new pkg'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(lowCog?.block, true);
+		assert.match(lowCog?.reason ?? "", /Thin new package check: pkg\/newpkg \(3 func\(s\), total_cognitive=8\)/);
+
+		// 3 funcs, only 20 prod lines, total_cognitive = 14 (>= 12) -> passes!
+		curLines = 20;
+		curFuncs = [
+			{ name: "a", file: "pkg/newpkg/p.go", line: 2, cyclomatic: 4, cognitive: 5, exported: false, param_count: 0 },
+			{ name: "b", file: "pkg/newpkg/p.go", line: 10, cyclomatic: 4, cognitive: 5, exported: false, param_count: 0 },
+			{ name: "c", file: "pkg/newpkg/p.go", line: 20, cyclomatic: 4, cognitive: 4, exported: false, param_count: 0 },
+		];
+		const enoughCog = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'new pkg'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(enoughCog, undefined);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
@@ -931,8 +1011,9 @@ test("cross-package Go dup-code with real astcheck binary: blocks new dup, allow
 		assert.equal(dupBlocked?.block, true);
 		assert.match(dupBlocked?.reason ?? "", /cross-package duplicate\(s\) under pkg/);
 
-		// b) Commit that duplicate as pre-existing baseline, then make an unrelated edit in pkg/b -> passes.
+		// b) Commit that duplicate as pre-existing baseline in a new session, then make an unrelated edit in pkg/b -> passes.
 		gitRun(repo, ["commit", "-q", "-m", "baseline dup"]);
+		await handlers.get("session_start")!({}, ctx);
 		stageRepoFile(repo, "pkg/b/b.go", pkgBDup.replace(`"hi"`, `"hello"`));
 		const unrelatedPass = await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'unrelated edit\n\nNo-Tests: string tweak'" } },
@@ -1124,5 +1205,73 @@ test("never spawns git in missing or unresolved commit directories and fails clo
 		}
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("premature-file-split gate: blocks 10-trivial-getter calm caller and exempts 500-line shrunk caller", async () => {
+	const binDir = mkdtempSync(join(tmpdir(), "astcheck-bin-split-"));
+	const binPath = join(binDir, "astcheck");
+	const buildRes = runCommand(process.cwd(), "go", ["-C", "tools/astcheck", "build", "-o", binPath, "."]);
+	assert.equal(buildRes.code, 0, `go build astcheck failed: ${buildRes.stderr || buildRes.stdout}`);
+
+	const helperBody = [
+		"package pkg",
+		"func h1(a, b, c int) int {",
+		"\tif a > 0 { if b > 0 { if c > 0 { return a + b + c } } }",
+		"\tif a < 0 { return -a }",
+		"\treturn 0",
+		"}",
+		"func h2(a, b, c int) int {",
+		"\tif a > 1 { if b > 1 { if c > 1 { return a * b * c } } }",
+		"\tif b < 0 { return -b }",
+		"\treturn 1",
+		"}",
+	].join("\n");
+	const tenGetters = [
+		"package pkg",
+		...Array.from({ length: 10 }, (_, i) => `func Get${i}() int { return ${i} }`),
+		"func Entry(a, b, c int) int { return a + b + c }",
+	].join("\n");
+	const repo = initRepo({
+		"go.mod": "module example.com/split\n\ngo 1.22\n",
+		"pkg/main.go": tenGetters,
+		"pkg/main_test.go": "package pkg\nimport \"testing\"\nfunc TestEntry(t *testing.T) { _ = Entry(1, 2, 3) }\n",
+	});
+	try {
+		const { pi, handlers } = makePi({
+			astcheck: (args, cwd) => runCommand(cwd, binPath, args),
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const sessionStart = handlers.get("session_start")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		stageRepoFile(repo, "pkg/main.go", `${tenGetters}\nfunc Use(a, b, c int) int { return h1(a, b, c) + h2(a, b, c) }\n`);
+		stageRepoFile(repo, "pkg/helper.go", helperBody);
+		stageRepoFile(repo, "pkg/main_test.go", "package pkg\nimport \"testing\"\nfunc TestEntry(t *testing.T) { _ = Use(1, 2, 3) }\n");
+		const blockedGetters = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'split off 10-getter caller'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(blockedGetters?.block, true);
+		assert.match(blockedGetters?.reason ?? "", /premature-file-split/);
+
+		gitRun(repo, ["reset", "--hard", "HEAD"]);
+		const paddedComments = Array.from({ length: 495 }, (_, i) => `// line ${i}`).join("\n");
+		stageRepoFile(repo, "pkg/main.go", `package pkg\n${paddedComments}\nfunc Entry(a, b, c int) int { return a + b + c }\n`);
+		gitRun(repo, ["commit", "-m", "seed 500-line caller"]);
+		await sessionStart({}, ctx);
+
+		stageRepoFile(repo, "pkg/main.go", "package pkg\nfunc Entry(a, b, c int) int { return h1(a, b, c) + h2(a, b, c) }\n");
+		stageRepoFile(repo, "pkg/helper.go", helperBody);
+		stageRepoFile(repo, "pkg/main_test.go", "package pkg\nimport \"testing\"\nfunc TestEntry(t *testing.T) { _ = Entry(1, 2, 3) }\nfunc TestSplit(t *testing.T) { if Entry(2, 2, 2) == 0 { t.Fail() } }\n");
+		const allowed500 = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'extract helper from 500-line caller'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(allowed500?.block ?? false, false, `expected 500-line base caller split to pass, got=${JSON.stringify(allowed500)}`);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+		rmSync(binDir, { recursive: true, force: true });
 	}
 });

@@ -58,6 +58,11 @@ type SingleUseStruct struct {
 	SigRefs int    `json:"sig_refs"`
 }
 
+type FileStat struct {
+	Lines     int `json:"lines"`
+	Cognitive int `json:"cognitive"`
+}
+
 type Report struct {
 	RootDir              string              `json:"root_dir"`
 	ProductionFiles      int                 `json:"production_files"`
@@ -88,6 +93,7 @@ type Report struct {
 	TestFunctions        []DeadSymbol        `json:"test_functions,omitempty"`
 	RuleFindings         []RuleFinding       `json:"rule_findings,omitempty"`
 	PackageImports       map[string][]string `json:"package_imports,omitempty"`
+	FileStats            map[string]FileStat `json:"file_stats,omitempty"`
 	Functions            []FuncMetric        `json:"functions"`
 }
 
@@ -152,6 +158,7 @@ func main() {
 	dupIfaceExclude := flag.String("dup-iface-exclude", "", "comma-separated relative path prefixes excluded from interface duplication checks")
 	minFileCog := flag.Int("min-file-cog", defaultMinFileCog, "minimum total cognitive complexity for a private-only file with no types/exports")
 	splitFileCog := flag.Int("split-file-cog", defaultSplitFileCog, "minimum caller-file cognitive complexity before splitting out a private-only helper file")
+	baseDir := flag.String("base-dir", "", "optional baseline directory for caller file stats in premature-file-split")
 	flag.Parse()
 	activeDupOptions = dupOptions{
 		checkInterfaces:  *dupInterfaces,
@@ -170,6 +177,11 @@ func main() {
 			payload, err = analyzeWorktreeDiff(*dir, *diffBase, *fileFilter, *rootFunc, *shallow)
 		}
 	} else {
+		if *baseDir != "" {
+			if baseRep, berr := analyzeDir(*baseDir, "", "", *shallow); berr == nil {
+				activeDupOptions.baseFileStats = baseRep.FileStats
+			}
+		}
 		payload, err = analyzeDir(*dir, *fileFilter, *rootFunc, *shallow)
 	}
 	if err != nil {
@@ -218,6 +230,7 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	testFuncs := make([]DeadSymbol, 0)
 	ruleFindings := make([]RuleFinding, 0)
 	pkgImports := make(map[string][]string)
+	fileStats := make(map[string]FileStat)
 	rootMatches := 0
 	for dir, pkg := range st.packages {
 		metrics, dead, depth, matched := analyzePackage(pkg, rootFunc)
@@ -226,6 +239,7 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 		singleUse = append(singleUse, pkgSingleUse...)
 		deadSyms = append(deadSyms, dead...)
 		testFuncs = append(testFuncs, collectPackageTestFunctions(st.fset, pkg)...)
+		recordPackageFileStats(pkg, fileStats)
 		ruleFindings = append(ruleFindings, collectDesignRuleFindings(st.fset, pkg, pkgSingleUse)...)
 		ruleFindings = append(ruleFindings, collectFileAndTestRuleFindings(st.fset, pkg, activeDupOptions)...)
 		rootMatches += matched
@@ -240,8 +254,22 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	if len(pkgImports) > 0 {
 		st.report.PackageImports = pkgImports
 	}
+	if len(fileStats) > 0 {
+		st.report.FileStats = fileStats
+	}
 	st.report.TestFunctions = testFuncs
 	return functions, singleUse, deadSyms, ruleFindings, rootMatches
+}
+
+func recordPackageFileStats(pkg *packageData, out map[string]FileStat) {
+	for _, pf := range pkg.prodFiles {
+		out[pf.rel] = FileStat{Lines: pf.lines}
+	}
+	for _, info := range pkg.funcs {
+		st := out[info.metric.File]
+		st.Cognitive += info.metric.Cognitive
+		out[info.metric.File] = st
+	}
 }
 
 var activeDupOptions = dupOptions{

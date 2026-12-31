@@ -97,6 +97,18 @@ export interface AdvisoryDisplayOptions {
 	advisoryMinScore?: number;
 	advisoryMaxItems?: number;
 	maxFileCognitive?: number;
+	splitFileCognitive?: number;
+}
+
+export interface ScoredAdvisoryItem {
+	key: string;
+	score: number;
+	line: string;
+}
+
+export interface FileBudgetStat {
+	lines: number;
+	cognitive: number;
 }
 
 export interface QualitySummary {
@@ -118,6 +130,7 @@ export interface QualitySummary {
 export interface QualityReport {
 	metadata?: AnalyzerMetadata;
 	summary: QualitySummary;
+	fileStats?: Record<string, FileBudgetStat>;
 	functions: FunctionMetric[];
 	testFunctions?: SymbolItem[];
 	singleUse: SingleUseItem[];
@@ -173,21 +186,21 @@ const HOTSPOT_COGNITIVE = 15;
 const HOTSPOT_CYCLOMATIC = 15;
 const REFACTOR_MAX_COGNITIVE_DELTA = 5;
 const DEFAULT_MAX_FILE_COGNITIVE = 120;
+const DEFAULT_SPLIT_FILE_COGNITIVE = 60;
+const SPLIT_FILE_MAX_LINES = 450;
 const FILE_GROWTH_MIN_DELTA = 15;
-const PURE_PREDICATE_RE = /^(?:_?(?:is|has|same|can|should))(?:[A-Z_]|$)/;
 const SIGNAL_RATIO_RE = /\b(?:jaccard|overlap)=([0-9]+(?:\.[0-9]+)?)/;
+const CALLER_FILES_RE = /caller file\(s\)\s+(.+?)\s+are below split budget/;
+const MID_EDIT_SUPPRESSED_RULES = new Set(["fragment-file", "premature-file-split"]);
 
 const STATIC_RULE_SCORES: Record<string, number> = {
 	"exact-body": 100,
 	"duplicate-error": 95,
-	"duplicate-enum": 95,
-	"duplicate-interface": 95,
 	"duplicate-mock": 95,
 	"fragment-file": 90,
 	"redundant-layer-test": 88,
 	"duplicate-test-matrix": 88,
 	"premature-file-split": 85,
-	"mode-param": 85,
 	"large-string-literal": 85,
 	"redundant-receiver-param": 85,
 	"similar-function": 78,
@@ -206,7 +219,12 @@ type DynamicRuleScorer = (item: RuleFinding) => number;
 
 const DYNAMIC_RULE_SCORES: Record<string, DynamicRuleScorer> = {
 	"duplicate-struct": item => Math.min(95, Math.round(70 + (parseSignalRatio(item.message) ?? 0.6) * 25)),
-	"parallel-method": item => (item.severity === "error" ? 88 : 65),
+	"parallel-method": item => (item.severity === "error" || (parseSignalRatio(item.message) ?? 0) >= 0.60 ? 88 : 65),
+	"duplicate-interface": item =>
+		item.severity === "error" ? 95 : Math.min(89, Math.round(65 + (parseSignalRatio(item.message) ?? 0.7) * 25)),
+	"duplicate-enum": item =>
+		item.severity === "error" ? 95 : Math.min(89, Math.round(65 + (parseSignalRatio(item.message) ?? 0.7) * 25)),
+	"mode-param": item => (item.severity === "error" ? 85 : 78),
 	"type-lifetime": item => (item.severity === "error" ? 82 : 60),
 	"shared-block": item => 48 + ((parseSignalRatio(item.message) ?? 0) >= 0.8 ? 10 : 0),
 	"repeated-guard": item => 42 + ((item.value ?? 0) >= 3 ? 10 : 0),
@@ -292,6 +310,7 @@ export function makeQualityReport(input: QualityReportInput): QualityReport {
 	}
 	return {
 		metadata: input.metadata,
+		fileStats: input.fileStats,
 		summary: {
 			productionLines: input.productionLines,
 			totalCognitive,
@@ -332,7 +351,11 @@ export function shouldBlock(mode: GateMode, findings: GateFinding[]): boolean {
 	return findings.some(f => f.severity === "universal");
 }
 
-export function diffReports(before: QualityReport, after: QualityReport): QualityDelta {
+export function diffReports(
+	before: QualityReport,
+	after: QualityReport,
+	options?: AdvisoryDisplayOptions,
+): QualityDelta {
 	const b = before.summary;
 	const a = after.summary;
 	return {
@@ -353,7 +376,11 @@ export function diffReports(before: QualityReport, after: QualityReport): Qualit
 		added_dead_private: diffFileNamedItems(before.deadPrivate, after.deadPrivate),
 		added_single_use: diffFileNamedItems(before.singleUse, after.singleUse),
 		added_spaced_subtests: diffSubtests(before.spacedSubtests, after.spacedSubtests),
-		added_rule_findings: filterNewlyIntroducedRules(before, diffRuleFindings(before.ruleFindings, after.ruleFindings)),
+		added_rule_findings: filterNewlyIntroducedRules(
+			before,
+			diffRuleFindings(before.ruleFindings, after.ruleFindings),
+			options?.splitFileCognitive,
+		),
 		file_cognitive_growth: diffFileCognitiveGrowth(before.functions, after.functions),
 		functions: diffFunctions(before.functions, after.functions),
 	};
@@ -443,39 +470,6 @@ function formatRuleDetails(items: Array<RuleFinding & { score: number }>): strin
 	);
 }
 
-function shrunkCallerNames(changed: FunctionChange[]): Set<string> {
-	const names = new Set<string>();
-	for (const c of changed) {
-		if (c.after.cyclomatic < c.before.cyclomatic || c.after.cognitive < c.before.cognitive) {
-			names.add(c.after.name);
-		}
-	}
-	return names;
-}
-
-function matchesLeafSymbol(fn: FunctionMetric, symbol: string): boolean {
-	return fn.name === symbol || fn.name.endsWith(`.${symbol}`);
-}
-
-function isNewlyAddedLeaf(item: RuleFinding, funcs: QualityDelta["functions"]): boolean {
-	if (!item.symbol) return false;
-	const sym = item.symbol;
-	const added = funcs.added.find(fn => fn.file === item.file && matchesLeafSymbol(fn, sym));
-	if (!added) return false;
-	return !funcs.removed.some(fn => fn.name === added.name);
-}
-
-function isPromotedMicroSlice(
-	item: RuleFinding,
-	shrunkCallers: Set<string>,
-	funcs: QualityDelta["functions"],
-): boolean {
-	if (item.rule !== "single-caller-leaf") return false;
-	if (!item.symbol || PURE_PREDICATE_RE.test(item.symbol)) return false;
-	if (!item.caller || !shrunkCallers.has(item.caller)) return false;
-	return isNewlyAddedLeaf(item, funcs);
-}
-
 function collectRuleGateFindings(
 	pkg: string,
 	diff: QualityDelta,
@@ -483,14 +477,8 @@ function collectRuleGateFindings(
 ): GateFinding[] {
 	const findings: GateFinding[] = [];
 	const added = diff.added_rule_findings;
-	// Prevent micro-slicing hotspots into trivial single-caller helpers
-	const shrunkCallers = shrunkCallerNames(diff.functions.changed);
 	const redRules = rankRuleFindings(
-		added.filter(
-			item =>
-				(item.severity !== "advisory" && item.severity !== "commit-hint") ||
-				isPromotedMicroSlice(item, shrunkCallers, diff.functions),
-		),
+		added.filter(item => item.severity !== "advisory" && item.severity !== "commit-hint"),
 	);
 	if (redRules.length > 0) {
 		const rules = [...new Set(redRules.map(f => f.rule))].sort().join(", ");
@@ -714,7 +702,9 @@ export function guardViolations(
 	if (!isTestFile) {
 		violations.push(...productionViolations(base, current));
 	}
-	const currentRed = (current.ruleFindings ?? []).filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
+	const currentRed = (current.ruleFindings ?? []).filter(
+		item => item.severity !== "advisory" && item.severity !== "commit-hint" && !MID_EDIT_SUPPRESSED_RULES.has(item.rule),
+	);
 	const baseRed = (base?.ruleFindings ?? []).filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
 	const addedRed = filterNewlyIntroducedRules(base, diffRuleFindings(baseRed, currentRed));
 	violations.push(
@@ -733,7 +723,8 @@ export function guardAdvisories(
 ): string[] {
 	const currentAmber = (current.ruleFindings ?? []).filter(item => item.severity === "advisory");
 	const baseAmber = (base?.ruleFindings ?? []).filter(item => item.severity === "advisory");
-	const clustered = clusterAdvisoryDupFindings(diffRuleFindings(baseAmber, currentAmber));
+	const addedAmber = filterNewlyIntroducedRules(base, diffRuleFindings(baseAmber, currentAmber), options?.splitFileCognitive);
+	const clustered = clusterAdvisoryDupFindings(addedAmber);
 	const { shown, omitted } = rankAndCapAdvisories(clustered, options);
 	if (shown.length === 0) return [];
 	const lines = shown.map(hit => `${hit.file}:${hit.line} [${hit.score}%] ${hit.rule}: ${hit.message}`);
@@ -747,12 +738,14 @@ function productionViolations(base: QualityReport | null, current: QualityReport
 		...diff.added.map(after => ({ after })),
 		...diff.changed,
 	].sort((a, b) => a.after.line - b.after.line);
+	const baseFiles = new Set((base?.functions ?? []).map(fn => fn.file));
+	const deadItems = current.deadPrivate.filter(d => base !== null && baseFiles.has(d.file));
 	return [
 		...pairs.flatMap(pair => metricViolations(pair.after, pair.before)),
 		...newNamedViolations(current.singleUse, new Set((base?.singleUse ?? []).map(s => s.name)), s =>
 			`${s.file}:${s.line} ${s.name} (single-use type with 0 methods and ${s.refs} sig ref; remove one-shot parameter bag or give it cohesive methods)`,
 		),
-		...newNamedViolations(current.deadPrivate, new Set((base?.deadPrivate ?? []).map(d => d.name)), d =>
+		...newNamedViolations(deadItems, new Set((base?.deadPrivate ?? []).map(d => d.name)), d =>
 			`${d.file}:${d.line} ${d.name} (unused private function in unit)`,
 		),
 	];
@@ -768,7 +761,7 @@ function metricViolations(fn: FunctionMetric, prev: FunctionMetric | undefined):
 	}
 	if (paramsExceeded(fn, prev)) {
 		violations.push(
-			`${fn.file}:${fn.line} ${fn.name} (params=${fn.paramCount}, max 6; use cohesive scope struct or Options/Config struct)`,
+			`${fn.file}:${fn.line} ${fn.name} (params=${fn.paramCount}, max 6; reuse an existing package struct or extract a cohesive scope struct with <= 10 fields and >= 1 method — no 0-method one-shot parameter bags)`,
 		);
 	}
 	return violations;
@@ -886,33 +879,124 @@ function ruleFindingKey(item: RuleFinding): string {
 	return `${item.file}|${item.rule}|${item.message}`;
 }
 
+function advisoryReviewKey(item: RuleFinding): string {
+	return `${item.rule}|${item.symbol || `${item.file}:${item.line}`}`;
+}
+
+function collectAdvisoryRules(
+	input: RuleFinding[] | Array<{ pkg: string; diff: QualityDelta }>,
+): Array<{ pkg?: string; item: RuleFinding }> {
+	const entries: Array<{ pkg?: string; item: RuleFinding }> = [];
+	for (const elem of input) {
+		if ("diff" in elem) {
+			for (const item of elem.diff.added_rule_findings) {
+				if (item.severity === "advisory") entries.push({ pkg: elem.pkg, item });
+			}
+		} else if (elem.severity === "advisory") {
+			entries.push({ item: elem });
+		}
+	}
+	return entries;
+}
+
+export function extractHighConfidenceAdvisories(
+	reportsOrFindings: RuleFinding[] | Array<{ pkg: string; diff: QualityDelta }>,
+	minScore = 80,
+): ScoredAdvisoryItem[] {
+	const out: ScoredAdvisoryItem[] = [];
+	const seen = new Set<string>();
+	for (const { pkg, item } of collectAdvisoryRules(reportsOrFindings)) {
+		const score = scoreRuleFinding(item);
+		if (score < minScore) continue;
+		const key = advisoryReviewKey(item);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		const prefix = pkg ? `[${pkg}] ` : "";
+		out.push({
+			key,
+			score,
+			line: `  - ${prefix}${item.file}:${item.line} [${score}%] ${item.rule}: ${item.message}`,
+		});
+	}
+	return out.sort((a, b) => b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
 const TEST_PAIR_RULE_PREFIXES: Record<string, string> = {
 	"redundant-layer-test": "layer-test:",
 	"duplicate-test-matrix": "test-matrix:",
 };
 
+function summarizeBaseFiles(before: QualityReport): Map<string, FileBudgetStat> {
+	const stats = new Map<string, FileBudgetStat>();
+	for (const fn of before.functions) {
+		const prev = stats.get(fn.file) ?? { lines: 0, cognitive: 0 };
+		stats.set(fn.file, { lines: prev.lines, cognitive: prev.cognitive + fn.cognitive });
+	}
+	for (const [file, fs] of Object.entries(before.fileStats ?? {})) {
+		const prev = stats.get(file);
+		stats.set(file, {
+			lines: fs.lines,
+			cognitive: Math.max(fs.cognitive, prev?.cognitive ?? 0),
+		});
+	}
+	return stats;
+}
+
+function allCalmCallersExceededBaseBudget(
+	message: string,
+	stats: Map<string, FileBudgetStat>,
+	splitBudget: number,
+): boolean {
+	const match = CALLER_FILES_RE.exec(message);
+	if (!match) return false;
+	const files = match[1].split(",").map(s => s.trim()).filter(Boolean);
+	if (files.length === 0) return false;
+	return files.every(file => {
+		const st = stats.get(file);
+		return Boolean(st && (st.cognitive >= splitBudget || st.lines >= SPLIT_FILE_MAX_LINES));
+	});
+}
+
 function isNewlyIntroducedRule(
 	item: RuleFinding,
 	baseProdFiles: Set<string>,
 	baseTests: Set<string>,
+	baseStats: Map<string, FileBudgetStat>,
+	splitBudget: number,
 ): boolean {
-	if (item.rule === "fragment-file" || item.rule === "premature-file-split") {
+	if (item.rule === "fragment-file") {
 		return !baseProdFiles.has(item.file);
+	}
+	if (item.rule === "premature-file-split") {
+		return !baseProdFiles.has(item.file) && !allCalmCallersExceededBaseBudget(item.message, baseStats, splitBudget);
 	}
 	const prefix = TEST_PAIR_RULE_PREFIXES[item.rule];
 	if (!prefix || !item.symbol?.startsWith(prefix)) return true;
-	const [t1, t2] = item.symbol.slice(prefix.length).split("|");
-	return Boolean(t1 && t2 && !baseTests.has(t1) && !baseTests.has(t2));
+	const [lhs, rhs] = item.symbol.slice(prefix.length).split("|");
+	if (!lhs || !rhs || baseTests.has(lhs)) return false;
+	if (item.rule === "redundant-layer-test") {
+		return rhs.split(",").some(anc => Boolean(anc) && !baseTests.has(anc));
+	}
+	return !baseTests.has(rhs);
 }
 
-function filterNewlyIntroducedRules(before: QualityReport | null, added: RuleFinding[]): RuleFinding[] {
+function filterNewlyIntroducedRules(
+	before: QualityReport | null,
+	added: RuleFinding[],
+	splitFileCognitive = DEFAULT_SPLIT_FILE_COGNITIVE,
+): RuleFinding[] {
 	const baseTestList = before?.testFunctions ?? [];
-	if (!before || (before.functions.length === 0 && baseTestList.length === 0)) {
+	const hasFileStats = before?.fileStats !== undefined && Object.keys(before.fileStats).length > 0;
+	if (!before || (before.functions.length === 0 && baseTestList.length === 0 && !hasFileStats)) {
 		return added;
 	}
-	const baseProdFiles = new Set(before.functions.map(fn => fn.file));
+	const baseProdFiles = new Set([
+		...before.functions.map(fn => fn.file),
+		...Object.keys(before.fileStats ?? {}),
+	]);
 	const baseTests = new Set(baseTestList.map(t => `${t.file}:${t.name}`));
-	return added.filter(item => isNewlyIntroducedRule(item, baseProdFiles, baseTests));
+	const baseStats = summarizeBaseFiles(before);
+	return added.filter(item => isNewlyIntroducedRule(item, baseProdFiles, baseTests, baseStats, splitFileCognitive));
 }
 
 function diffRuleFindings(before: RuleFinding[], after: RuleFinding[]): RuleFinding[] {

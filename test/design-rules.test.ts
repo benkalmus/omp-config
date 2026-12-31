@@ -142,9 +142,8 @@ function checkPresent(val: unknown, err: Error): Error | null {
 	return err;
 }
 export function run(kind: string): number {
-	const flag = kind === "a";
 	checkPresent(kind, new Error("eager"));
-	return checkMode(kind, flag) + onlyImpl.fetch();
+	return checkMode(kind, true) + checkMode(kind, false) + onlyImpl.fetch();
 }
 `,
 	});
@@ -318,8 +317,11 @@ test("pycheck parity: large-string-literal (+25% test limits, docstring exempt),
 			`    return _tiny(x) + _single`,
 			`class Service:`,
 			`    cfg: str`,
-			`    def _set_cfg(self, cfg: str) -> None:`,
+			`    def set_cfg(self, cfg: str) -> str:`,
 			`        self.cfg = cfg`,
+			`        return self._run(self.cfg)`,
+			`    def check_cfg(self) -> str:`,
+			`        return self._run(self.cfg)`,
 			`    def _run(self, cfg: str) -> str:`,
 			`        return cfg`,
 			`BAD_STR = """${elevenLines}"""`,
@@ -357,7 +359,7 @@ test("tscheck parity: large-string-literal (+25% test limits, generated exempt),
 			`export function pub(x: number): number { return tiny(x) + single; }`,
 			`export class Svc {`,
 			`  cfg: string = "";`,
-			`  private setCfg(cfg: string): void { this.cfg = cfg; }`,
+			`  private setCfg(cfg: string): string { this.cfg = cfg; return this.run(this.cfg); }`,
 			`  private run(cfg: string): string { return cfg; }`,
 			`}`,
 			`export const BAD = "${elevenLines}";`,
@@ -527,7 +529,7 @@ test("dup-code exact-body catches verbatim short helpers in Python and TS withou
 	const pyExact = pyRep.ruleFindings.filter(f => f.rule === "dup-code");
 	assert.deepEqual(
 		pyExact.map(f => ({ source: f.source, severity: f.severity, symbol: f.symbol, value: f.value })),
-		[{ source: "pycheck:dup-code:exact-body", severity: "error", symbol: "pair:clean_path|normalize_path", value: 2 }],
+		[{ source: "pycheck:dup-code:exact-body", severity: "error", symbol: "pair:clean_path|normalize_path", value: 1 }],
 	);
 
 	const tsRep = runTscheck({
@@ -548,6 +550,6 @@ test("dup-code exact-body catches verbatim short helpers in Python and TS withou
 	const tsExact = tsRep.ruleFindings.filter(f => f.rule === "dup-code");
 	assert.deepEqual(
 		tsExact.map(f => ({ source: f.source, severity: f.severity, symbol: f.symbol, value: f.value })),
-		[{ source: "tscheck:dup-code:exact-body", severity: "error", symbol: "pair:cleanPath|normalizePath", value: 2 }],
+		[{ source: "tscheck:dup-code:exact-body", severity: "error", symbol: "pair:cleanPath|normalizePath", value: 1 }],
 	);
 });

@@ -32,58 +32,85 @@ func hasRule(findings []RuleFinding, rule string) bool {
 	return false
 }
 
+func findRule(findings []RuleFinding, rule string) (RuleFinding, bool) {
+	for _, f := range findings {
+		if f.Rule == rule {
+			return f, true
+		}
+	}
+	return RuleFinding{}, false
+}
+
 func TestDesignRules_ModeParam(t *testing.T) {
 	tests := []struct {
-		name     string
-		src      string
-		wantFlag bool
+		name           string
+		src            string
+		wantSev        string
+		wantMsgContain string
 	}{
 		{
-			name: "flags-caller-local-computed-bool-mode-param",
+			name: "advisory-caller-local-computed-bool-mode-param",
 			src: `package p
 func Run(kind string) error {
 	onlyID := kind == "a"
 	return checkProvider(kind, onlyID)
 }
 func checkProvider(k string, onlyID bool) error {
-	if onlyID {
-		return nil
-	}
+	if onlyID { return nil }
 	return nil
-}
-`,
-			wantFlag: true,
+}`,
+			wantSev:        "advisory",
+			wantMsgContain: "(caller-computed); double-check",
 		},
 		{
-			name: "flags-split-string-literal-mode-param",
+			name: "error-literal-bool-mode-param",
+			src: `package p
+func Run() error {
+	_ = checkMode(true)
+	return checkMode(false)
+}
+func checkMode(strict bool) error {
+	if strict { return nil }
+	return nil
+}`,
+			wantSev:        "error",
+			wantMsgContain: "(literal call args)",
+		},
+		{
+			name: "error-split-string-literal-mode-param",
 			src: `package p
 func Run() error {
 	_ = checkRole("main")
 	return checkRole("injected")
 }
 func checkRole(role string) error {
-	if role == "main" {
-		return nil
-	}
+	if role == "main" { return nil }
 	return nil
+}`,
+			wantSev:        "error",
+			wantMsgContain: "(literal call args)",
+		},
+		{
+			name: "exempts-selector-forwarded-receiver-and-param-field",
+			src: `package p
+type scope struct { ignoreLimits bool }
+func (s scope) Run(other scope) error {
+	_ = checkItems(s.ignoreLimits)
+	return checkItems(other.ignoreLimits)
 }
-`,
-			wantFlag: true,
+func checkItems(ignoreLimits bool) error {
+	if ignoreLimits { return nil }
+	return nil
+}`,
 		},
 		{
 			name: "exempts-forwarded-exported-bool-param",
 			src: `package p
-func Validate(ignoreLimits bool) error {
-	return checkItems(ignoreLimits)
-}
+func Validate(ignoreLimits bool) error { return checkItems(ignoreLimits) }
 func checkItems(ignoreLimits bool) error {
-	if ignoreLimits {
-		return nil
-	}
+	if ignoreLimits { return nil }
 	return nil
-}
-`,
-			wantFlag: false,
+}`,
 		},
 		{
 			name: "exempts-unbranched-label-string-param",
@@ -92,20 +119,22 @@ func Run() string {
 	_ = formatMsg("main")
 	return formatMsg("injected")
 }
-func formatMsg(label string) string {
-	return label + ": missing"
-}
-`,
-			wantFlag: false,
+func formatMsg(label string) string { return label + ": missing" }`,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rep := analyzeFixture(t, map[string]string{"a.go": tt.src})
-			got := hasRule(rep.RuleFindings, "mode-param")
-			if got != tt.wantFlag {
-				t.Fatalf("mode-param got=%v want=%v findings=%+v", got, tt.wantFlag, rep.RuleFindings)
+			f, found := findRule(rep.RuleFindings, "mode-param")
+			if tt.wantSev == "" {
+				if found {
+					t.Fatalf("unexpected mode-param finding: %+v", f)
+				}
+				return
+			}
+			if !found || f.Severity != tt.wantSev || f.Value != 1 || !strings.Contains(f.Message, tt.wantMsgContain) {
+				t.Fatalf("mode-param got=(%v, %+v) want sev=%q msg~=%q", found, f, tt.wantSev, tt.wantMsgContain)
 			}
 		})
 	}
@@ -240,7 +269,7 @@ func tinyLeaf(x int) int {
 func Entry(s scope) int {
 	_ = amberPriv{}
 	_ = PublicAmber{}
-	return s.check(onlyHere) + tinyLeaf(1)
+	return s.check(s.cfg) + onlyHere + tinyLeaf(1)
 }
 `,
 	})
@@ -257,6 +286,90 @@ func Entry(s scope) int {
 		if _, ok := seen[want]; !ok {
 			t.Fatalf("missing expected %q in findings=%+v", want, rep.RuleFindings)
 		}
+	}
+}
+
+func TestDesignRules_RedundantReceiverParam(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		wantFlag bool
+	}{
+		{
+			name: "flags-when-all-calls-pass-same-recv-field",
+			src: `package p
+type builder struct { headers map[string]string }
+func (m *builder) build(x int, headers map[string]string) int { return x + len(headers) }
+func Run(m *builder) int {
+	return m.build(1, m.headers) + m.build(2, m.headers)
+}`,
+			wantFlag: true,
+		},
+		{
+			name: "exempts-when-one-call-passes-cloned-field",
+			src: `package p
+type builder struct { headers map[string]string }
+func clone(h map[string]string) map[string]string { return h }
+func (m *builder) build(x int, headers map[string]string) int { return x + len(headers) }
+func Run(m *builder) int {
+	return m.build(1, m.headers) + m.build(2, clone(m.headers))
+}`,
+			wantFlag: false,
+		},
+		{
+			name: "exempts-when-no-resolved-calls",
+			src: `package p
+type builder struct { headers map[string]string }
+func (m *builder) build(headers map[string]string) int { return len(headers) }`,
+			wantFlag: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := analyzeFixture(t, map[string]string{"a.go": tt.src})
+			f, got := findRule(rep.RuleFindings, "redundant-receiver-param")
+			if got != tt.wantFlag {
+				t.Fatalf("redundant-receiver-param got=%v want=%v findings=%+v", got, tt.wantFlag, rep.RuleFindings)
+			}
+			if got && (f.Severity != "error" || f.Value != 1) {
+				t.Fatalf("unexpected redundant-receiver-param payload: %+v", f)
+			}
+		})
+	}
+}
+
+func TestDesignRules_GeneratedFileSkipped(t *testing.T) {
+	rep := analyzeFixture(t, map[string]string{
+		"msg.pb.go": `// Code generated by protoc-gen-go. DO NOT EDIT.
+package p
+type GenMsg struct { f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11 int }
+func genLeaf(x int) int { return x + 1 }
+func Entry() int { _ = GenMsg{}; return genLeaf(1) }`,
+	})
+	if hasRule(rep.RuleFindings, "type-lifetime") || hasRule(rep.RuleFindings, "single-caller-leaf") {
+		t.Fatalf("generated .pb.go file must be skipped, got=%+v", rep.RuleFindings)
+	}
+}
+
+func TestDesignRules_SingleCallerLeafSharedCoreExempt(t *testing.T) {
+	rep := analyzeFixture(t, map[string]string{
+		"a.go": `package p
+func buildCore(tag string, x int) int { return len(tag) + x }
+func buildMain(x int) int { return buildCore("main", x) }
+func buildInjected(x int) int { return buildCore("injected", x) }
+func tinyLeaf(x int) int { return x + 1 }
+func EntryA(x int) int { return buildMain(x) + tinyLeaf(x) }
+func EntryB(x int) int { return buildInjected(x) }`,
+	})
+	var symbols []string
+	for _, f := range rep.RuleFindings {
+		if f.Rule == "single-caller-leaf" {
+			symbols = append(symbols, f.Symbol)
+		}
+	}
+	if len(symbols) != 1 || symbols[0] != "tinyLeaf" {
+		t.Fatalf("expected only tinyLeaf as single-caller-leaf (shared-core wrappers exempt), got=%v", symbols)
 	}
 }
 

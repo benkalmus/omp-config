@@ -50,7 +50,7 @@ test("reports guard violations for an edited Go file against HEAD", async () => 
 		);
 		const astcheckCalls = calls.filter(c => c.cmd === "astcheck");
 		assert.equal(astcheckCalls.length, 2);
-		assert.ok(astcheckCalls.some(c => (c.args[1] ?? "").includes("quality-rev-") && c.args.includes("foo.go")));
+		assert.ok(astcheckCalls.some(c => (c.args[1] ?? "").includes("quality-rev-") && !c.args.includes("-file")));
 		assert.ok(astcheckCalls.some(c => (c.args[1] ?? "").endsWith("/pkg/a") && c.args.includes("foo.go")));
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
@@ -96,29 +96,70 @@ test("ignores non-adapter paths and vendored files", async () => {
 	}
 });
 
-test("treats an untracked new Go file as having no HEAD baseline", async () => {
-	const repo = initRepo({ "pkg/a/keep.go": "package a\n" });
+test("loads unit-wide HEAD baseline for a new untracked file in an existing package", async () => {
+	const repo = initRepo({
+		"pkg/a/keep.go": "package a\n",
+		"pkg/a/mainsearch_test.go": "package a\n",
+	});
 	try {
 		writeRepoFile(repo, "pkg/a/new.go", "package a\n");
-		const current = astReport({
+		writeRepoFile(repo, "pkg/a/source_config_test.go", "package a\n");
+		const unitBase = {
+			...astReport({
+				functions: [rawFn({ file: "keep.go", name: "keep", cyclomatic: 2, cognitive: 1 })],
+			}),
+			test_functions: [{ file: "mainsearch_test.go", line: 10, name: "TestMainSearch" }],
+		};
+		const newProdCurrent = astReport({
 			functions: [rawFn({ file: "new.go", cyclomatic: 12, cognitive: 3 })],
 		});
-		const astDirs: string[] = [];
+		const newTestCurrent = {
+			...astReport({
+				rule_findings: [
+					{
+						file: "source_config_test.go",
+						line: 5,
+						rule: "redundant-layer-test",
+						severity: "advisory",
+						symbol: "layer-test:source_config_test.go:TestHelper|mainsearch_test.go:TestMainSearch",
+						message: "TestHelper tests private helper; double-check whether already exercised",
+						value: 1,
+					},
+				],
+			}),
+			test_functions: [
+				{ file: "mainsearch_test.go", line: 10, name: "TestMainSearch" },
+				{ file: "source_config_test.go", line: 5, name: "TestHelper" },
+			],
+		};
+		let revCalls = 0;
 		const { pi, handlers } = makePi({
 			astcheck(args) {
-				astDirs.push(args[1] ?? "");
-				return { code: 0, stdout: JSON.stringify(current), stderr: "" };
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) {
+					revCalls++;
+					return { code: 0, stdout: JSON.stringify(unitBase), stderr: "" };
+				}
+				const target = args.includes("source_config_test.go") ? newTestCurrent : newProdCurrent;
+				return { code: 0, stdout: JSON.stringify(target), stderr: "" };
 			},
 		});
 		astcheckGuard(pi as never);
 		const toolResult = handlers.get("tool_result")!;
-		const result = (await toolResult(
+		const prodRes = (await toolResult(
 			{ isError: false, toolName: "write", input: { path: "pkg/a/new.go" } },
 			{ cwd: repo },
 		)) as { additionalContext?: string };
-		assert.match(result?.additionalContext ?? "", /FIX pkg\/a\/new\.go \(file_lines=1 max_cyc=12/);
-		assert.equal(astDirs.length, 1);
-		assert.equal(astDirs[0].includes("quality-rev-"), false);
+		assert.match(prodRes?.additionalContext ?? "", /FIX pkg\/a\/new\.go \(file_lines=1 max_cyc=12/);
+		assert.equal(revCalls, 1);
+
+		// Brand-new test file reuses the cached unit baseline and suppresses redundant-layer-test against pre-existing TestMainSearch.
+		const testRes = await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/source_config_test.go" } },
+			{ cwd: repo },
+		);
+		assert.equal(testRes, undefined);
+		assert.equal(revCalls, 1);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
@@ -184,7 +225,7 @@ test("extracts edited paths from edit input", async () => {
 	}
 });
 
-test("caches HEAD baseline at same HEAD and invalidates on new commit", async () => {
+test("caches session baseline across commits and refreshes on session_start", async () => {
 	const repo = initRepo({ "pkg/a/foo.go": "package a\nfunc A() {}\n" });
 	try {
 		let revSnapshots = 0;
@@ -197,9 +238,7 @@ test("caches HEAD baseline at same HEAD and invalidates on new commit", async ()
 		});
 		astcheckGuard(pi as never);
 		const toolResult = handlers.get("tool_result")!;
-
-		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } }, { cwd: repo });
-		assert.equal(revSnapshots, 1);
+		const sessionStart = handlers.get("session_start")!;
 
 		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } }, { cwd: repo });
 		assert.equal(revSnapshots, 1);
@@ -208,8 +247,73 @@ test("caches HEAD baseline at same HEAD and invalidates on new commit", async ()
 		execFileSync("git", ["add", "pkg/a/foo.go"], { cwd: repo });
 		execFileSync("git", ["commit", "-m", "advance"], { cwd: repo });
 
+		// Same session retains initial baseline SHA.
+		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } }, { cwd: repo });
+		assert.equal(revSnapshots, 1);
+
+		// New session picks up the advanced HEAD.
+		await sessionStart({}, { cwd: repo });
 		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } }, { cwd: repo });
 		assert.equal(revSnapshots, 2);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("deduplicates unchanged advisory NOTEs per session while continuing to emit FIX violations", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	try {
+		const current = astReport({
+			functions: [rawFn({ cyclomatic: 12, cognitive: 3 })],
+			rule_findings: [
+				{
+					file: "foo.go",
+					line: 10,
+					rule: "dup-code",
+					source: "astcheck:dup-code:parallel-method",
+					severity: "advisory",
+					symbol: "pair:A|B",
+					message: "parallel methods A and B (overlap=0.72); double-check whether shared logic can be extracted",
+					value: 1,
+				},
+			],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				return {
+					code: 0,
+					stdout: JSON.stringify(dir.includes("quality-rev-") ? astReport() : current),
+					stderr: "",
+				};
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const sessionStart = handlers.get("session_start")!;
+
+		const first = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(first?.additionalContext ?? "", /FIX pkg\/a\/foo\.go/);
+		assert.match(first?.additionalContext ?? "", /NOTE pkg\/a\/foo\.go \(near-limit advisory\):/);
+
+		// Second edit emits FIX again, but suppresses the identical NOTE.
+		const second = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(second?.additionalContext ?? "", /FIX pkg\/a\/foo\.go/);
+		assert.doesNotMatch(second?.additionalContext ?? "", /NOTE pkg\/a\/foo\.go/);
+
+		// New session resets deduplication.
+		await sessionStart({}, { cwd: repo });
+		const third = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(third?.additionalContext ?? "", /NOTE pkg\/a\/foo\.go \(near-limit advisory\):/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

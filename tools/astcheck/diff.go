@@ -69,11 +69,15 @@ type DiffReport struct {
 }
 
 func analyzeWorktreeDiff(root, baseRev, fileFilter, rootFunc string, shallow bool) (DiffReport, error) {
-	after, err := analyzeDir(root, fileFilter, rootFunc, shallow)
+	before, err := analyzeGitBase(root, baseRev, fileFilter, rootFunc, shallow)
 	if err != nil {
 		return DiffReport{}, err
 	}
-	return diffAgainstBase(root, baseRev, fileFilter, rootFunc, shallow, after)
+	after, err := analyzeDirWithBase(root, fileFilter, rootFunc, shallow, before.FileStats)
+	if err != nil {
+		return DiffReport{}, err
+	}
+	return buildDiffReport(baseRev, root, before, after), nil
 }
 
 func analyzeStagedDiff(root, baseRev, fileFilter, rootFunc string, shallow bool) (DiffReport, error) {
@@ -82,25 +86,31 @@ func analyzeStagedDiff(root, baseRev, fileFilter, rootFunc string, shallow bool)
 		return DiffReport{}, err
 	}
 	defer cleanupStaged()
-	after, err := analyzeDir(stagedDir, fileFilter, rootFunc, shallow)
+	before, err := analyzeGitBase(root, baseRev, fileFilter, rootFunc, shallow)
 	if err != nil {
 		return DiffReport{}, err
 	}
-	return diffAgainstBase(root, baseRev, fileFilter, rootFunc, shallow, after)
-}
-
-func diffAgainstBase(root, baseRev, fileFilter, rootFunc string, shallow bool, after Report) (DiffReport, error) {
-	baseDir, cleanup, err := exportGitBase(root, baseRev, shallow)
-	if err != nil {
-		return DiffReport{}, err
-	}
-	defer cleanup()
-
-	before, err := analyzeBaseDir(baseDir, fileFilter, rootFunc, shallow)
+	after, err := analyzeDirWithBase(stagedDir, fileFilter, rootFunc, shallow, before.FileStats)
 	if err != nil {
 		return DiffReport{}, err
 	}
 	return buildDiffReport(baseRev, root, before, after), nil
+}
+
+func analyzeGitBase(repoRoot, baseRev, fileFilter, rootFunc string, shallow bool) (Report, error) {
+	baseDir, cleanup, err := exportGitBase(repoRoot, baseRev, shallow)
+	if err != nil {
+		return Report{}, err
+	}
+	defer cleanup()
+	return analyzeBaseDir(baseDir, fileFilter, rootFunc, shallow)
+}
+
+func analyzeDirWithBase(root, fileFilter, rootFunc string, shallow bool, baseStats map[string]FileStat) (Report, error) {
+	prevBase := activeDupOptions.baseFileStats
+	activeDupOptions.baseFileStats = baseStats
+	defer func() { activeDupOptions.baseFileStats = prevBase }()
+	return analyzeDir(root, fileFilter, rootFunc, shallow)
 }
 
 func exportGitIndex(root string, shallow bool) (string, func(), error) {

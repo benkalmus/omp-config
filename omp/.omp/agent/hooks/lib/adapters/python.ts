@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import { executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type SnapshotSettings } from "../adapters.ts";
+import { buildUnitFileStats, executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type SnapshotSettings } from "../adapters.ts";
 import {
 	AnalysisError,
 	emptyQualityReport,
@@ -356,9 +356,11 @@ export const pythonAdapter: LanguageAdapter = {
 		const report = await runPycheck(pi, req, config);
 		const ruffFindings = await runRuff(pi, req, unitFiles, config);
 		const pyrightFindings = await runPyright(pi, req, unitFiles, config);
+		const mappedFns = report.functions.map(fn => ({ ...fn, maxNestingDepth: fn.maxDepth ?? 0 }));
 		return {
 			...report,
-			functions: report.functions.map(fn => ({ ...fn, maxNestingDepth: fn.maxDepth ?? 0 })),
+			fileStats: buildUnitFileStats(req.unitDir, unitFiles, mappedFns),
+			functions: mappedFns,
 			metadata: {
 				language: "python",
 				analyzer: "pycheck",

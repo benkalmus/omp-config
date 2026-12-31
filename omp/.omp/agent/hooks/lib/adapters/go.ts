@@ -4,6 +4,7 @@ import { normalizePath, type LanguageAdapter, type AnalyzeRequest, type RawFuncM
 import {
 	AnalysisError,
 	makeQualityReport,
+	type FileBudgetStat,
 	type QualityReport,
 	type FunctionMetric,
 	type SingleUseItem,
@@ -36,6 +37,7 @@ interface RawSymbol {
 
 interface RawReport {
 	production_lines?: number;
+	file_stats?: Record<string, FileBudgetStat>;
 	functions?: RawFuncMetric[];
 	test_functions?: RawSymbol[];
 	single_use_structs?: RawSingleUse[];
@@ -182,6 +184,7 @@ function mapReport(parsed: RawReport): QualityReport {
 	return {
 		...makeQualityReport({
 			productionLines: parsed.production_lines ?? 0,
+			fileStats: parsed.file_stats,
 			metadata: {
 				language: "go",
 				analyzer: "astcheck",
