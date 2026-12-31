@@ -799,6 +799,22 @@ function recordAnalyzedUnit(
 	for (const tf of result.baseTestFiles) baseTestFiles.add(tf);
 }
 
+function reconcileSkippedExternalChecks(
+	baseReport: QualityReport,
+	currentReport: QualityReport,
+): { effectiveCurrent: QualityReport; skippedChecks: string[] } {
+	const baseSkipped = new Set(baseReport.metadata?.skippedChecks ?? []);
+	const skippedChecks = [...new Set([...(currentReport.metadata?.skippedChecks ?? []), ...baseSkipped])];
+	if (baseSkipped.size === 0) return { effectiveCurrent: currentReport, skippedChecks };
+	return {
+		effectiveCurrent: {
+			...currentReport,
+			ruleFindings: currentReport.ruleFindings.filter(f => !f.source || !baseSkipped.has(f.source)),
+		},
+		skippedChecks,
+	};
+}
+
 function evaluateUnitReports(
 	unit: TouchedUnit,
 	baseUnitDir: string,
@@ -806,7 +822,8 @@ function evaluateUnitReports(
 	currentReport: QualityReport,
 	referenceConfig: QualityReferenceConfig,
 ): { findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] } {
-	const diff = diffReports(baseReport, currentReport, {
+	const { effectiveCurrent, skippedChecks } = reconcileSkippedExternalChecks(baseReport, currentReport);
+	const diff = diffReports(baseReport, effectiveCurrent, {
 		splitFileCognitive: referenceConfig.splitFileCognitive,
 	});
 	const unitFindings = downgradeAdvisory(
@@ -819,9 +836,8 @@ function evaluateUnitReports(
 		unit.adapter.id,
 		referenceConfig,
 	);
-	const skipped = currentReport.metadata?.skippedChecks;
-	if (skipped && skipped.length > 0) {
-		unitFindings.push(deadlineSkipFinding(unit.relDir, skipped.join(", ")));
+	if (skippedChecks.length > 0) {
+		unitFindings.push(deadlineSkipFinding(unit.relDir, skippedChecks.join(", ")));
 	}
 	const { hasBaseTests, baseTestFiles } = summarizeBaseUnitTests(baseUnitDir, unit, baseReport);
 	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }], hasBaseTests, baseTestFiles };
