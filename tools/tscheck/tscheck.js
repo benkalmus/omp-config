@@ -1925,8 +1925,7 @@ function collectTsExtMethodCalls(prodMods, methodsByClass) {
 
 function isTsParamBagCandidate(n, sigRefs) {
   if (!n.name || tsHasExportModifier(n) || (n.heritageClauses && n.heritageClauses.length > 0)) return false;
-  const name = n.name.text;
-  return !/(?:Options|Config|Props|State)$/.test(name) && !sigRefs.has(name);
+  return !sigRefs.has(n.name.text);
 }
 
 function evalTsClassParamBag(n, sf, file, sigRefs, extCalls) {

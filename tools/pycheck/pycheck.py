@@ -1095,6 +1095,9 @@ def _py_eval_class_lifetime(
     sig_refs: dict[str, set[str]],
     ext_calls: dict[str, set[str]],
 ) -> dict[str, object] | None:
+    all_fields = len(_py_class_all_fields(node))
+    if _py_is_one_method_param_bag(node, all_fields, sig_refs, ext_calls):
+        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"private class {node.name} has {all_fields} fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope class (>= 3 methods) or direct parameters", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": 1}
     if node.name.endswith(("Options", "Config")):
         return None
     is_private = _py_is_private_name(node.name)
@@ -1108,9 +1111,6 @@ def _py_eval_class_lifetime(
     )
     if fields > red:
         return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (max {red}); split cohesive concerns", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": fields}
-    all_fields = len(_py_class_all_fields(node))
-    if _py_is_one_method_param_bag(node, all_fields, sig_refs, ext_calls):
-        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"private class {node.name} has {all_fields} fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope class (>= 3 methods) or direct parameters", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": 1}
     if fields >= amber:
         return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (approaching limit {red})", "source": "pycheck:type-lifetime", "severity": "advisory", "symbol": node.name, "value": fields}
     return None

@@ -1427,12 +1427,12 @@ test("iter8 conformance #27: 1-method >=4-field parameter-bag struct/class fires
 			badFiles: {
 				"setup.go": [
 					"package p",
-					"type recommendSourceFactory struct {",
+					"type externalRetrievalState struct {",
 					"\tf1, f2, f3, f4, f5 int",
 					"}",
-					"func (s recommendSourceFactory) objectIDs() int { return s.f1 + s.f2 }",
-					"func (s recommendSourceFactory) build() int { return s.objectIDs() + s.f3 + s.f4 + s.f5 }",
-					"func Entry() int { return (recommendSourceFactory{f1: 1}).build() }",
+					"func (s *externalRetrievalState) objectIDs() int { return s.f1 + s.f2 }",
+					"func (s *externalRetrievalState) processResult() int { return s.objectIDs() + s.f3 + s.f4 + s.f5 }",
+					"func Entry() int { s := &externalRetrievalState{f1: 1}; return s.processResult() }",
 				].join("\n"),
 			},
 			goodFiles: {
@@ -1456,7 +1456,7 @@ test("iter8 conformance #27: 1-method >=4-field parameter-bag struct/class fires
 			adapter: pythonAdapter,
 			badFiles: {
 				"setup.py": [
-					"class _RecommendSourceFactory:",
+					"class _RetrievalOptions:",
 					"    f1: int",
 					"    f2: int",
 					"    f3: int",
@@ -1467,7 +1467,7 @@ test("iter8 conformance #27: 1-method >=4-field parameter-bag struct/class fires
 					"    def build(self) -> int:",
 					"        return self._object_ids() + self.f3 + self.f4 + self.f5",
 					"def entry() -> int:",
-					"    return _RecommendSourceFactory().build()",
+					"    return _RetrievalOptions().build()",
 				].join("\n"),
 			},
 			goodFiles: {
@@ -1500,12 +1500,12 @@ test("iter8 conformance #27: 1-method >=4-field parameter-bag struct/class fires
 			adapter: tsAdapter,
 			badFiles: {
 				"setup.ts": [
-					"class RecommendSourceFactory {",
+					"class ExternalRetrievalState {",
 					"\tf1 = 0; f2 = 0; f3 = 0; f4 = 0; f5 = 0;",
 					"\tobjectIDs(): number { return this.f1 + this.f2; }",
-					"\tbuild(): number { return this.objectIDs() + this.f3 + this.f4 + this.f5; }",
+					"\tprocessResult(): number { return this.objectIDs() + this.f3 + this.f4 + this.f5; }",
 					"}",
-					"export function entry(): number { return new RecommendSourceFactory().build(); }",
+					"export function entry(): number { return new ExternalRetrievalState().processResult(); }",
 				].join("\n"),
 			},
 			goodFiles: {

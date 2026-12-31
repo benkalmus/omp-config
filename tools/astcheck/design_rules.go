@@ -706,21 +706,24 @@ func (c structLifetimeChecker) isBreadthOneZeroMethod(name string) bool {
 func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (RuleFinding, bool) {
 	name := item.spec.Name.Name
 	fields, hasTag := countStructFields(st)
-	if hasTag || isExemptStructName(name) {
+	if hasTag {
+		return RuleFinding{}, false
+	}
+	line := c.fset.Position(item.spec.Pos()).Line
+	if c.isOneMethodParamBag(name, fields, st) {
+		msg := fmt.Sprintf("unexported struct %s has %d fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope struct (>= 3 methods) or direct parameters", name, fields)
+		return structLifetimeFinding(item.rel, line, name, "error", msg, 1), true
+	}
+	if isExemptStructName(name) {
 		return RuleFinding{}, false
 	}
 	amber, red, scope := privateStructAmberFields, privateStructRedFields, "unexported"
 	if ast.IsExported(name) {
 		amber, red, scope = publicStructAmberFields, publicStructRedFields, "exported"
 	}
-	line := c.fset.Position(item.spec.Pos()).Line
 	if fields > red {
 		msg := fmt.Sprintf("%s struct %s has %d fields (max %d); split cohesive concerns", scope, name, fields, red)
 		return structLifetimeFinding(item.rel, line, name, "error", msg, fields), true
-	}
-	if c.isOneMethodParamBag(name, fields, st) {
-		msg := fmt.Sprintf("unexported struct %s has %d fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope struct (>= 3 methods) or direct parameters", name, fields)
-		return structLifetimeFinding(item.rel, line, name, "error", msg, 1), true
 	}
 	if fields >= amber {
 		msg := fmt.Sprintf("%s struct %s has %d fields (approaching limit %d)", scope, name, fields, red)

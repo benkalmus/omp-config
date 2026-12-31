@@ -272,6 +272,32 @@ func Entry() int { return (recommendSourceFactory{f1: 1}).build() }`,
 			wantFlag: true,
 		},
 		{
+			name: "flags-pointer-composite-lit-state-and-options-one-method-bags",
+			src: `package p
+type externalRetrievalState struct {
+	f1, f2, f3, f4, f5 int
+}
+func (r *externalRetrievalState) processResult() int { return r.f1 + r.f2 + r.f3 + r.f4 + r.f5 }
+func Entry() int {
+	r := &externalRetrievalState{f1: 1}
+	return r.processResult()
+}`,
+			wantFlag: true,
+		},
+		{
+			name: "flags-options-suffix-one-method-bag-with-zero-type-refs",
+			src: `package p
+type retrievalOptions struct {
+	f1, f2, f3, f4, f5 int
+}
+func (o *retrievalOptions) apply() int { return o.f1 + o.f2 + o.f3 + o.f4 + o.f5 }
+func Entry() int {
+	o := &retrievalOptions{f1: 1}
+	return o.apply()
+}`,
+			wantFlag: true,
+		},
+		{
 			name: "allows-5-field-stateful-struct-with-mutex",
 			src: `package p
 import "sync"
