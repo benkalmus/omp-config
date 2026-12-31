@@ -43,6 +43,7 @@ install-tools:
 	go -C tools/astcheck install .
 	mkdir -p "$(TOOLS_BIN)"
 	install -m755 tools/pycheck/pycheck.py "$(TOOLS_BIN)/pycheck"
+	install -m644 tools/pycheck/_pycheck_test_rules.py "$(TOOLS_BIN)/_pycheck_test_rules.py"
 	npm --prefix tools/tscheck ci --no-audit --no-fund
 
 # Python, Ruff, and Pyright are the Python harness dependencies.

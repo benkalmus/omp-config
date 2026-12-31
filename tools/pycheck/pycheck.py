@@ -1045,9 +1045,19 @@ def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_o
         + _py_collect_dup_code(corpus, prod_trees, selected_rels, dup_opts)
         + _py_collect_file_budget(corpus, selected_rels, dup_opts)
         + _py_collect_redundant_tests(corpus, selected_rels)
+        + _load_iter2_rules().collect_iter2_rule_findings(corpus, selected_set, selected_rels)
     )
     findings.sort(key=lambda item: (str(item["file"]), int(str(item["line"])), str(item["rule"])))
     return findings
+
+
+def _load_iter2_rules() -> Any:
+    sys.modules.setdefault("pycheck", sys.modules[__name__])
+    tool_dir = str(Path(__file__).resolve().parent)
+    if tool_dir not in sys.path:
+        sys.path.insert(0, tool_dir)
+    import _pycheck_test_rules
+    return _pycheck_test_rules
 
 
 def _py_assigned_self_attrs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:

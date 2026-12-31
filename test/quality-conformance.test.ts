@@ -975,3 +975,186 @@ test("pythonAdapter dup-code:similar-function preserves shared pre-order 3-grams
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("iter2 cross-language conformance: all 6 test-efficiency, layer-ownership, and no-hardcoded-path rules fire in Go, Python, and TypeScript", async () => {
+	const iter2Rules = [
+		"duplicate-standalone-test",
+		"intra-table-duplicate-row",
+		"weak-test-assertion",
+		"tautological-mock-matrix",
+		"e2e-error-matrix",
+		"no-hardcoded-path",
+	] as const;
+	const badHome = "/" + "Users/alice/config.yaml";
+	const fixturesByLang = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			files: {
+				"app.go": [
+					"package p",
+					`func LoadPath() string { return "${badHome}" }`,
+					"func Compute(x int) (int, int, int, error) { if x < 0 { return 0, 0, 0, nil }; return x + 1, x + 2, x + 3, nil }",
+				].join("\n"),
+				"app_test.go": [
+					"package p",
+					'import "testing"',
+					"func TestStandaloneA(t *testing.T) {",
+					"\ta, b, c, err := Compute(1)",
+					"\tif err != nil { t.Fatal(err) }",
+					"\tif a <= 0 { t.Fatalf(\"bad a %d\", a) }",
+					"\tif b <= 0 { t.Fatalf(\"bad b %d\", b) }",
+					"\tif c <= 0 { t.Fatalf(\"bad c %d\", c) }",
+					"\tif a+b+c != 9 { t.Errorf(\"bad %d\", a) }",
+					"}",
+					"func TestStandaloneB(t *testing.T) {",
+					"\ta, b, c, err := Compute(2)",
+					"\tif err != nil { t.Fatal(err) }",
+					"\tif a <= 0 { t.Fatalf(\"bad a %d\", a) }",
+					"\tif b <= 0 { t.Fatalf(\"bad b %d\", b) }",
+					"\tif c <= 0 { t.Fatalf(\"bad c %d\", c) }",
+					"\tif a+b+c != 12 { t.Errorf(\"bad %d\", a) }",
+					"}",
+					"func TestDupRowsAndWeak(t *testing.T) {",
+					"\tx, _, _, err := Compute(3)",
+					"\tif err != nil || x == 0 { t.Fatal(err) }",
+					"\tcases := []struct{ name string; in, want int }{{\"a\", 1, 2}, {\"b\", 1, 2}}",
+					"\tfor _, tc := range cases { if tc.in+1 != tc.want { t.Fail() } }",
+					"}",
+					"type mockRepo struct{}",
+					"func (m *mockRepo) On(k string) *mockRepo { return m }",
+					"func (m *mockRepo) Return(v int) int { return v }",
+					"func TestMockEcho(t *testing.T) {",
+					"\tm := &mockRepo{}",
+					"\tm.On(\"a\").Return(1); m.On(\"b\").Return(2); m.On(\"c\").Return(3)",
+					"}",
+				].join("\n"),
+				"api_e2e_test.go": [
+					"package p",
+					'import "testing"',
+					"func TestAPIErrorsE2E(t *testing.T) {",
+					"\tcases := []struct{ name string; status int; wantErr bool }{",
+					"\t\t{\"e1\", 400, true}, {\"e2\", 401, true}, {\"e3\", 403, true}, {\"e4\", 422, true},",
+					"\t}",
+					"\tfor _, tc := range cases { if !tc.wantErr || tc.status < 400 { t.Fail() } }",
+					"}",
+				].join("\n"),
+			},
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			files: {
+				"app.py": [
+					"def load_path() -> str:",
+					`    return "${badHome}"`,
+					"def compute(x: int) -> tuple[int, int, int]:",
+					"    if x < 0: return (0, 0, 0)",
+					"    return (x + 1, x + 2, x + 3)",
+				].join("\n"),
+				"test_app.py": [
+					"from unittest.mock import MagicMock",
+					"from app import compute",
+					"def test_standalone_a() -> None:",
+					"    a, b, c = compute(1)",
+					"    total = a + b + c",
+					"    assert total == 9",
+					"    if a <= 0: raise AssertionError(str(a))",
+					"def test_standalone_b() -> None:",
+					"    a, b, c = compute(2)",
+					"    total = a + b + c",
+					"    assert total == 12",
+					"    if a <= 0: raise AssertionError(str(a))",
+					"def test_dup_rows_and_weak() -> None:",
+					"    first, _, _ = compute(3)",
+					"    assert first == 4",
+					"    cases = [('a', 1, 2), ('b', 1, 2)]",
+					"    for _name, x, want in cases:",
+					"        assert x + 1 == want",
+					"def test_mock_echo() -> None:",
+					"    m = MagicMock()",
+					"    m.a.return_value = 1",
+					"    m.b.return_value = 2",
+					"    m.c.return_value = 3",
+					"    assert m.a() == 1",
+				].join("\n"),
+				"test_api_e2e.py": [
+					"def test_e2e_errors() -> None:",
+					"    cases = [('e1', 400, True), ('e2', 401, True), ('e3', 403, True), ('e4', 422, True)]",
+					"    for _name, status, want_err in cases:",
+					"        assert want_err and status >= 400",
+				].join("\n"),
+			},
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			files: {
+				"app.ts": [
+					`export function loadPath(): string { return "${badHome}"; }`,
+					"export function compute(x: number): [number, number, number] {",
+					"\tif (x < 0) return [0, 0, 0];",
+					"\treturn [x + 1, x + 2, x + 3];",
+					"}",
+				].join("\n"),
+				"app.test.ts": [
+					'import { compute } from "./app.ts";',
+					"declare const vi: { fn: () => { mockReturnValue: (v: number) => void } };",
+					'test("standalone-a", () => {',
+					"\tconst [a, b, c] = compute(1);",
+					"\tif (a <= 0) throw new Error(String(a));",
+					"\tif (b <= 0) throw new Error(String(b));",
+					"\tconst sum = a + b + c;",
+					"\tif (sum !== 9) throw new Error(String(sum));",
+					"});",
+					'test("standalone-b", () => {',
+					"\tconst [a, b, c] = compute(2);",
+					"\tif (a <= 0) throw new Error(String(a));",
+					"\tif (b <= 0) throw new Error(String(b));",
+					"\tconst sum = a + b + c;",
+					"\tif (sum !== 12) throw new Error(String(sum));",
+					"});",
+					'test("dup-rows-and-weak", () => {',
+					"\tconst [first, _b, _c] = compute(3);",
+					"\tif (first !== 4) throw new Error(String(first));",
+					"\tconst cases = [{ name: 'a', x: 1, want: 2 }, { name: 'b', x: 1, want: 2 }];",
+					"\tfor (const tc of cases) { if (tc.x + 1 !== tc.want) throw new Error('bad'); }",
+					"});",
+					'test("mock-echo", () => {',
+					"\tconst a = vi.fn(); a.mockReturnValue(1);",
+					"\tconst b = vi.fn(); b.mockReturnValue(2);",
+					"\tconst c = vi.fn(); c.mockReturnValue(3);",
+					"});",
+				].join("\n"),
+				"api.e2e.test.ts": [
+					'test("e2e-errors", () => {',
+					"\tconst cases = [",
+					"\t\t{ name: 'e1', status: 400, wantErr: true },",
+					"\t\t{ name: 'e2', status: 401, wantErr: true },",
+					"\t\t{ name: 'e3', status: 403, wantErr: true },",
+					"\t\t{ name: 'e4', status: 422, wantErr: true },",
+					"\t];",
+					"\tfor (const tc of cases) { if (!tc.wantErr || tc.status < 400) throw new Error('bad'); }",
+					"});",
+				].join("\n"),
+			},
+		},
+	];
+
+	for (const lang of fixturesByLang) {
+		const dir = mkdtempSync(join(tmpdir(), `iter2-conformance-${lang.id}-`));
+		try {
+			for (const [name, content] of Object.entries(lang.files)) {
+				writeFileSync(join(dir, name), content, "utf8");
+			}
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			const report = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			const foundRules = new Set(report.ruleFindings.map(f => f.rule));
+			for (const rule of iter2Rules) {
+				assert.ok(foundRules.has(rule), `${lang.id}: missing ${rule} in ${JSON.stringify(report.ruleFindings)}`);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});

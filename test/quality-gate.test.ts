@@ -651,7 +651,7 @@ test("flags thin new Go package, over-exported symbols (pre-commit pause), and g
 
 		// Explicit trailers pass and surface the go.mod-scoped internal-import-fanout advisory in tool_result.
 		const retry = await toolCall(
-			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Thin-Package: shared boundary\nAllow-Export: planned external API'" } },
+			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Thin-Package: shared boundary\nAllow-Export: planned external API\nNo-Tests: internal refactor'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		);
 		assert.equal(retry, undefined);
@@ -1273,5 +1273,192 @@ test("premature-file-split gate: blocks 10-trivial-getter calm caller and exempt
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 		rmSync(binDir, { recursive: true, force: true });
+	}
+});
+
+test("untested-caller-package pauses once at [82%] when pkgA adds tests and pkgB modifies cog>=2 without updating pkgB tests", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/two\n\ngo 1.22\n",
+		"pkgA/a.go": "package pkga\nfunc A(x int) int { return x }\n",
+		"pkgA/a_test.go": `package pkga\nimport "testing"\nfunc TestA(t *testing.T) { _ = A(1) }\n`,
+		"pkgB/b.go": "package pkgb\nfunc B(x int) int { return x }\n",
+		"pkgB/b_test.go": `package pkgb\nimport "testing"\nfunc TestB(t *testing.T) { _ = B(1) }\n`,
+	});
+	try {
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const isBase = dir.includes("quality-rev-");
+				if (dir.endsWith("/pkgA") || dir.endsWith("pkgA")) {
+					return {
+						code: 0,
+						stdout: JSON.stringify(
+							astReport({
+								production_lines: 10,
+								functions: [{ name: "A", file: "a.go", line: 2, cyclomatic: 2, cognitive: isBase ? 1 : 2, exported: true, param_count: 1 }],
+							}),
+						),
+						stderr: "",
+					};
+				}
+				if (dir.endsWith("/pkgB") || dir.endsWith("pkgB")) {
+					return {
+						code: 0,
+						stdout: JSON.stringify(
+							astReport({
+								production_lines: 10,
+								functions: [{ name: "B", file: "b.go", line: 2, cyclomatic: 3, cognitive: isBase ? 1 : 3, exported: true, param_count: 1 }],
+							}),
+						),
+						stderr: "",
+					};
+				}
+				return { code: 0, stdout: JSON.stringify(astReport()), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const toolResult = handlers.get("tool_result")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		stageRepoFile(repo, "pkgA/a.go", "package pkga\nfunc A(x int) int { if x > 0 { return x }; return 0 }\n");
+		stageRepoFile(repo, "pkgA/a_test.go", `package pkga\nimport "testing"\nfunc TestA(t *testing.T) { _ = A(1) }\nfunc TestA2(t *testing.T) { _ = A(-1) }\n`);
+		stageRepoFile(repo, "pkgB/b.go", "package pkgb\nfunc B(x int) int { if x > 0 { return x + 1 }; return 0 }\n");
+
+		const first = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: update A and B'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(first?.block, true);
+		assert.match(first?.reason ?? "", /Advisory review/);
+		assert.match(first?.reason ?? "", /\[82%\] untested-caller-package/);
+		assert.match(first?.reason ?? "", /pkgB\/b\.go:1/);
+
+		const retry = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: update A and B'" } },
+			ctx,
+		);
+		assert.equal(retry, undefined);
+		const res = (await toolResult(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: update A and B'" } },
+			ctx,
+		)) as { additionalContext?: string };
+		assert.match(res?.additionalContext ?? "", /untested-caller-package/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("coverageGate advisory and strict detect uncovered-diff-blocks and subsumed-subtest-row on a real Go repo", async () => {
+	const baseCalc = [
+		"package calc",
+		"func Classify(x int) string {",
+		"\tif x > 0 {",
+		'\t\treturn "pos"',
+		"\t}",
+		'\treturn "other"',
+		"}",
+	].join("\n");
+	const baseTest = [
+		"package calc",
+		'import "testing"',
+		"func TestClassify(t *testing.T) {",
+		'\tt.Run("case-pos", func(t *testing.T) {',
+		'\t\tif Classify(5) != "pos" { t.Fatal("want pos") }',
+		"\t})",
+		"}",
+	].join("\n");
+	const updatedCalc = [
+		"package calc",
+		"func Classify(x int) string {",
+		"\tif x > 0 {",
+		'\t\treturn "pos"',
+		"\t}",
+		"\tif x < -10 {",
+		'\t\treturn "deep-neg"',
+		"\t}",
+		"\tif x < 0 {",
+		'\t\treturn "neg"',
+		"\t}",
+		'\treturn "zero"',
+		"}",
+	].join("\n");
+	const updatedTestSubsumed = [
+		"package calc",
+		'import "testing"',
+		"func TestClassify(t *testing.T) {",
+		'\tt.Run("case-pos", func(t *testing.T) {',
+		'\t\tif Classify(5) != "pos" { t.Fatal("want pos") }',
+		"\t})",
+		'\tt.Run("case-dup", func(t *testing.T) {',
+		'\t\tif Classify(10) != "pos" { t.Fatal("want pos") }',
+		"\t})",
+		"}",
+	].join("\n");
+	const repo = initRepo({
+		"go.mod": "module example.com/covdemo\n\ngo 1.22\n",
+		".omp-quality.json": JSON.stringify({ coverageGate: "advisory" }),
+		"pkg/calc.go": baseCalc,
+		"pkg/calc_test.go": baseTest,
+	});
+	try {
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const isBase = dir.includes("quality-rev-");
+				return {
+					code: 0,
+					stdout: JSON.stringify(
+						astReport({
+							production_lines: isBase ? 7 : 13,
+							functions: [{ name: "Classify", file: "calc.go", line: 2, cyclomatic: isBase ? 2 : 4, cognitive: isBase ? 1 : 3, exported: true, param_count: 1 }],
+						}),
+					),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const sessionStart = handlers.get("session_start")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		stageRepoFile(repo, "pkg/calc.go", updatedCalc);
+		stageRepoFile(repo, "pkg/calc_test.go", updatedTestSubsumed);
+
+		// Advisory mode pauses once on both [83%] uncovered-diff-blocks and [82%] subsumed-subtest-row.
+		const advPause = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: classify negatives'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(advPause?.block, true);
+		assert.match(advPause?.reason ?? "", /Advisory review/);
+		assert.match(advPause?.reason ?? "", /\[83%\] uncovered-diff-blocks/);
+		assert.match(advPause?.reason ?? "", /\[82%\] subsumed-subtest-row/);
+		assert.match(advPause?.reason ?? "", /TestClassify\/case-dup is subsumed by sibling TestClassify\/case-pos/);
+
+		const advRetry = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: classify negatives'" } },
+			ctx,
+		);
+		assert.equal(advRetry, undefined);
+
+		// Switch HEAD:.omp-quality.json to coverageGate: "strict" and verify hard block on uncovered-diff-blocks.
+		gitRun(repo, ["reset", "--hard", "HEAD"]);
+		stageRepoFile(repo, ".omp-quality.json", JSON.stringify({ coverageGate: "strict" }));
+		gitRun(repo, ["commit", "-q", "-m", "enable strict coverageGate"]);
+		await sessionStart({}, ctx);
+
+		stageRepoFile(repo, "pkg/calc.go", updatedCalc);
+		stageRepoFile(repo, "pkg/calc_test.go", updatedTestSubsumed);
+		const strictBlock = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: classify negatives'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(strictBlock?.block, true);
+		assert.match(strictBlock?.reason ?? "", /Blocked git commit in "strict" mode/);
+		assert.match(strictBlock?.reason ?? "", /uncovered diff block/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
 	}
 });

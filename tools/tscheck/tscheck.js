@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const ts = require("typescript");
+const { collectIter2RuleFindings } = require("./test_layer_rules");
 
 const VERSION = "1.0.0";
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
@@ -2803,7 +2804,7 @@ function buildTsTestFuncRecord(meta, mod, corpus, prodById) {
   const toks = collectTsMatrixTokens(meta.fnNode.body, prodById);
   const isMatrix = toks.length >= 5 && hasTsTestMatrixConstruct(meta.fnNode.body, meta.isEach);
   const grams = isMatrix ? tsNgrams(toks, 3) : new Set();
-  return { id: `${meta.file}:${meta.line}:${meta.name}`, file: meta.file, line: meta.line, name: meta.name, prodCallees, isMatrix, grams };
+  return { id: `${meta.file}:${meta.line}:${meta.name}`, file: meta.file, line: meta.line, name: meta.name, prodCallees, isMatrix, grams, fnNode: meta.fnNode, isEach: meta.isEach, callNode: meta.callNode || null, mod };
 }
 
 function isNamedTestVarDecl(decl) {
@@ -2834,7 +2835,7 @@ function collectModTestFuncs(mod, corpus, prodById, stripUnit) {
       if (!callInfo) continue;
       const fullName = suitePrefix ? `${suitePrefix} > ${callInfo.name}` : callInfo.name;
       if (callInfo.kind === "suite") { walkBlock(callInfo.fnNode.body, fullName); continue; }
-      out.push(buildTsTestFuncRecord({ name: fullName, fnNode: callInfo.fnNode, file, line: callInfo.line, isEach: callInfo.isEach }, mod, corpus, prodById));
+      out.push(buildTsTestFuncRecord({ name: fullName, fnNode: callInfo.fnNode, file, line: callInfo.line, isEach: callInfo.isEach, callNode: stmt.expression }, mod, corpus, prodById));
     }
   };
   walkBlock(sf, "");
@@ -3060,6 +3061,21 @@ function collectTsRedundantTestFindings(modules, reportedMods, allFunctions, cor
   ];
 }
 
+const ITER2_RULE_DEPS = {
+  isTestFile,
+  resolveCallee,
+  tsCalleeName,
+  tsDupControlToken,
+  tsNgrams,
+  tsSetStats,
+  hasTsTestMatrixConstruct,
+  compareTestRefs,
+  tsStmtOwner,
+  collectModTestFuncs,
+  buildTsProdCallGraph,
+  unwrapTsExpr,
+};
+
 function collectDesignRuleFindings(analysis, options) {
   const { modules, productionModules, reportedModules, allFunctions, corpus, stripUnit } = analysis;
   const reportedSet = new Set(productionModules.map((m) => stripUnit(m.relFile)));
@@ -3075,6 +3091,7 @@ function collectDesignRuleFindings(analysis, options) {
     ...collectTsDupCodeFindings(modules, prodMods, reportedModules, stripUnit, options),
     ...collectTsFileBudgetFindings(prodMods, reportedSet, allFunctions, corpus, stripUnit, options),
     ...collectTsRedundantTestFindings(modules, reportedModules, allFunctions, corpus, stripUnit),
+    ...collectIter2RuleFindings(analysis, ITER2_RULE_DEPS),
   ];
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
   return findings;

@@ -19,6 +19,12 @@ import {
 	type QualityReportInput,
 	type RuleFinding,
 } from "../omp/.omp/agent/hooks/lib/quality.ts";
+import {
+	findGoFunctionEndLine,
+	findSubsumedSubtests,
+	parseCoverProfile,
+	parseDiffLineRanges,
+} from "../omp/.omp/agent/hooks/lib/coverage-gate.ts";
 import { parseReferenceConfig } from "../omp/.omp/agent/hooks/lib/reference.ts";
 
 function input(overrides: Partial<QualityReportInput> = {}): QualityReportInput {
@@ -910,4 +916,95 @@ test("guardAdvisories suppresses redundant-layer-test when one test existed in b
 	assert.equal(extracted.length, 1);
 	assert.equal(extracted[0].key, `redundant-layer-test|${layerAdv.symbol}`);
 	assert.equal(extracted[0].score, 88);
+});
+
+test("parseReferenceConfig parses coverageGate, OMP_COVERAGE_GATE fallback, and testLayers", () => {
+	const prevEnv = process.env.OMP_COVERAGE_GATE;
+	delete process.env.OMP_COVERAGE_GATE;
+	try {
+		const def = parseReferenceConfig({});
+		assert.equal(def.coverageGate, "off");
+		assert.deepEqual(def.testLayers, { unit: [], integration: [], e2e: [] });
+
+		const valid = parseReferenceConfig({
+			coverageGate: "strict",
+			testLayers: { unit: ["pkg/a"], integration: ["int/"], e2e: ["e2e/"] },
+		});
+		assert.equal(valid.coverageGate, "strict");
+		assert.deepEqual(valid.testLayers, { unit: ["pkg/a"], integration: ["int/"], e2e: ["e2e/"] });
+
+		process.env.OMP_COVERAGE_GATE = "advisory";
+		assert.equal(parseReferenceConfig({}).coverageGate, "advisory");
+		assert.equal(parseReferenceConfig({ coverageGate: "off" }).coverageGate, "off");
+
+		assert.throws(() => parseReferenceConfig({ coverageGate: "invalid" }), /unsupported coverageGate/);
+		assert.throws(() => parseReferenceConfig({ testLayers: ["e2e"] }), /testLayers must be an object/);
+		assert.throws(() => parseReferenceConfig({ testLayers: { smoke: ["a"] } }), /unsupported testLayers key/);
+		assert.throws(() => parseReferenceConfig({ testLayers: { e2e: [""] } }), /testLayers\.e2e/);
+	} finally {
+		if (prevEnv === undefined) delete process.env.OMP_COVERAGE_GATE;
+		else process.env.OMP_COVERAGE_GATE = prevEnv;
+	}
+});
+
+test("scoreRuleFinding returns expected scores for iter2/iter3 and coverage-gate rules", () => {
+	const expected: Array<[string, number]> = [
+		["no-hardcoded-path", 90],
+		["weak-test-assertion", 86],
+		["tautological-mock-matrix", 84],
+		["e2e-error-matrix", 84],
+		["uncovered-diff-blocks", 83],
+		["intra-table-duplicate-row", 82],
+		["duplicate-standalone-test", 82],
+		["untested-caller-package", 82],
+		["subsumed-subtest-row", 82],
+	];
+	for (const [rule, wantScore] of expected) {
+		const score = scoreRuleFinding({ file: "a.go", line: 1, rule, message: "msg", severity: "advisory" });
+		assert.equal(score, wantScore, `rule=${rule}`);
+	}
+});
+
+test("coverage-gate helpers parse coverprofile, diff ranges, Go func bounds, and subsumed subtests", () => {
+	const profile = [
+		"mode: set",
+		"example.com/app/pkg/a.go:10.20,14.2 3 1",
+		"example.com/app/pkg/a.go:10.20,14.2 3 0",
+		"example.com/app/pkg/a.go:15.2,18.3 2 0",
+	].join("\n");
+	const blocks = parseCoverProfile(profile, "example.com/app");
+	assert.equal(blocks.length, 2);
+	assert.deepEqual(blocks[0], { file: "pkg/a.go", startLine: 10, endLine: 14, numStmt: 3, count: 1 });
+	assert.deepEqual(blocks[1], { file: "pkg/a.go", startLine: 15, endLine: 18, numStmt: 2, count: 0 });
+
+	const diffText = [
+		"+++ b/pkg/a.go",
+		"@@ -10,0 +11,4 @@ func F()",
+		"@@ -20,2 +25 @@ func G()",
+	].join("\n");
+	const ranges = parseDiffLineRanges(diffText);
+	assert.deepEqual(ranges.get("pkg/a.go"), [[11, 14], [25, 25]]);
+
+	const goLines = [
+		"package a",
+		"func F(x int) int {",
+		'\tif x > 0 { return 1 } // } ignored',
+		"\treturn 0",
+		"}",
+		"func G() {}",
+	];
+	assert.equal(findGoFunctionEndLine(goLines, 2), 5);
+
+	const hits = findSubsumedSubtests(
+		["TestF/existing", "TestF/new-sub", "TestF/new-unique"],
+		new Set(["TestF/new-sub", "TestF/new-unique"]),
+		new Map([
+			["TestF/existing", new Set(["a.go:2-4", "a.go:5-7"])],
+			["TestF/new-sub", new Set(["a.go:2-4"])],
+			["TestF/new-unique", new Set(["a.go:8-10"])],
+		]),
+	);
+	assert.deepEqual(hits, [
+		{ subtest: "TestF/new-sub", sibling: "TestF/existing", coveredCount: 1, siblingCount: 2 },
+	]);
 });

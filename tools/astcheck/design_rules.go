@@ -86,6 +86,7 @@ func collectDesignRuleFindings(fset *token.FileSet, pkg *packageData, singleUse 
 	findings = append(findings, findSingleCallerLeafFindings(fset, pkg)...)
 	findings = append(findings, findSingleUseGlobalFindings(fset, pkg)...)
 	findings = append(findings, findLargeStringLiteralFindings(fset, pkg)...)
+	findings = append(findings, findHardcodedPathFindings(fset, pkg)...)
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].File != findings[j].File {
 			return findings[i].File < findings[j].File

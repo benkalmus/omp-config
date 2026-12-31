@@ -46,11 +46,31 @@ function destinationFor(binary: string | null): string | null {
 	return null;
 }
 
-function ensureCopied(source: string, destination: string): string | null {
+function siblingModules(sourceDir: string): string[] {
+	return readdirSync(sourceDir, { withFileTypes: true })
+		.filter(e => e.isFile() && e.name.endsWith(".py") && e.name !== "pycheck.py" && !e.name.startsWith("test_"))
+		.map(e => e.name);
+}
+
+function isDestinationFresh(destination: string, sourceDir: string, newest: number): boolean {
 	try {
-		mkdirSync(dirname(destination), { recursive: true });
-		copyFileSync(source, destination);
+		if (statSync(destination).mtimeMs < newest) return false;
+		const dstDir = dirname(destination);
+		return siblingModules(sourceDir).every(name => statSync(join(dstDir, name)).mtimeMs >= newest);
+	} catch {
+		return false;
+	}
+}
+
+function ensureCopied(sourceDir: string, destination: string): string | null {
+	try {
+		const dstDir = dirname(destination);
+		mkdirSync(dstDir, { recursive: true });
+		copyFileSync(join(sourceDir, "pycheck.py"), destination);
 		chmodSync(destination, 0o755);
+		for (const name of siblingModules(sourceDir)) {
+			copyFileSync(join(sourceDir, name), join(dstDir, name));
+		}
 	} catch (err) {
 		return `${FAILED_PREFIX} failed to install pycheck: ${err instanceof Error ? err.message : String(err)}. Run "make -C <repo> install-tools".`;
 	}
@@ -61,19 +81,12 @@ export async function ensurePycheck(_pi: ExtensionAPI): Promise<string | null> {
 	const sourceDir = findSourceDir();
 	if (!sourceDir) return null;
 
-	const source = join(sourceDir, "pycheck.py");
 	const binary = destinationFor(null);
 	const newest = newestSourceMtime(sourceDir);
-	if (binary) {
-		try {
-			if (statSync(binary).mtimeMs >= newest) return null;
-		} catch {
-			// Fall through and try to copy below.
-		}
-	}
+	if (binary && isDestinationFresh(binary, sourceDir, newest)) return null;
 	const destination = binary ?? destinationFor(binary);
 	if (!destination) {
 		return `${FAILED_PREFIX} cannot find a tools directory on PATH. Add "$(go env GOPATH)/bin" to PATH or set GOBIN.`;
 	}
-	return ensureCopied(source, destination);
+	return ensureCopied(sourceDir, destination);
 }

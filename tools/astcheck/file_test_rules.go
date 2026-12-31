@@ -68,6 +68,7 @@ func collectFileAndTestRuleFindings(fset *token.FileSet, pkg *packageData, opts 
 	findings = append(findings, g.findFileBudgetFindings()...)
 	findings = append(findings, g.findRedundantLayerTests(tests)...)
 	findings = append(findings, g.findDuplicateTestMatrices(tests)...)
+	findings = append(findings, g.findTestLayerRuleFindings(tests)...)
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].File != findings[j].File {
 			return findings[i].File < findings[j].File

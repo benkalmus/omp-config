@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { collectCoverageGateFindings, readGoModulePath } from "../lib/coverage-gate.ts";
 import {
 	adapterForPath,
 	adapterReferenceSpecs,
@@ -532,13 +533,6 @@ async function checkOverExportedPause(
 	);
 }
 
-function readGoModulePath(repoRoot: string): string | null {
-	const goMod = join(repoRoot, "go.mod");
-	if (!existsSync(goMod)) return null;
-	const m = /^module\s+(\S+)/m.exec(readFileSync(goMod, "utf8"));
-	return m ? m[1] : null;
-}
-
 function extractGoImports(src: string): Set<string> {
 	const imps = new Set<string>();
 	for (const block of src.matchAll(/\bimport\s*\(([\s\S]*?)\)/g)) {
@@ -645,6 +639,12 @@ function buildUnitRequest(
 	};
 }
 
+function baseUnitHasTests(baseUnitDir: string, unit: TouchedUnit, baseTestCount: number): boolean {
+	if (baseTestCount > 0) return true;
+	if (!existsSync(baseUnitDir)) return false;
+	return readdirSync(baseUnitDir).some(name => unit.adapter.isTestFile(name));
+}
+
 async function analyzeUnit(
 	pi: ExtensionAPI,
 	unit: TouchedUnit,
@@ -652,16 +652,21 @@ async function analyzeUnit(
 	currentRoot: string,
 	repoRoot: string,
 	referenceConfig: QualityReferenceConfig,
-): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }> }> {
+): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean }> {
 	const parts = unit.relDir.split("/");
 	const checkPath = referenceConfig.corpus !== "unit" ? join(currentRoot, ...parts) : resolve(repoRoot, unit.relDir);
-	if (!existsSync(checkPath)) return { findings: [], reports: [] };
+	if (!existsSync(checkPath)) return { findings: [], reports: [], hasBaseTests: false };
 
-	const base = await tryAnalyze(pi, unit, buildUnitRequest(join(baseRoot, ...parts), baseRoot, repoRoot, referenceConfig));
-	if (base.error || !base.report) return { findings: [unitError(unit, base.error ?? "base analyze failed")], reports: [] };
+	const baseUnitDir = join(baseRoot, ...parts);
+	const base = await tryAnalyze(pi, unit, buildUnitRequest(baseUnitDir, baseRoot, repoRoot, referenceConfig));
+	if (base.error || !base.report) {
+		return { findings: [unitError(unit, base.error ?? "base analyze failed")], reports: [], hasBaseTests: false };
+	}
 
 	const current = await tryAnalyze(pi, unit, buildUnitRequest(join(currentRoot, ...parts), currentRoot, repoRoot, referenceConfig));
-	if (current.error || !current.report) return { findings: [unitError(unit, current.error ?? "current analyze failed")], reports: [] };
+	if (current.error || !current.report) {
+		return { findings: [unitError(unit, current.error ?? "current analyze failed")], reports: [], hasBaseTests: false };
+	}
 
 	const diff = diffReports(base.report, current.report, {
 		splitFileCognitive: referenceConfig.splitFileCognitive,
@@ -676,7 +681,8 @@ async function analyzeUnit(
 		unit.adapter.id,
 		referenceConfig,
 	);
-	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }] };
+	const hasBaseTests = baseUnitHasTests(baseUnitDir, unit, base.report.testFunctions?.length ?? 0);
+	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }], hasBaseTests };
 }
 
 async function analyzeCommit(
@@ -687,6 +693,8 @@ async function analyzeCommit(
 	findings: GateFinding[];
 	reports: Array<{ pkg: string; diff: QualityDelta }>;
 	crossAdvisories: RuleFinding[];
+	referenceConfig: QualityReferenceConfig;
+	baseTestedPkgs: Set<string>;
 }> {
 	const specs = collectSpecs(units, scope.repoRoot);
 
@@ -702,13 +710,13 @@ async function analyzeCommit(
 			severity: "universal" as const,
 			message: `snapshot failed (${detail})`,
 		}));
-		return { findings, reports: [], crossAdvisories: [] };
+		return { findings, reports: [], crossAdvisories: [], referenceConfig: defaultReferenceConfig(), baseTestedPkgs: new Set() };
 	}
 
 	const headCfgRaw = await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:.omp-quality.json`);
 	let referenceConfig: QualityReferenceConfig;
 	try {
-		referenceConfig = headCfgRaw ? parseReferenceConfig(JSON.parse(headCfgRaw) as Record<string, unknown>) : defaultReferenceConfig();
+		referenceConfig = parseReferenceConfig(headCfgRaw ? (JSON.parse(headCfgRaw) as Record<string, unknown>) : {});
 	} catch (err) {
 		baseSnapshot.cleanup();
 		currentSnapshot.cleanup();
@@ -717,16 +725,20 @@ async function analyzeCommit(
 			findings: [{ pkg: ".", severity: "universal", message: `invalid HEAD:.omp-quality.json (${detail})` }],
 			reports: [],
 			crossAdvisories: [],
+			referenceConfig: defaultReferenceConfig(),
+			baseTestedPkgs: new Set(),
 		};
 	}
 	const findings: GateFinding[] = [];
 	const reports: Array<{ pkg: string; diff: QualityDelta }> = [];
 	const crossAdvisories: RuleFinding[] = [];
+	const baseTestedPkgs = new Set<string>();
 	try {
 		for (const unit of units) {
 			const result = await analyzeUnit(pi, unit, baseSnapshot.root, currentSnapshot.root, scope.repoRoot, referenceConfig);
 			findings.push(...result.findings);
 			reports.push(...result.reports);
+			if (result.hasBaseTests) baseTestedPkgs.add(unit.relDir);
 		}
 		const crossDup = await collectCrossPackageGoDupFindings(
 			pi,
@@ -741,7 +753,7 @@ async function analyzeCommit(
 		baseSnapshot.cleanup();
 		currentSnapshot.cleanup();
 	}
-	return { findings, reports, crossAdvisories };
+	return { findings, reports, crossAdvisories, referenceConfig, baseTestedPkgs };
 }
 
 function commonParentDir(dirs: string[]): string {
@@ -986,6 +998,57 @@ function maybeBlockAdvisoryReview(
 	);
 }
 
+function firstCog2ProdFile(pkg: string, diff: QualityDelta): string | null {
+	const added = diff.functions.added.find(fn => fn.cognitive >= 2);
+	const changed = diff.functions.changed.find(ch => ch.after.cognitive >= 2)?.after;
+	const target = added ?? changed;
+	if (!target) return null;
+	if (pkg === "." || target.file.startsWith(`${pkg}/`)) return target.file;
+	return `${pkg}/${target.file}`;
+}
+
+function collectUntestedCallerPackageFindings(
+	scope: CommitScope,
+	units: TouchedUnit[],
+	files: string[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	baseTestedPkgs: Set<string>,
+): { findings: GateFinding[]; advisoryRules: RuleFinding[] } {
+	if (NO_TESTS_TRAILER_RE.test(scope.commitText)) return { findings: [], advisoryRules: [] };
+	const unitByPkg = new Map(units.map(u => [u.relDir, u]));
+	const findings: GateFinding[] = [];
+	const advisoryRules: RuleFinding[] = [];
+	for (const { pkg, diff } of reports) {
+		if (!baseTestedPkgs.has(pkg)) continue;
+		const prodFile = firstCog2ProdFile(pkg, diff);
+		if (!prodFile) continue;
+		const unit = unitByPkg.get(pkg);
+		const touchedTest = files.some(
+			rel => isHandledTestFile(rel) && (unit ? unit.adapter.collectUnits([rel]).includes(pkg) : dirname(rel) === pkg),
+		);
+		if (touchedTest) continue;
+		const message = `package ${pkg} modified cognitive>=2 production functions without updating any tests in ${pkg}; double-check whether caller-boundary tests in ${pkg} need updates`;
+		advisoryRules.push({
+			rule: "untested-caller-package",
+			file: prodFile,
+			line: 1,
+			message,
+			source: "quality-gate:untested-caller-package",
+			severity: "advisory",
+			symbol: pkg,
+			value: 1,
+		});
+		findings.push({
+			pkg,
+			severity: "advisory",
+			category: "rule-advisory",
+			message: `[82%] untested-caller-package: ${message}`,
+			details: [`${prodFile}:1 ${message}`],
+		});
+	}
+	return { findings, advisoryRules };
+}
+
 async function collectCommitGateFindings(
 	pi: ExtensionAPI,
 	scope: CommitScope,
@@ -1003,10 +1066,20 @@ async function collectCommitGateFindings(
 	const reports = analyzed.reports;
 	const missingTests = await checkHardMissingTests(pi, scope, listed.files, reports);
 	const repoAdvisories = await collectRepoScopeAdvisories(pi, scope, listed.files, reports);
+	const untestedPkg = collectUntestedCallerPackageFindings(scope, listed.units, listed.files, reports, analyzed.baseTestedPkgs);
+	const goPkgs = listed.units.filter(u => u.adapter.id === "go").map(u => u.relDir);
+	const coverage = await collectCoverageGateFindings(pi, scope, goPkgs, listed.files, reports, analyzed.referenceConfig);
 	return {
-		findings: [...analyzed.findings, ...missingTests, ...evaluateCombinedRefactorDelta(reports), ...repoAdvisories],
+		findings: [
+			...analyzed.findings,
+			...missingTests,
+			...evaluateCombinedRefactorDelta(reports),
+			...repoAdvisories,
+			...untestedPkg.findings,
+			...coverage.findings,
+		],
 		reports,
-		crossAdvisories: analyzed.crossAdvisories,
+		crossAdvisories: [...analyzed.crossAdvisories, ...untestedPkg.advisoryRules, ...coverage.advisoryRules],
 	};
 }
 
