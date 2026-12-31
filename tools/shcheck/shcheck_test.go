@@ -488,6 +488,14 @@ func TestDesignAndAgentBashRulesTrigger(t *testing.T) {
 			wantRule: "infinite-poll-loop",
 			wantSev:  "advisory",
 		},
+		{
+			name: "wide-return-tuple-flags-four-var-read-from-private-helper",
+			files: map[string]string{
+				"tuple.sh": "#!/usr/bin/env bash\nset -euo pipefail\n_build_plan() {\n\tprintf '%s %s %s %s\\n' \"$1\" us-east-1 prod 8080\n}\nrun_deploy() {\n\tlocal host region env port\n\tread -r host region env port <<< \"$(_build_plan api)\"\n\tprintf '%s:%s:%s:%s\\n' \"$host\" \"$region\" \"$env\" \"$port\"\n}\nrun_deploy\n",
+			},
+			wantRule: "wide-return-tuple",
+			wantSev:  "advisory",
+		},
 	}
 
 	for _, tt := range tests {

@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { adjudicateGuardReport } from "../lib/adjudicator.ts";
 import { adapterForPath, adapterReferenceSpecs, type AnalyzeRequest, type LanguageAdapter } from "../lib/adapters.ts";
 import {
 	guardAdvisories,
@@ -314,7 +315,14 @@ async function loadEditReports(
 	if (baseline.error) {
 		return { error: `ERROR ${rel}: HEAD baseline failed (${baseline.error}); skipping diff check` };
 	}
-	return { current, baseline, referenceConfig };
+	const effectiveCurrent = referenceConfig
+		? await adjudicateGuardReport(baseline.base, current, {
+			config: referenceConfig.adjudicator,
+			snapshotDir: pkgDir,
+			fallbackDir: repoRoot ?? undefined,
+		})
+		: current;
+	return { current: effectiveCurrent, baseline, referenceConfig };
 }
 
 function recordUnseenNotes(parts: string[], candidates: Array<string | null>, emittedNotes: Set<string>): void {
@@ -383,7 +391,7 @@ function runawaySlicingViolation(slicingDelta: SlicingDelta | null): string | nu
 	if (!slicingDelta || slicingDelta.cogDelta > 0 || slicingDelta.funcDelta < 10) return null;
 	const hardMax = maxRefactorCyclomaticDelta(slicingDelta.cogDelta);
 	if (slicingDelta.cycDelta <= hardMax + 6) return null;
-	return `runaway helper slicing: total_cyclomatic grew +${slicingDelta.cycDelta} (+${slicingDelta.funcDelta} funcs vs commit hard max +${hardMax}); unify shared logic into ONE shared helper/scope across callers instead of per-caller helper chains`;
+	return `runaway helper slicing: total_cyclomatic grew +${slicingDelta.cycDelta} (+${slicingDelta.funcDelta} funcs vs commit hard max +${hardMax}); unify shared logic into ONE shared helper/scope across callers and combine small step-helper pairs into cohesive cyc<=9/cog<=14 helpers instead of per-caller helper chains`;
 }
 
 function collectGuardViolations(
@@ -530,8 +538,13 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 		}
 
 		if (notes.length === 0) return;
+		const hasFix = notes.some(n => n.startsWith("FIX ") || n.includes("\n- FIX "));
+		const headlessFooter =
+			!ctx.hasUI && hasFix
+				? "\n(headless mode: do not stop or ask the user; keep only shared client/config fields on scope structs and pass per-call args to methods, finish refactoring the remaining task files to unify duplicate branches, then re-check package totals and commit)"
+				: "";
 		return {
-			additionalContext: "[astcheck-guard]\n" + notes.map(n => `- ${n}`).join("\n"),
+			additionalContext: `[astcheck-guard]\n${notes.map(n => `- ${n}`).join("\n")}${headlessFooter}`,
 		};
 	});
 }

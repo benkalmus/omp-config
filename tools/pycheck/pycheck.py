@@ -1163,13 +1163,18 @@ class _PyReturnBagIndex:
         if len(self.ctor_fns.get(node.name, ())) != 1 or len(self.scalar_ret_fns.get(node.name, ())) != 1:
             return None
         breadth = max(1, len(self.ref_files.get(node.name, ())))
+        remedy = (
+            f"put cohesive methods on {node.name} or on a shared scope class instead of returning a 0-method value bag"
+            if fields >= 4
+            else f"return the {fields} values directly or put cohesive methods on {node.name}"
+        )
         return {
             "file": rel,
             "line": node.lineno,
             "rule": "type-lifetime",
-            "message": f"private 0-method class {node.name} ({fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); double-check whether to return a tuple directly or put cohesive methods on a shared class",
+            "message": f"private 0-method class {node.name} ({fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); {remedy}",
             "source": "pycheck:type-lifetime",
-            "severity": "advisory",
+            "severity": "error",
             "symbol": node.name,
             "value": breadth,
         }
@@ -1216,7 +1221,7 @@ def _py_eval_class_lifetime(
         else (_PY_PUBLIC_AMBER_FIELDS, _PY_PUBLIC_RED_FIELDS, "public")
     )
     if fields > red:
-        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (max {red}); split cohesive concerns", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": fields}
+        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (max {red}); keep only shared client/config fields on the class and pass per-call inputs as method parameters", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": fields}
     if fields >= amber:
         return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (approaching limit {red})", "source": "pycheck:type-lifetime", "severity": "advisory", "symbol": node.name, "value": fields}
     return None
@@ -1251,6 +1256,42 @@ def _py_collect_type_lifetime(
     return findings
 
 
+def _py_tuple_return_width(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    ann = node.returns
+    if isinstance(ann, ast.Subscript) and _py_base_name(ann.value) in ("tuple", "Tuple") and isinstance(ann.slice, ast.Tuple):
+        elts = ann.slice.elts
+        if not (len(elts) == 2 and isinstance(elts[1], ast.Constant) and elts[1].value is Ellipsis):
+            return len(elts)
+    max_width = 0
+    for stmt in node.body:
+        if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Tuple):
+            max_width = max(max_width, len(stmt.value.elts))
+    return max_width
+
+
+def _py_collect_wide_return_tuples(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    findings: list[dict[str, object]] = []
+    for rel, tree in prod_trees:
+        if rel not in selected_rels:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _py_is_private_name(node.name):
+                continue
+            width = _py_tuple_return_width(node)
+            if width >= 4:
+                findings.append({
+                    "file": rel,
+                    "line": node.lineno,
+                    "rule": "wide-return-tuple",
+                    "message": f"private {node.name} returns {width} positional values (max 3); put cohesive methods on a shared scope class instead of returning a wide positional tuple",
+                    "source": "pycheck:wide-return-tuple",
+                    "severity": "advisory",
+                    "symbol": node.name,
+                    "value": width,
+                })
+    return findings
+
+
 def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_opts: _DupOpts = _DupOpts()) -> list[dict[str, object]]:
     selected_rels = {corpus.rel_to_unit(p) for p in selected_set}
     prod_trees: list[tuple[str, ast.AST]] = []
@@ -1267,6 +1308,7 @@ def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_o
         _py_collect_mode_params(prod_trees, selected_rels)
         + _py_collect_eager_error_args(prod_trees, selected_rels)
         + _py_collect_type_lifetime(prod_trees, all_trees, selected_rels)
+        + _py_collect_wide_return_tuples(prod_trees, selected_rels)
         + _py_collect_redundant_receiver_params(prod_trees, selected_rels)
         + _py_collect_single_caller_leaves(corpus, selected_rels)
         + _py_collect_single_use_globals(prod_trees, selected_rels)

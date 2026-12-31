@@ -176,7 +176,7 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 		assert.match(cBlock?.reason ?? "", /pkg\/a: \+1 new suppression directive/);
 		assert.match(
 			cBlock?.reason ?? "",
-			/Fix the blocking findings above and retry git commit \(headless mode: do not stop or ask the user for confirmation; resolve autonomously and commit now\)\./,
+			/Fix the blocking findings above and retry git commit \(headless mode: do not stop uncommitted, do not present Option A\/B\/C choices, and do not ask for a waiver; combine small helper pairs into cohesive cyc<=9\/cog<=14 helpers or unify duplicates across files until the gate passes, then commit now\)\./,
 		);
 		assert.doesNotMatch(cBlock?.reason ?? "", /\/gate advisory/);
 
@@ -674,11 +674,11 @@ test("suppresses Allow-Slicing prompt above hard ceiling (+35 cyc / -39 cog) and
 		assert.match(hardRes?.reason ?? "", /Blocked git commit in "strict" mode/);
 		assert.match(
 			hardRes?.reason ?? "",
-			/\[universal\] pkg\/a: micro-helper slicing: total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — inline >= 15 small single-caller leaf helpers below or unify parallel structs\/methods to cut >= 15 cyclomatic points\)/,
+			/\[universal\] pkg\/a: micro-helper slicing: total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — merge parallel structs\/methods across sibling files into ONE shared struct\/helper and combine pairs of small cyc<=4 step helpers into cohesive cyc<=9\/cog<=14 helpers \[each merged pair saves -2 total_cyc and lowers entrypoint cyc\] to cut >= 15 cyclomatic points\)/,
 		);
 		assert.match(
 			hardRes?.reason ?? "",
-			/pkg\/a\/a\.go:20 helper0 \(\+4 cyc, 6 lines; inlining saves -1 total_cyc, adds \+3 cyc to caller\)/,
+			/pkg\/a\/a\.go:20 helper0 \(\+4 cyc, 6 lines; combine with an adjacent step helper into one cyc<=9\/cog<=14 helper to save -1\.\.-2 total_cyc without raising entrypoint cyc \[inlining adds \+3 cyc to caller\]\)/,
 		);
 		assert.doesNotMatch(hardRes?.reason ?? "", /Micro-helper slicing check:/);
 		assert.doesNotMatch(hardRes?.reason ?? "", /or include "Allow-Slicing:/);
@@ -1879,7 +1879,7 @@ test("iter8: Commit #1 combines blocking findings, Allow-Test-Edit confirmation,
 		assert.match(reason, /Allow-Test-Edit:/);
 		assert.match(reason, /Non-blocking advisories \(informational only — do NOT block git commit\):/);
 		assert.match(reason, /\[advisory\] pkg\/a:/);
-		assert.match(reason, /\(headless mode: do not stop or ask the user for confirmation; resolve autonomously and commit now\)\./);
+		assert.match(reason, /\(headless mode: do not stop uncommitted, do not present Option A\/B\/C choices, and do not ask for a waiver; combine small helper pairs into cohesive cyc<=9\/cog<=14 helpers or unify duplicates across files until the gate passes, then commit now\)\./);
 		// Blocking section must appear BEFORE Non-blocking advisories section.
 		assert.ok(
 			reason.indexOf("[universal]") < reason.indexOf("Non-blocking advisories"),
@@ -2390,6 +2390,91 @@ test("iter15-under-tested-refactor-hard-blocks-strict-even-with-no-tests-trailer
 
 		assert.equal(res?.block, true, `expected hard block despite No-Tests trailer, got=${JSON.stringify(res)}`);
 		assert.match(res?.reason ?? "", /refactored -30 cognitive complexity with 0 added test lines/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter18-amend-preserves-committed-tests-against-session-base", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/amendbase\n\ngo 1.22\n",
+		"pkg/a.go": "package pkg\nfunc Work(x int) int {\n\tif x > 0 {\n\t\tif x > 10 {\n\t\t\treturn 2\n\t\t}\n\t\treturn 1\n\t}\n\treturn 0\n}\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestWork(t *testing.T) {\n\tif Work(1) != 1 {\n\t\tt.Fatal("bad")\n\t}\n}\n',
+	});
+	try {
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const isBase = dir.includes("quality-rev-");
+				return {
+					code: 0,
+					stdout: JSON.stringify(astReport({
+						functions: [{ name: "Work", file: "a.go", line: 2, cyclomatic: isBase ? 10 : 3, cognitive: isBase ? 20 : 4, exported: true, param_count: 1 }],
+					})),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Work(x int) int {\n\tif x > 10 {\n\t\treturn 2\n\t}\n\tif x > 0 {\n\t\treturn 1\n\t}\n\treturn 0\n}\n");
+		stageRepoFile(
+			repo,
+			"pkg/a_test.go",
+			'package pkg\nimport "testing"\nfunc TestWork(t *testing.T) {\n\tif Work(1) != 1 {\n\t\tt.Fatal("bad")\n\t}\n}\nfunc TestWorkHigh(t *testing.T) {\n\tif Work(11) != 2 {\n\t\tt.Fatal("bad")\n\t}\n}\n',
+		);
+		const first = await handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor Work with table tests'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(first, undefined, `expected initial commit with tests to pass, got=${JSON.stringify(first)}`);
+		gitRun(repo, ["commit", "-m", "refactor Work with table tests"]);
+
+		writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Work(x int) int {\n\tif x >= 11 {\n\t\treturn 2\n\t}\n\tif x > 0 {\n\t\treturn 1\n\t}\n\treturn 0\n}\n");
+		const amend = await handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "git add pkg/a.go && git commit --amend --no-edit" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		assert.equal(amend, undefined, `expected --amend to retain committed tests from sessionBase..HEAD, got=${JSON.stringify(amend)}`);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter18-working-git-files-propagates-session-base-diff-failure", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/differr\n\ngo 1.22\n",
+		"pkg/a.go": "package pkg\nfunc Work() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestWork(t *testing.T) { _ = Work() }\n',
+	});
+	try {
+		let failBaseDiff = false;
+		const { pi, handlers } = makePi({
+			exec(cmd, args) {
+				if (failBaseDiff && cmd === "git" && args[0] === "diff" && args[1] === "--name-only") {
+					return { code: 128, stdout: "", stderr: "fatal: bad object deadbeef\n" };
+				}
+				return undefined;
+			},
+		});
+		qualityGate(pi as never);
+
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Work() int { return 2 }\n");
+		await handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "git commit -m 'step 1'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		);
+		gitRun(repo, ["commit", "-m", "step 1"]);
+
+		failBaseDiff = true;
+		writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Work() int { return 3 }\n");
+		const blocked = (await handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "git add pkg/a.go && git commit --amend --no-edit" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+
+		assert.equal(blocked?.block, true, `expected failed base-rev diff to block commit, got=${JSON.stringify(blocked)}`);
+		assert.match(blocked?.reason ?? "", /git diff failed \(fatal: bad object deadbeef\)/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

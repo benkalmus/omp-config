@@ -58,6 +58,7 @@ func scanProdDesignRules(sc *parsedScript) []RuleFinding {
 	findings = append(findings, scanHardcodedPaths(sc)...)
 	findings = append(findings, scanLargeStrings(sc)...)
 	findings = append(findings, scanModeParams(sc)...)
+	findings = append(findings, scanWideReturnTuples(sc)...)
 	findings = append(findings, scanSingleCallerLeaves(sc)...)
 	findings = append(findings, scanMissingStrictShell(sc)...)
 	findings = append(findings, scanInlineScriptBlobs(sc)...)
@@ -287,6 +288,104 @@ func collectPositionalRefs(node syntax.Node, out map[int]bool) {
 		}
 		return true
 	})
+}
+
+var readArgValueFlags = map[string]bool{
+	"-d": true, "-i": true, "-n": true, "-N": true, "-p": true, "-t": true, "-u": true,
+}
+
+func countReadTargetVars(call *syntax.CallExpr) int {
+	vars := 0
+	skipNext := false
+	for i := 1; i < len(call.Args); i++ {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		tok := strings.TrimSpace(wordLiteralText(call.Args[i]))
+		if tok == "--" {
+			vars += len(call.Args) - i - 1
+			break
+		}
+		if strings.HasPrefix(tok, "-") {
+			if tok == "-a" || strings.HasPrefix(tok, "-a") {
+				return 0
+			}
+			skipNext = readArgValueFlags[tok]
+			continue
+		}
+		if tok != "" {
+			vars++
+		}
+	}
+	return vars
+}
+
+func findPrivateSubstCallee(redirs []*syntax.Redirect, privateFuncs map[string]bool) string {
+	var found string
+	for _, r := range redirs {
+		if r == nil || (r.Op.String() != "<<<" && r.Op != syntax.RdrIn) {
+			continue
+		}
+		syntax.Walk(r, func(n syntax.Node) bool {
+			if found != "" || n == nil {
+				return false
+			}
+			call, ok := n.(*syntax.CallExpr)
+			if !ok {
+				return true
+			}
+			name := callCmdName(call)
+			if privateFuncs[name] {
+				found = name
+				return false
+			}
+			return true
+		})
+	}
+	return found
+}
+
+func scanWideReturnTuples(sc *parsedScript) []RuleFinding {
+	decls, _ := collectFileFuncs(sc.file)
+	privateFuncs := make(map[string]bool)
+	for _, fd := range decls {
+		if strings.HasPrefix(fd.Name.Value, "_") {
+			privateFuncs[fd.Name.Value] = true
+		}
+	}
+	if len(privateFuncs) == 0 {
+		return nil
+	}
+	out := make([]RuleFinding, 0)
+	syntax.Walk(sc.file, func(n syntax.Node) bool {
+		st, ok := n.(*syntax.Stmt)
+		if !ok || len(st.Redirs) == 0 {
+			return true
+		}
+		call, isCall := st.Cmd.(*syntax.CallExpr)
+		if !isCall || callCmdName(call) != "read" {
+			return true
+		}
+		vars := countReadTargetVars(call)
+		if vars < 4 {
+			return true
+		}
+		if callee := findPrivateSubstCallee(st.Redirs, privateFuncs); callee != "" {
+			out = append(out, RuleFinding{
+				File:     sc.rel,
+				Line:     int(st.Pos().Line()),
+				Rule:     "wide-return-tuple",
+				Severity: "advisory",
+				Symbol:   callee,
+				Value:    vars,
+				Message:  fmt.Sprintf("read unpacks %d positional fields from private helper %s (max 3); split into focused helpers or use scoped variables", vars, callee),
+				Source:   "shcheck:wide-return-tuple",
+			})
+		}
+		return true
+	})
+	return out
 }
 
 // --- 4. single-caller-leaf ---

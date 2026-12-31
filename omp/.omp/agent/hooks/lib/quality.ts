@@ -226,12 +226,14 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"unsafe-rm-or-eval": 92,
 	"fragment-file": 90,
 	"no-hardcoded-path": 90,
+	"zero-diff-coverage-test": 89,
 	"residual-touched-hotspot": 89,
 	"redundant-helper-fanin": 89,
 	"missing-strict-shell": 88,
 	"new-struct-sprawl": 88,
 	"under-tested-refactor": 88,
 	"redundant-layer-test": 88,
+	"wide-return-tuple": 85,
 	"duplicate-test-matrix": 88,
 	"redundant-helper-test": 87,
 	"inline-script-blob": 86,
@@ -488,6 +490,23 @@ function collectNewStructSprawlFindings(before: QualityReport, after: QualityRep
 	}];
 }
 
+function promoteNewHelperModeParams(addedFuncs: FunctionMetric[], findings: RuleFinding[]): RuleFinding[] {
+	if (addedFuncs.length === 0) return findings;
+	const newUnexported = new Set<string>();
+	for (const fn of addedFuncs) {
+		if (fn.exported) continue;
+		newUnexported.add(fn.name);
+		const dot = fn.name.lastIndexOf(".");
+		if (dot >= 0) newUnexported.add(fn.name.slice(dot + 1));
+	}
+	if (newUnexported.size === 0) return findings;
+	return findings.map(rf =>
+		rf.rule === "mode-param" && rf.severity === "advisory" && rf.symbol && newUnexported.has(rf.symbol)
+			? { ...rf, severity: "error" }
+			: rf,
+	);
+}
+
 function collectResidualHotspotFindings(functions: QualityDelta["functions"]): RuleFinding[] {
 	const findings: RuleFinding[] = [];
 	for (const change of functions.changed) {
@@ -540,10 +559,13 @@ export function diffReports(
 		added_single_use: diffFileNamedItems(before.singleUse, after.singleUse),
 		added_spaced_subtests: diffSubtests(before.spacedSubtests, after.spacedSubtests),
 		added_rule_findings: [
-			...filterNewlyIntroducedRules(
-				before,
-				diffRuleFindings(before.ruleFindings, after.ruleFindings),
-				options?.splitFileCognitive,
+			...promoteNewHelperModeParams(
+				fnDiff.added,
+				filterNewlyIntroducedRules(
+					before,
+					diffRuleFindings(before.ruleFindings, after.ruleFindings),
+					options?.splitFileCognitive,
+				),
 			),
 			...collectResidualHotspotFindings(fnDiff),
 			...collectNewStructSprawlFindings(before, after),
@@ -894,7 +916,7 @@ function evaluateSlicingFinding(
 			pkg: label,
 			severity: "universal",
 			category: "slicing",
-			message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${hardMax} when total_cognitive drops ${totalCog}; every extracted function adds +1 base cyc and Allow-Slicing trailer cannot bypass — inline >= ${excess} small single-caller leaf helpers below or unify parallel structs/methods to cut >= ${excess} cyclomatic points)`,
+			message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${hardMax} when total_cognitive drops ${totalCog}; every extracted function adds +1 base cyc and Allow-Slicing trailer cannot bypass — merge parallel structs/methods across sibling files into ONE shared struct/helper and combine pairs of small cyc<=4 step helpers into cohesive cyc<=9/cog<=14 helpers [each merged pair saves -2 total_cyc and lowers entrypoint cyc] to cut >= ${excess} cyclomatic points)`,
 			...(details.length > 0 ? { details } : {}),
 		};
 	}
@@ -918,7 +940,10 @@ function evaluateSlicingFinding(
 function formatSlicingCandidate(fn: FunctionMetric): string {
 	const callerAdd = Math.max(0, fn.cyclomatic - 1);
 	const sizePart = fn.lines !== undefined ? `, ${fn.lines} lines` : "";
-	return `${fn.file}:${fn.line} ${fn.name} (+${fn.cyclomatic} cyc${sizePart}; inlining saves -1 total_cyc, adds +${callerAdd} cyc to caller)`;
+	if (callerAdd === 0) {
+		return `${fn.file}:${fn.line} ${fn.name} (+${fn.cyclomatic} cyc${sizePart}; 0-branch wrapper — inline into caller to save -1 total_cyc with +0 caller cyc)`;
+	}
+	return `${fn.file}:${fn.line} ${fn.name} (+${fn.cyclomatic} cyc${sizePart}; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +${callerAdd} cyc to caller])`;
 }
 
 export function midEditDeferredBagNames(base: QualityReport | null, current: QualityReport): string[] {
@@ -966,7 +991,9 @@ export function guardViolations(
 	if (!isTestFile) {
 		violations.push(...productionViolations(base, current));
 	}
-	const currentRed = (current.ruleFindings ?? []).filter(
+	const addedFuncs = diffFunctions(base?.functions ?? [], current.functions).added;
+	const promotedCur = promoteNewHelperModeParams(addedFuncs, current.ruleFindings ?? []);
+	const currentRed = promotedCur.filter(
 		item => item.severity !== "advisory" && item.severity !== "commit-hint" && !isMidEditSuppressedRule(item),
 	);
 	const baseRed = (base?.ruleFindings ?? []).filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
@@ -1257,7 +1284,10 @@ function filterNewlyIntroducedRules(
 	return added.filter(item => isNewlyIntroducedRule(item, baseProdFiles, baseTests, baseStats, splitFileCognitive));
 }
 
-function diffRuleFindings(before: RuleFinding[], after: RuleFinding[]): RuleFinding[] {
+export function partitionBaselineRuleFindings(
+	before: RuleFinding[],
+	after: RuleFinding[],
+): { matchedBaseline: RuleFinding[]; newlyAdded: RuleFinding[] } {
 	const baseValues = new Map<string, number[]>();
 	for (const item of before) {
 		const key = ruleFindingKey(item);
@@ -1267,17 +1297,22 @@ function diffRuleFindings(before: RuleFinding[], after: RuleFinding[]): RuleFind
 	}
 	for (const list of baseValues.values()) list.sort((a, b) => b - a);
 	const orderedAfter = [...after].sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
-	const added: RuleFinding[] = [];
+	const matchedBaseline: RuleFinding[] = [];
+	const newlyAdded: RuleFinding[] = [];
 	for (const item of orderedAfter) {
-		const key = ruleFindingKey(item);
-		const list = baseValues.get(key);
+		const list = baseValues.get(ruleFindingKey(item));
 		if (list?.length && (item.value ?? 0) <= list[0]) {
 			list.shift();
+			matchedBaseline.push(item);
 			continue;
 		}
-		added.push(item);
+		newlyAdded.push(item);
 	}
-	return added;
+	return { matchedBaseline, newlyAdded };
+}
+
+function diffRuleFindings(before: RuleFinding[], after: RuleFinding[]): RuleFinding[] {
+	return partitionBaselineRuleFindings(before, after).newlyAdded;
 }
 
 

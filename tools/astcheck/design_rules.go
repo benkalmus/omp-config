@@ -99,6 +99,7 @@ func collectDesignRuleFindings(fset *token.FileSet, pkg *packageData, singleUse 
 	findings = append(findings, findUnusedReceiverFindings(fset, pkg)...)
 	findings = append(findings, findErrorAsPredicateFindings(fset, pkg)...)
 	findings = append(findings, findIgnoredReturnFindings(fset, pkg)...)
+	findings = append(findings, findWideReturnTupleFindings(fset, pkg)...)
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].File != findings[j].File {
 			return findings[i].File < findings[j].File
@@ -120,6 +121,55 @@ func filterRuleFindingsByFile(items []RuleFinding, filter string) []RuleFinding 
 		if matchesFileFilter(item.File, filter) || strings.Contains(item.Message, filter) {
 			out = append(out, item)
 		}
+	}
+	return out
+}
+
+func countReturnTupleSlots(results *ast.FieldList) (int, int) {
+	if results == nil {
+		return 0, 0
+	}
+	total := 0
+	nonErr := 0
+	for _, f := range results.List {
+		n := len(f.Names)
+		if n == 0 {
+			n = 1
+		}
+		total += n
+		if id, ok := f.Type.(*ast.Ident); !ok || id.Name != "error" {
+			nonErr += n
+		}
+	}
+	return total, nonErr
+}
+
+func findWideReturnTupleFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
+	var out []RuleFinding
+	for _, item := range prodFuncDecls(pkg) {
+		fn := item.fn
+		if fn.Name == nil || ast.IsExported(fn.Name.Name) {
+			continue
+		}
+		total, nonErr := countReturnTupleSlots(fn.Type.Results)
+		if total < 4 || nonErr < 3 {
+			continue
+		}
+		sym := fn.Name.Name
+		if recv := funcDeclRecvType(fn); recv != "" {
+			sym = recv + "." + sym
+		}
+		line := fset.Position(fn.Pos()).Line
+		out = append(out, RuleFinding{
+			File:     item.rel,
+			Line:     line,
+			Rule:     "wide-return-tuple",
+			Severity: "advisory",
+			Source:   "astcheck:wide-return-tuple",
+			Symbol:   sym,
+			Value:    total,
+			Message:  fmt.Sprintf("unexported %s returns %d positional values (%d non-error); prefer cohesive methods on a shared scope struct instead of wide positional tuples", sym, total, nonErr),
+		})
 	}
 	return out
 }
@@ -767,7 +817,7 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 		amber, red, scope = publicStructAmberFields, publicStructRedFields, "exported"
 	}
 	if fields > red {
-		msg := fmt.Sprintf("%s struct %s has %d fields (max %d); split cohesive concerns", scope, name, fields, red)
+		msg := fmt.Sprintf("%s struct %s has %d fields (max %d); keep only shared client/config fields on the struct and pass per-call inputs as method parameters", scope, name, fields, red)
 		return structLifetimeFinding(item.rel, line, name, "error", msg, fields), true
 	}
 	if fields >= amber {
@@ -779,8 +829,12 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name)), true
 	}
 	if ctorName, ok := c.isUnpackOnlyReturnBag(name, fields, st); ok {
-		msg := fmt.Sprintf("unexported 0-method struct %s (%d fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); double-check whether to return values directly or put cohesive methods on a shared receiver", name, fields)
-		return structLifetimeFinding(item.rel, line, name, "advisory", msg, typeFileBreadth(c.pkg, name, ctorName)), true
+		remedy := fmt.Sprintf("put cohesive methods on %s or on a shared scope struct instead of returning a 0-method value bag", name)
+		if fields < 4 {
+			remedy = fmt.Sprintf("return the %d values directly or put cohesive methods on %s", fields, name)
+		}
+		msg := fmt.Sprintf("unexported 0-method struct %s (%d fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); %s", name, fields, remedy)
+		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name, ctorName)), true
 	}
 	return RuleFinding{}, false
 }

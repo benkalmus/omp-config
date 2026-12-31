@@ -590,7 +590,7 @@ test("emits deduplicated NOTE when a HEAD rationale comment is dropped during ed
 	}
 });
 
-test("iter8: +16 cyc / -39 cog stays NOTE-only while +27 cyc / -10 cog / +12 funcs emits runaway helper slicing FIX", async () => {
+test("runaway-helper-slicing-emits-fix-and-headless-mode-appends-autonomous-footer", async () => {
 	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
 	try {
 		const baseReport = astReport({
@@ -598,51 +598,37 @@ test("iter8: +16 cyc / -39 cog stays NOTE-only while +27 cyc / -10 cog / +12 fun
 				rawFn({ file: "foo.go", name: "Big", cyclomatic: 10, cognitive: 45 }),
 			],
 		});
-		// +16 cyc / -39 cog (hardMax=20, softMax=14): 16 <= hardMax+6 (26) -> NOTE only, never FIX.
-		const normalSliceReport = astReport({
-			functions: [
-				rawFn({ file: "foo.go", name: "Big", cyclomatic: 6, cognitive: 3 }),
-				rawFn({ file: "foo.go", name: "h1", cyclomatic: 5, cognitive: 1 }),
-				rawFn({ file: "foo.go", name: "h2", cyclomatic: 5, cognitive: 1 }),
-				rawFn({ file: "foo.go", name: "h3", cyclomatic: 5, cognitive: 1 }),
-				rawFn({ file: "foo.go", name: "h4", cyclomatic: 5, cognitive: 0 }),
-			],
-		});
-		// +27 cyc / -10 cog / +12 funcs (hardMax=14, hardMax+6=20): 27 > 20 && 12 >= 10 -> FIX.
+		// +27 cyc / -10 cog / +12 funcs exceeds commit hard max +14 + 6 margin -> FIX with headless autonomous footer.
 		const runawayFns = [rawFn({ file: "foo.go", name: "Big", cyclomatic: 1, cognitive: 11 })];
 		for (let i = 1; i <= 12; i++) {
 			runawayFns.push(rawFn({ file: "foo.go", name: `h${i}`, cyclomatic: 3, cognitive: 2 }));
 		}
 		const runawayReport = astReport({ functions: runawayFns });
 
-		let mode: "normal" | "runaway" = "normal";
 		const { pi, handlers } = makePi({
 			astcheck(args) {
 				const dir = args[1] ?? "";
 				if (dir.includes("quality-rev-")) return { code: 0, stdout: JSON.stringify(baseReport), stderr: "" };
-				return { code: 0, stdout: JSON.stringify(mode === "normal" ? normalSliceReport : runawayReport), stderr: "" };
+				return { code: 0, stdout: JSON.stringify(runawayReport), stderr: "" };
 			},
 		});
 		astcheckGuard(pi as never);
 		const toolResult = handlers.get("tool_result")!;
 
-		const normalRes = (await toolResult(
+		const headlessFix = (await toolResult(
 			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
-			{ cwd: repo },
+			{ cwd: repo, hasUI: false },
 		)) as { additionalContext?: string };
-		assert.match(normalRes?.additionalContext ?? "", /NOTE pkg\/a\/foo\.go: total_cyclomatic grew \+16 vs HEAD/);
-		assert.doesNotMatch(normalRes?.additionalContext ?? "", /FIX pkg\/a\/foo\.go/);
+		assert.match(headlessFix?.additionalContext ?? "", /FIX pkg\/a\/foo\.go.*runaway helper slicing/);
+		assert.doesNotMatch(headlessFix?.additionalContext ?? "", /NOTE pkg\/a\/foo\.go: total_cyclomatic grew/);
+		assert.match(headlessFix?.additionalContext ?? "", /\(headless mode: do not stop or ask the user;/);
 
-		mode = "runaway";
-		const runawayRes = (await toolResult(
+		const uiFix = (await toolResult(
 			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
-			{ cwd: repo },
+			{ cwd: repo, hasUI: true },
 		)) as { additionalContext?: string };
-		assert.match(
-			runawayRes?.additionalContext ?? "",
-			/FIX pkg\/a\/foo\.go.*runaway helper slicing: total_cyclomatic grew \+27 \(\+12 funcs vs commit hard max \+14\)/,
-		);
-		assert.doesNotMatch(runawayRes?.additionalContext ?? "", /NOTE pkg\/a\/foo\.go: total_cyclomatic grew \+27/);
+		assert.match(uiFix?.additionalContext ?? "", /FIX pkg\/a\/foo\.go.*runaway helper slicing/);
+		assert.doesNotMatch(uiFix?.additionalContext ?? "", /headless mode:/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

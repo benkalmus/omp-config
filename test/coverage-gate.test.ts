@@ -824,3 +824,117 @@ test("iter15-under-tested-refactor-strict-block-advisory-and-pass", async () => 
 		}
 	}
 });
+
+test("iter17-zero-diff-coverage-blocks-irrelevant-test-allows-20-subtest-table-and-catches-dirty-index-refactor", async () => {
+	const prodBefore = `package pkg
+func Dispatch(x int) int {
+	if x < 0 { return -1 }
+	return x
+}
+func Unrelated() int { return 42 }
+`;
+	const prodAfter = `package pkg
+func Dispatch(x int) int {
+	if x < -10 { return -2 }
+	if x < 0 { return -1 }
+	if x == 0 { return 0 }
+	if x == 1 { return 10 }
+	if x == 2 { return 20 }
+	if x == 3 { return 30 }
+	if x == 4 { return 40 }
+	if x == 5 { return 50 }
+	return x * 2
+}
+func Unrelated() int { return 42 }
+`;
+	const baseTest = `package pkg
+import "testing"
+func TestDispatchExisting(t *testing.T) {
+	for _, x := range []int{-20, -5, 0, 1, 2, 3, 4, 5, 6} {
+		_ = Dispatch(x)
+	}
+}
+`;
+
+	// Case 1: New test only calls Unrelated() (0/N diff blocks covered) -> universal zero-diff-coverage-test block.
+	const repoZero = initRepo({
+		"go.mod": "module example.com/zerodiff\n\ngo 1.22\n",
+		"pkg/a.go": prodBefore,
+		"pkg/a_test.go": baseTest,
+	});
+	try {
+		writeRepoFile(repoZero, "pkg/a.go", prodAfter);
+		writeRepoFile(
+			repoZero,
+			"pkg/unrelated_test.go",
+			`package pkg\nimport "testing"\nfunc TestUnrelatedOnly(t *testing.T) {\n\tif Unrelated() != 42 { t.Fatal("bad") }\n}\n`,
+		);
+		const cfg = { ...defaultReferenceConfig(), coverageGate: "strict" as const };
+		const resZero = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repoZero, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["pkg"],
+			["pkg/a.go", "pkg/unrelated_test.go"],
+			[{ pkg: "pkg", diff: makeDelta("a.go", 2, 9) }],
+			cfg,
+		);
+		const zeroHit = resZero.findings.find(f => f.message.includes("executed 0/"));
+		assert.ok(zeroHit, `expected zero-diff-coverage-test finding, got ${JSON.stringify(resZero.findings)}`);
+		assert.equal(zeroHit!.severity, "universal");
+
+		// Case 2: Table test with 20 subtests (>16 leaf cap!) covering Dispatch -> 0 zero-diff-coverage-test findings.
+		const rows20 = Array.from({ length: 20 }, (_, i) => `\t\t{name: "case-${i}", in: ${i - 5}},`).join("\n");
+		writeRepoFile(
+			repoZero,
+			"pkg/unrelated_test.go",
+			`package pkg\nimport "testing"\nfunc TestDispatch20Rows(t *testing.T) {\n\ttests := []struct{ name string; in int }{\n${rows20}\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) { _ = Dispatch(tt.in) })\n\t}\n}\n`,
+		);
+		const res20 = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repoZero, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["pkg"],
+			["pkg/a.go", "pkg/unrelated_test.go"],
+			[{ pkg: "pkg", diff: makeDelta("a.go", 2, 9) }],
+			cfg,
+		);
+		assert.equal(res20.findings.some(f => f.message.includes("executed 0/")), false);
+
+		// Case 3: Staged index commit of -30 cog refactor with unstaged dirty test file in worktree still blocks!
+		await runCommand("git", ["checkout", "--", "."], repoZero);
+		await runCommand("git", ["clean", "-fd"], repoZero);
+		writeRepoFile(repoZero, "pkg/a.go", prodAfter);
+		await runCommand("git", ["add", "pkg/a.go"], repoZero);
+		// Leave pkg/a_test.go dirty & unstaged in worktree so prepareWorkDir returns null!
+		writeFileSync(`${repoZero}/pkg/a_test.go`, `${baseTest}\n// unstaged comment\n`, "utf8");
+		const bigRefactorDelta = {
+			...makeDelta("a.go", 2, 2),
+			delta: {
+				production_lines: -15,
+				total_cognitive: -30,
+				total_cyclomatic: -4,
+				pass_through_count: 0,
+				single_use_count: 0,
+				spaced_subtest_count: 0,
+				suppression_count: 0,
+				test_skip_count: 0,
+				dead_private_count: 0,
+				hotspot_count: -1,
+			},
+		} as unknown as QualityDelta;
+		const resDirtyIdx = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repoZero, baseRev: "HEAD", source: "index", startedAtMs: Date.now() },
+			["pkg"],
+			["pkg/a.go"],
+			[{ pkg: "pkg", diff: bigRefactorDelta }],
+			cfg,
+		);
+		assert.equal(
+			resDirtyIdx.findings.some(f => f.severity === "universal" && f.message.includes("refactored -30 cognitive complexity")),
+			true,
+			`expected dirty-index staged refactor to still block, got ${JSON.stringify(resDirtyIdx.findings)}`,
+		);
+	} finally {
+		rmSync(repoZero, { recursive: true, force: true });
+	}
+});

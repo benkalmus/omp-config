@@ -5,10 +5,12 @@ import { dirname, join } from "node:path";
 import {
 	blockKey,
 	countAddedTestLines,
+	countIntersection,
 	evaluateLowYieldTestBloat,
 	evaluateRedundantHelperFanin,
 	evaluateRedundantHelperTests,
 	evaluateUnderTestedRefactor,
+	evaluateZeroDiffCoverageTests,
 	type CoverBlock,
 	type HelperTestCandidate,
 	type PrivateHelperSpan,
@@ -601,6 +603,7 @@ class CoverageRunner {
 			const scored = this.scoreEligiblePackages(eligible, blocks, ranges);
 			this.appendLowYieldBloat(runPkgs[0], diffText, diffBlocks, files, scored);
 			this.appendUnderTestedRefactor(goPkgs, diffByPkg, diffText, files, scored);
+			await this.appendZeroDiffCoverageTests(goPkgs, files, diffBlocks, scored);
 			return { ...scored, allBlocks: blocks, diffBlocks, aborted: false };
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true });
@@ -622,6 +625,76 @@ class CoverageRunner {
 		if (!hit) return;
 		out.findings.push(hit.finding);
 		out.advisoryRules.push(hit.ruleFinding);
+	}
+
+	private async collectModifiedGoTestFunctions(pkgTestFiles: string[]): Promise<string[]> {
+		const modified: string[] = [];
+		for (const rel of pkgTestFiles) {
+			const abs = join(this.workDir, ...rel.split("/"));
+			if (!existsSync(abs)) continue;
+			const curFns = extractGoTestFunctions(readFileSync(abs, "utf8"));
+			const show = await this.pi
+				.exec("git", ["show", `${this.scope.baseRev}:${rel}`], { cwd: this.scope.repoRoot })
+				.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+			const baseFns = extractGoTestFunctions(show.code === 0 ? show.stdout : "");
+			for (const [name, body] of curFns) {
+				if (baseFns.get(name) !== body) modified.push(name);
+			}
+		}
+		return modified;
+	}
+
+	private async measureSuiteProfileVerified(
+		pkgPattern: string,
+		coverPkgArg: string,
+		testNames: string[],
+	): Promise<Set<string> | null> {
+		if (this.remainingMs() < 3_500) return null;
+		const tmpDir = mkdtempSync(join(tmpdir(), "omp-cov-zero-"));
+		try {
+			const coverFile = join(tmpDir, "touched.out");
+			const escaped = testNames.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+			const runArg = `^(${escaped.join("|")})$`;
+			const timeout = this.boundedTimeout(DIFF_COV_TIMEOUT_CAP_MS);
+			const startedAt = Date.now();
+			const res = await this.pi
+				.exec("go", ["test", "-count=1", "-run", runArg, `-coverpkg=${coverPkgArg}`, `-coverprofile=${coverFile}`, pkgPattern], {
+					cwd: this.workDir,
+					timeout,
+				})
+				.catch(err => ({ code: -1, stdout: "", stderr: err instanceof Error ? err.message : String(err) }));
+			if (res.code !== 0 || isExecTimeout(res.code, `${res.stdout}\n${res.stderr}`, Date.now() - startedAt, timeout)) {
+				return null;
+			}
+			if (!existsSync(coverFile)) return null;
+			const blocks = parseCoverProfile(readFileSync(coverFile, "utf8"), this.modPath);
+			return new Set(blocks.filter(b => b.count > 0).map(blockKey));
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true });
+		}
+	}
+
+	private async appendZeroDiffCoverageTests(
+		goPkgs: string[],
+		files: string[],
+		diffBlocks: CoverBlock[],
+		out: CoverageGateResult,
+	): Promise<void> {
+		if (diffBlocks.length < 8 || this.remainingMs() < 3_500) return;
+		const coverPkgArg = goPkgs.map(goPkgPattern).join(",");
+		const diffKeys = new Set(diffBlocks.map(blockKey));
+		for (const [pkg, pkgTestFiles] of groupTouchedGoTests(goPkgs, files)) {
+			const touchedTests = await this.collectModifiedGoTestFunctions(pkgTestFiles);
+			const coveredSet = touchedTests.length > 0
+				? await this.measureSuiteProfileVerified(goPkgPattern(pkg), coverPkgArg, touchedTests)
+				: null;
+			if (!coveredSet) continue;
+			const coveredDiff = countIntersection(coveredSet, diffKeys);
+			const hit = evaluateZeroDiffCoverageTests(pkg, touchedTests, diffKeys.size, coveredDiff, pkgTestFiles[0], this.cfg.coverageGate);
+			if (!hit) continue;
+			out.findings.push(hit.finding);
+			if (hit.ruleFinding.severity === "advisory") out.advisoryRules.push(hit.ruleFinding);
+		}
 	}
 
 	private appendUnderTestedRefactor(
@@ -983,7 +1056,46 @@ export async function collectCoverageGateFindings(
 	const modPath = readGoModulePath(scope.repoRoot);
 	if (!modPath) return { findings: [], advisoryRules: [] };
 	const workDir = await prepareWorkDir(pi, scope, goPkgs);
-	if (!workDir) return { findings: [], advisoryRules: [] };
+	if (!workDir) {
+		return collectDirtyIndexUnderTestedRefactor(pi, scope, goPkgs, files, reports, cfg.coverageGate);
+	}
 	const runner = new CoverageRunner(pi, scope, workDir, modPath, cfg, deadlineMs);
 	return runner.runAllChecks(goPkgs, files, reports);
+}
+
+async function collectDirtyIndexUnderTestedRefactor(
+	pi: ExtensionAPI,
+	scope: CoverageGateScope,
+	goPkgs: string[],
+	files: string[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	mode: QualityReferenceConfig["coverageGate"],
+): Promise<CoverageGateResult> {
+	if (!reports.some(r => (r.diff.delta?.total_cognitive ?? 0) <= -25)) {
+		return { findings: [], advisoryRules: [] };
+	}
+	const diffArgs =
+		scope.source === "index"
+			? ["diff", "--cached", "-U0", scope.baseRev, "--", ...goPkgs]
+			: ["diff", "-U0", scope.baseRev, "--", ...goPkgs];
+	const res = await pi.exec("git", diffArgs, { cwd: scope.repoRoot }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	const diffText = res.code === 0 ? res.stdout : "";
+	const testFiles = files.filter(f => f.endsWith("_test.go"));
+	const addedTestLines = countAddedTestLines(diffText, scope.repoRoot, testFiles);
+	const findings: GateFinding[] = [];
+	const advisoryRules: RuleFinding[] = [];
+	for (const { pkg, diff } of reports) {
+		if (!goPkgs.includes(pkg)) continue;
+		const hit = evaluateUnderTestedRefactor(
+			pkg,
+			diff.delta?.total_cognitive ?? 0,
+			addedTestLines,
+			hasExistingGoTests(scope.repoRoot, pkg),
+			mode,
+		);
+		if (!hit) continue;
+		findings.push(hit.finding);
+		if (hit.ruleFinding.severity === "advisory") advisoryRules.push(hit.ruleFinding);
+	}
+	return { findings, advisoryRules };
 }

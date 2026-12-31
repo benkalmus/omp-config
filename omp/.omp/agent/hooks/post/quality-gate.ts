@@ -43,6 +43,7 @@ import {
 	type QualityReport,
 	type RuleFinding,
 } from "../lib/quality.ts";
+import { adjudicateNewFindings } from "../lib/adjudicator.ts";
 import { defaultReferenceConfig, parseReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 import { diffTestCases, extractTestCases, formatTestCaseDiff, type TestCaseEntry } from "../lib/test-cases.ts";
 import { isAdvisoryCategory } from "../lib/quality.ts";
@@ -177,20 +178,40 @@ function appendRenamePaths(files: string[], rawPath: string): void {
 	}
 }
 
-async function listStagedGitFiles(pi: ExtensionAPI, repoRoot: string): Promise<{ files: string[]; error?: string }> {
-	const res = await execGitLines(pi, repoRoot, ["diff", "--cached", "--name-only", "--diff-filter=ACMRD"]);
+async function listStagedGitFiles(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	baseRev = "HEAD",
+): Promise<{ files: string[]; error?: string }> {
+	const args = ["diff", "--cached", "--name-only", "--diff-filter=ACMRD"];
+	if (baseRev && baseRev !== "HEAD") args.push(baseRev);
+	const res = await execGitLines(pi, repoRoot, args);
 	if (res.error) return { files: [], error: res.error };
 	const files: string[] = [];
 	for (const line of res.lines) appendRenamePaths(files, line.trim());
 	return { files };
 }
 
-async function listWorkingGitFiles(pi: ExtensionAPI, repoRoot: string): Promise<{ files: string[]; error?: string }> {
+async function listWorkingGitFiles(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	baseRev = "HEAD",
+): Promise<{ files: string[]; error?: string }> {
 	const res = await execGitLines(pi, repoRoot, ["status", "--porcelain", "--untracked-files=all"]);
 	if (res.error) return { files: [], error: res.error };
-	const files: string[] = [];
-	for (const line of res.lines) appendRenamePaths(files, line.slice(3).trim());
-	return { files };
+	const seen = new Set<string>();
+	const collect = (raw: string): void => {
+		const tmp: string[] = [];
+		appendRenamePaths(tmp, raw);
+		for (const item of tmp) seen.add(item);
+	};
+	for (const line of res.lines) collect(line.slice(3).trim());
+	if (baseRev && baseRev !== "HEAD") {
+		const committed = await execGitLines(pi, repoRoot, ["diff", "--name-only", "--diff-filter=ACMRD", baseRev]);
+		if (committed.error) return { files: [], error: committed.error };
+		for (const line of committed.lines) collect(line.trim());
+	}
+	return { files: [...seen] };
 }
 
 function relToRoot(canonRoot: string, canonTarget: string, rawAdd: string): string | null {
@@ -224,16 +245,17 @@ async function scopedAddUnits(
 	repoRoot: string,
 	targetDir: string,
 	scopedAddPaths: string[],
+	baseRev = "HEAD",
 ): Promise<{ units: Map<string, TouchedUnit>; files: string[]; error?: string }> {
 	const units = new Map<string, TouchedUnit>();
 	const matchedFiles = new Set<string>();
 	const canonRoot = canonicalize(repoRoot);
 	const canonTarget = canonicalize(targetDir);
-	const staged = await listStagedGitFiles(pi, canonRoot);
+	const staged = await listStagedGitFiles(pi, canonRoot, baseRev);
 	if (staged.error) return { units, files: [], error: staged.error };
 	addUnits(units, staged.files, canonRoot);
 	for (const f of staged.files) matchedFiles.add(f);
-	const dirty = await listWorkingGitFiles(pi, canonRoot);
+	const dirty = await listWorkingGitFiles(pi, canonRoot, baseRev);
 	if (dirty.error) return { units, files: [], error: dirty.error };
 	let needsFullDirty = false;
 	for (const rawAdd of scopedAddPaths) {
@@ -256,14 +278,15 @@ async function listTouchedUnits(
 	targetDir: string,
 	source: "index" | "worktree",
 	scopedAddPaths: string[] | null,
+	baseRev = "HEAD",
 ): Promise<{ units: TouchedUnit[]; files: string[]; error?: string }> {
 	if (scopedAddPaths && scopedAddPaths.length > 0) {
-		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths);
+		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths, baseRev);
 		return { units: dropNestedUnits(sortUnits(scoped.units)), files: scoped.files, error: scoped.error };
 	}
 	const listed = source === "index"
-		? await listStagedGitFiles(pi, repoRoot)
-		: await listWorkingGitFiles(pi, repoRoot);
+		? await listStagedGitFiles(pi, repoRoot, baseRev)
+		: await listWorkingGitFiles(pi, repoRoot, baseRev);
 	if (listed.error) return { units: [], files: [], error: listed.error };
 	const units = new Map<string, TouchedUnit>();
 	addUnits(units, listed.files, repoRoot);
@@ -877,16 +900,22 @@ function reconcileSkippedExternalChecks(
 	};
 }
 
-function evaluateUnitReports(
+async function evaluateUnitReports(
 	unit: TouchedUnit,
-	baseUnitDir: string,
+	dirs: { baseUnitDir: string; currentUnitDir: string; repoRoot: string; deadlineMs?: number },
 	baseReport: QualityReport,
 	currentReport: QualityReport,
 	referenceConfig: QualityReferenceConfig,
-): { findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] } {
+): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] }> {
 	const { effectiveCurrent, skippedChecks } = reconcileSkippedExternalChecks(baseReport, currentReport);
 	const diff = diffReports(baseReport, effectiveCurrent, {
 		splitFileCognitive: referenceConfig.splitFileCognitive,
+	});
+	diff.added_rule_findings = await adjudicateNewFindings(diff.added_rule_findings, {
+		config: referenceConfig.adjudicator,
+		snapshotDir: dirs.currentUnitDir,
+		fallbackDir: resolve(dirs.repoRoot, unit.relDir),
+		deadlineMs: dirs.deadlineMs,
 	});
 	const unitFindings = downgradeAdvisory(
 		evaluateGateDelta(unit.relDir, diff, {
@@ -901,7 +930,7 @@ function evaluateUnitReports(
 	if (skippedChecks.length > 0) {
 		unitFindings.push(deadlineSkipFinding(unit.relDir, skippedChecks.join(", ")));
 	}
-	const { hasBaseTests, baseTestFiles } = summarizeBaseUnitTests(baseUnitDir, unit, baseReport);
+	const { hasBaseTests, baseTestFiles } = summarizeBaseUnitTests(dirs.baseUnitDir, unit, baseReport);
 	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }], hasBaseTests, baseTestFiles };
 }
 
@@ -925,10 +954,11 @@ async function analyzeUnit(
 		};
 	}
 
+	const currentUnitDir = join(currentRoot, ...parts);
 	const current = await tryAnalyze(
 		pi,
 		unit,
-		buildUnitRequest(join(currentRoot, ...parts), currentRoot, scope.repoRoot, referenceConfig, scope.deadlineMs),
+		buildUnitRequest(currentUnitDir, currentRoot, scope.repoRoot, referenceConfig, scope.deadlineMs),
 	);
 	if (current.error || !current.report) {
 		return {
@@ -955,7 +985,13 @@ async function analyzeUnit(
 		};
 	}
 
-	return evaluateUnitReports(unit, baseUnitDir, base.report, current.report, referenceConfig);
+	return evaluateUnitReports(
+		unit,
+		{ baseUnitDir, currentUnitDir, repoRoot: scope.repoRoot, deadlineMs: scope.deadlineMs },
+		base.report,
+		current.report,
+		referenceConfig,
+	);
 }
 
 async function analyzeCommit(
@@ -1225,10 +1261,16 @@ async function collectCrossPackageGoDupFindings(
 	const makeEmpty = (ruleFindings: RuleFinding[]) => makeQualityReport({
 		productionLines: 0, functions: [], singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [], ruleFindings,
 	});
-	const added = diffReports(
+	const rawAdded = diffReports(
 		makeEmpty(onlyDup(result.parsed.before_rule_findings)),
 		makeEmpty(onlyDup(result.parsed.after_rule_findings)),
 	).added_rule_findings;
+	const added = await adjudicateNewFindings(rawAdded, {
+		config: cfg.adjudicator,
+		snapshotDir: lca === "." ? roots.currentRoot : join(roots.currentRoot, lca),
+		fallbackDir: lca === "." ? roots.repoRoot : join(roots.repoRoot, lca),
+		deadlineMs: roots.deadlineMs,
+	});
 	const red = added.filter(f => f.severity !== "advisory" && f.severity !== "commit-hint");
 	const amber = added.filter(f => f.severity === "advisory");
 	const findings: GateFinding[] = [];
@@ -1336,7 +1378,13 @@ async function evaluateOneNonGoCrossDup(
 		const msg = `cross-package ${adapterId} dup scan failed (${pair.error ?? "no output"})`;
 		return { findings: [timeoutOrUniversalError(lca, checkName, msg, pair.timedOut)], advisoryRules: [] };
 	}
-	const added = diffReports(emptyDupReport(pair.before), emptyDupReport(pair.after)).added_rule_findings;
+	const rawAdded = diffReports(emptyDupReport(pair.before), emptyDupReport(pair.after)).added_rule_findings;
+	const added = await adjudicateNewFindings(rawAdded, {
+		config: cfg.adjudicator,
+		snapshotDir: lca === "." ? roots.currentRoot : join(roots.currentRoot, lca),
+		fallbackDir: lca === "." ? roots.repoRoot : join(roots.repoRoot, lca),
+		deadlineMs: roots.deadlineMs,
+	});
 	const red = added.filter(f => f.severity !== "advisory" && f.severity !== "commit-hint");
 	const amber = added.filter(f => f.severity === "advisory");
 	const findings: GateFinding[] = [];
@@ -1579,7 +1627,7 @@ async function collectNonGoUnderTestedRefactor(
 		const hit = evaluateUnderTestedRefactor(pkg, diff.delta.total_cognitive, addedTestLines, analyzed.baseTestedPkgs.has(pkg), gateMode);
 		if (!hit) continue;
 		findings.push(hit.finding);
-		advisoryRules.push(hit.ruleFinding);
+		if (hit.ruleFinding.severity === "advisory") advisoryRules.push(hit.ruleFinding);
 	}
 	return { findings, advisoryRules };
 }
@@ -1675,7 +1723,7 @@ function partitionFindings(
 }
 
 const HEADLESS_RETRY_FOOTER =
-	"Fix the blocking findings above and retry git commit (headless mode: do not stop or ask the user for confirmation; resolve autonomously and commit now).";
+	"Fix the blocking findings above and retry git commit (headless mode: do not stop uncommitted, do not present Option A/B/C choices, and do not ask for a waiver; combine small helper pairs into cohesive cyc<=9/cog<=14 helpers or unify duplicates across files until the gate passes, then commit now).";
 
 function formatGateBlock(
 	mode: GateMode,
@@ -1735,7 +1783,14 @@ async function resolveCommitContext(
 	}
 	const repoRoot = canonicalize(root);
 	const baseRev = await resolveSessionBaseRev(pi, repoRoot, sessionBaseByRepo);
-	const listed = await listTouchedUnits(pi, repoRoot, target.targetDir, source, extractScopedAddPaths(toolName, input));
+	const listed = await listTouchedUnits(
+		pi,
+		repoRoot,
+		target.targetDir,
+		source,
+		extractScopedAddPaths(toolName, input),
+		baseRev,
+	);
 	let commitText = extractCommitText(input, target.targetDir);
 	if (isAmendWithoutMessage(toolName, input)) {
 		const headMsg = await readAmendHeadMessage(pi, repoRoot, baseRev);

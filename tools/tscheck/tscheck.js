@@ -1824,7 +1824,7 @@ function evalTsPropCap(file, line, name, exported, props) {
   const red = exported ? TS_PUBLIC_RED_PROPS : TS_PRIVATE_RED_PROPS;
   const scope = exported ? "exported" : "unexported";
   if (props > red) {
-    return { file, line, rule: "type-lifetime", message: `${scope} type ${name} has ${props} properties (max ${red}); split cohesive concerns`, source: "tscheck:type-lifetime", severity: "error", symbol: name, value: props };
+    return { file, line, rule: "type-lifetime", message: `${scope} type ${name} has ${props} properties (max ${red}); keep only shared client/config properties and pass per-call inputs as parameters`, source: "tscheck:type-lifetime", severity: "error", symbol: name, value: props };
   }
   if (props >= amber) {
     return { file, line, rule: "type-lifetime", message: `${scope} type ${name} has ${props} properties (approaching limit ${red})`, source: "tscheck:type-lifetime", severity: "advisory", symbol: name, value: props };
@@ -1939,10 +1939,13 @@ class TsReturnBagIndex {
     if ((this.ctorFns.get(name)?.size ?? 0) !== 1 || (this.scalarRetFns.get(name)?.size ?? 0) !== 1) return null;
     const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
     const breadth = Math.max(1, this.refFiles.get(name)?.size ?? 0);
+    const remedy = fields >= 4
+      ? `put cohesive methods on ${name} or on a shared scope class instead of returning a 0-method value bag`
+      : `return a small object/tuple directly or put cohesive methods on ${name}`;
     return {
       file, line, rule: "type-lifetime",
-      message: `unexported 0-method class ${name} (${fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); double-check whether to return a tuple/object directly or put cohesive methods on a shared class`,
-      source: "tscheck:type-lifetime", severity: "advisory", symbol: name, value: breadth,
+      message: `unexported 0-method class ${name} (${fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); ${remedy}`,
+      source: "tscheck:type-lifetime", severity: "error", symbol: name, value: breadth,
     };
   }
 
@@ -2044,6 +2047,42 @@ function evalTsClassParamBag(n, sf, file, sigRefs, extCalls) {
     symbol: name,
     value: 1,
   };
+}
+
+function tsUnwrapPromiseType(typeNode) {
+  if (!typeNode) return null;
+  if (ts.isTypeOperatorNode(typeNode) && typeNode.operator === ts.SyntaxKind.ReadonlyKeyword) {
+    return tsUnwrapPromiseType(typeNode.type);
+  }
+  if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName) && typeNode.typeName.text === "Promise" && typeNode.typeArguments?.length === 1) {
+    return tsUnwrapPromiseType(typeNode.typeArguments[0]);
+  }
+  return typeNode;
+}
+
+function collectTsWideReturnTuples(prodMods, reportedSet, stripUnit) {
+  const findings = [];
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    if (!reportedSet.has(file)) continue;
+    const sf = mod.sourceFile;
+    const walk = (n) => {
+      if (ts.isFunctionDeclaration(n) && n.name && !tsHasExportModifier(n) && n.type) {
+        const ret = tsUnwrapPromiseType(n.type);
+        if (ret && ts.isTupleTypeNode(ret) && ret.elements.length >= 4) {
+          const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+          findings.push({
+            file, line, rule: "wide-return-tuple",
+            message: `unexported ${n.name.text} returns a ${ret.elements.length}-element tuple (max 3); put cohesive methods on a shared scope class or return a cohesive named type`,
+            source: "tscheck:wide-return-tuple", severity: "advisory", symbol: n.name.text, value: ret.elements.length,
+          });
+        }
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return findings;
 }
 
 function collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit) {
@@ -3324,6 +3363,7 @@ function collectDesignRuleFindings(analysis, options) {
     ...collectTsModeParamFindings(prodMods, reportedSet, stripUnit),
     ...collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit),
     ...collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit),
+    ...collectTsWideReturnTuples(prodMods, reportedSet, stripUnit),
     ...collectTsRedundantReceiverParams(prodMods, reportedSet, stripUnit),
     ...collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit),
     ...collectTsSingleUseGlobals(prodMods, reportedSet, stripUnit),

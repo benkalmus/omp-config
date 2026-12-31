@@ -142,7 +142,7 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	assert.equal(slicingFindings[0].category, "slicing");
 	assert.match(
 		slicingFindings[0].message,
-		/micro-helper slicing: total_cyclomatic grew \+15 \(hard max \+14 when total_cognitive drops -6; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — inline >= 1 small single-caller leaf helpers below or unify parallel structs\/methods to cut >= 1 cyclomatic points\)/,
+		/micro-helper slicing: total_cyclomatic grew \+15 \(hard max \+14 when total_cognitive drops -6; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — merge parallel structs\/methods across sibling files into ONE shared struct\/helper and combine pairs of small cyc<=4 step helpers into cohesive cyc<=9\/cog<=14 helpers \[each merged pair saves -2 total_cyc and lowers entrypoint cyc\] to cut >= 1 cyclomatic points\)/,
 	);
 	assert.equal(slicingFindings[0].details, undefined);
 	assert.equal(shouldBlock("strict", slicingFindings), true);
@@ -202,17 +202,17 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	assert.equal(heavyFindings.length, 1);
 	assert.match(
 		heavyFindings[0].message,
-		/total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — inline >= 15 small single-caller leaf helpers below or unify parallel structs\/methods to cut >= 15 cyclomatic points\)/,
+		/total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — merge parallel structs\/methods across sibling files into ONE shared struct\/helper and combine pairs of small cyc<=4 step helpers into cohesive cyc<=9\/cog<=14 helpers \[each merged pair saves -2 total_cyc and lowers entrypoint cyc\] to cut >= 15 cyclomatic points\)/,
 	);
 	assert.deepEqual(heavyFindings[0].details, [
-		"a.go:100 leafZero (+1 cyc, 4 lines; inlining saves -1 total_cyc, adds +0 cyc to caller)",
-		"a.go:10 tinyA (+2 cyc, 5 lines; inlining saves -1 total_cyc, adds +1 cyc to caller)",
-		"a.go:90 lowA (+3 cyc, 6 lines; inlining saves -1 total_cyc, adds +2 cyc to caller)",
-		"a.go:80 lowB (+3 cyc, 12 lines; inlining saves -1 total_cyc, adds +2 cyc to caller)",
-		"a.go:50 midA (+4 cyc, 7 lines; inlining saves -1 total_cyc, adds +3 cyc to caller)",
-		"a.go:60 midB (+4 cyc, 11 lines; inlining saves -1 total_cyc, adds +3 cyc to caller)",
-		"a.go:40 midC (+4 cyc, 14 lines; inlining saves -1 total_cyc, adds +3 cyc to caller)",
-		"a.go:30 bigA (+6 cyc, 9 lines; inlining saves -1 total_cyc, adds +5 cyc to caller)",
+		"a.go:100 leafZero (+1 cyc, 4 lines; 0-branch wrapper — inline into caller to save -1 total_cyc with +0 caller cyc)",
+		"a.go:10 tinyA (+2 cyc, 5 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +1 cyc to caller])",
+		"a.go:90 lowA (+3 cyc, 6 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +2 cyc to caller])",
+		"a.go:80 lowB (+3 cyc, 12 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +2 cyc to caller])",
+		"a.go:50 midA (+4 cyc, 7 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +3 cyc to caller])",
+		"a.go:60 midB (+4 cyc, 11 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +3 cyc to caller])",
+		"a.go:40 midC (+4 cyc, 14 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +3 cyc to caller])",
+		"a.go:30 bigA (+6 cyc, 9 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +5 cyc to caller])",
 	]);
 });
 
@@ -1323,4 +1323,24 @@ test("iter15-new-struct-sprawl-and-cross-file-similar-function-scoring", () => {
 	assert.equal(scoreRuleFinding(crossSim), 83);
 	assert.equal(scoreRuleFinding(sameSim), 78);
 	assert.equal(scoreRuleFinding(crossPkgSim), 78);
+
+	// Newly added unexported/private functions across Go, Python, TS, and Bash promote mode-param from advisory to error.
+	const baseMode = report({
+		functions: [fn({ file: "old.go", name: "existingHelper", line: 5, exported: false })],
+		ruleFindings: [],
+	});
+	const curMode = report({
+		functions: [
+			fn({ file: "old.go", name: "existingHelper", line: 5, exported: false }),
+			fn({ file: "deploy.sh", name: "_run_step", line: 10, exported: false }),
+		],
+		ruleFindings: [
+			{ file: "old.go", line: 5, rule: "mode-param", severity: "advisory", symbol: "existingHelper", message: "existing" },
+			{ file: "deploy.sh", line: 10, rule: "mode-param", severity: "advisory", symbol: "_run_step", message: "new bash helper" },
+			{ file: "deploy.sh", line: 18, rule: "wide-return-tuple", severity: "advisory", symbol: "_build_plan", message: "wide tuple" },
+		],
+	});
+	const modeDiff = diffReports(baseMode, curMode);
+	assert.equal(modeDiff.added_rule_findings.find(f => f.symbol === "_run_step")?.severity, "error");
+	assert.equal(scoreRuleFinding(modeDiff.added_rule_findings.find(f => f.rule === "wide-return-tuple")!), 85);
 });
