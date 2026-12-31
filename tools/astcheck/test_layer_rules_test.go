@@ -497,3 +497,56 @@ func TestDesignRules_NoHardcodedPath(t *testing.T) {
 		})
 	}
 }
+
+func TestTableSpacedSubtestsAndBranchingTableTest(t *testing.T) {
+	prod := "package p\nfunc Run(x int) (int, error) { return x, nil }\n"
+	spacedSliceAndBranch := strings.Join([]string{
+		`package p`,
+		`import "testing"`,
+		`func TestRun(t *testing.T) {`,
+		`	tests := []struct{ name string; wantFallback bool }{`,
+		`		{name: "clean-dash", wantFallback: false},`,
+		`		{name: "has spaces here", wantFallback: true},`,
+		`	}`,
+		`	for _, tt := range tests {`,
+		`		t.Run(tt.name, func(t *testing.T) {`,
+		`			got, _ := Run(1)`,
+		`			if tt.wantFallback {`,
+		`				if got != 1 { t.Fatalf("fallback=%d", got) }`,
+		`			} else {`,
+		`				if got != 1 { t.Errorf("normal=%d", got) }`,
+		`			}`,
+		`		})`,
+		`	}`,
+		`}`,
+	}, "\n")
+
+	spacedMapNoBranch := strings.Join([]string{
+		`package p`,
+		`import "testing"`,
+		`func TestRunMap(t *testing.T) {`,
+		`	tests := map[string]struct{ in int }{`,
+		`		"map key with spaces": {in: 1},`,
+		`	}`,
+		`	for name, tc := range tests {`,
+		`		t.Run(name, func(t *testing.T) {`,
+		`			got, err := Run(tc.in)`,
+		`			if err != nil { t.Fatalf("err=%v", err) }`,
+		`			if got != 1 { t.Errorf("got=%d", got) }`,
+		`		})`,
+		`	}`,
+		`}`,
+	}, "\n")
+
+	rep1 := analyzeLayerFixture(t, map[string]string{"p.go": prod, "p_test.go": spacedSliceAndBranch})
+	if len(rep1.SpacedSubtests) != 1 || rep1.SpacedSubtests[0].Name != "has spaces here" {
+		t.Fatalf("SpacedSubtests = %+v, want [has spaces here]", rep1.SpacedSubtests)
+	}
+	assertRuleOutcome(t, rep1, "branching-table-test", "advisory", "branches with if/else on case variable")
+
+	rep2 := analyzeLayerFixture(t, map[string]string{"p.go": prod, "p_test.go": spacedMapNoBranch})
+	if len(rep2.SpacedSubtests) != 1 || rep2.SpacedSubtests[0].Name != "map key with spaces" {
+		t.Fatalf("map SpacedSubtests = %+v, want [map key with spaces]", rep2.SpacedSubtests)
+	}
+	assertRuleOutcome(t, rep2, "branching-table-test", "", "")
+}

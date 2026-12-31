@@ -649,16 +649,12 @@ func findSpacedSubtests(fset *token.FileSet, rel string, file *ast.File) []Space
 		}
 		return true
 	})
+	found = append(found, findTableSpacedSubtestsInFile(fset, rel, file)...)
 	return found
 }
 
-// spacedSubtestFromNode checks literal t.Run names; table-driven names are runtime values.
-func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedSubtest, bool) {
-	call, ok := n.(*ast.CallExpr)
-	if !ok || !isTestingRunCall(call) {
-		return SpacedSubtest{}, false
-	}
-	lit, ok := call.Args[0].(*ast.BasicLit)
+func spacedSubtestFromLit(fset *token.FileSet, rel string, expr ast.Expr) (SpacedSubtest, bool) {
+	lit, ok := expr.(*ast.BasicLit)
 	if !ok || lit.Kind != token.STRING {
 		return SpacedSubtest{}, false
 	}
@@ -668,9 +664,169 @@ func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedS
 	}
 	return SpacedSubtest{
 		File: rel,
-		Line: fset.Position(call.Pos()).Line,
+		Line: fset.Position(lit.Pos()).Line,
 		Name: val,
 	}, true
+}
+
+func isAnyTableLit(expr ast.Expr) (*ast.CompositeLit, bool) {
+	cl, ok := expr.(*ast.CompositeLit)
+	if !ok || len(cl.Elts) == 0 {
+		return nil, false
+	}
+	switch cl.Type.(type) {
+	case *ast.ArrayType, *ast.MapType:
+		return cl, true
+	}
+	return nil, false
+}
+
+func recordTableAssigns(lhs, rhs []ast.Expr, out map[string]*ast.CompositeLit) {
+	for i := 0; i < len(lhs) && i < len(rhs); i++ {
+		id, ok := lhs[i].(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if cl, ok := isAnyTableLit(rhs[i]); ok {
+			out[id.Name] = cl
+		}
+	}
+}
+
+func recordTableSpec(vs *ast.ValueSpec, out map[string]*ast.CompositeLit) {
+	for i := 0; i < len(vs.Names) && i < len(vs.Values); i++ {
+		if cl, ok := isAnyTableLit(vs.Values[i]); ok {
+			out[vs.Names[i].Name] = cl
+		}
+	}
+}
+
+func collectAnyTableLitsByVar(body *ast.BlockStmt) map[string]*ast.CompositeLit {
+	out := make(map[string]*ast.CompositeLit)
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			recordTableAssigns(x.Lhs, x.Rhs, out)
+		case *ast.ValueSpec:
+			recordTableSpec(x, out)
+		}
+		return true
+	})
+	return out
+}
+
+func resolveRangeTableLit(expr ast.Expr, byVar map[string]*ast.CompositeLit) *ast.CompositeLit {
+	if cl, ok := isAnyTableLit(expr); ok {
+		return cl
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		return byVar[id.Name]
+	}
+	return nil
+}
+
+func extractMapKeySpacedSubtests(fset *token.FileSet, rel string, cl *ast.CompositeLit) []SpacedSubtest {
+	var out []SpacedSubtest
+	for _, elt := range cl.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if sub, ok := spacedSubtestFromLit(fset, rel, kv.Key); ok {
+			out = append(out, sub)
+		}
+	}
+	return out
+}
+
+func extractRowFieldSpacedSubtest(fset *token.FileSet, rel string, row *ast.CompositeLit, field string) (SpacedSubtest, bool) {
+	for _, elt := range row.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if keyID, ok := kv.Key.(*ast.Ident); ok && keyID.Name == field {
+			return spacedSubtestFromLit(fset, rel, kv.Value)
+		}
+	}
+	return SpacedSubtest{}, false
+}
+
+func extractSliceFieldSpacedSubtests(fset *token.FileSet, rel string, cl *ast.CompositeLit, field string) []SpacedSubtest {
+	var out []SpacedSubtest
+	for _, row := range extractTableRows(cl) {
+		if sub, ok := extractRowFieldSpacedSubtest(fset, rel, row, field); ok {
+			out = append(out, sub)
+		}
+	}
+	return out
+}
+
+func exprIdentName(expr ast.Expr) string {
+	if id, ok := expr.(*ast.Ident); ok && id.Name != "_" {
+		return id.Name
+	}
+	return ""
+}
+
+func spacedSubtestsForRunArg(fset *token.FileSet, rel string, arg ast.Expr, keyVar, valVar string, cl *ast.CompositeLit) []SpacedSubtest {
+	if id, ok := arg.(*ast.Ident); ok && keyVar != "" && id.Name == keyVar {
+		return extractMapKeySpacedSubtests(fset, rel, cl)
+	}
+	sel, ok := arg.(*ast.SelectorExpr)
+	if ok && valVar != "" && exprIdentName(sel.X) == valVar {
+		return extractSliceFieldSpacedSubtests(fset, rel, cl, sel.Sel.Name)
+	}
+	return nil
+}
+
+func findSpacedRunsInRange(fset *token.FileSet, rel string, rs *ast.RangeStmt, byVar map[string]*ast.CompositeLit) []SpacedSubtest {
+	cl := resolveRangeTableLit(rs.X, byVar)
+	if cl == nil || rs.Body == nil {
+		return nil
+	}
+	keyVar := exprIdentName(rs.Key)
+	valVar := exprIdentName(rs.Value)
+	var out []SpacedSubtest
+	ast.Inspect(rs.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if ok && isTestingRunCall(call) {
+			out = append(out, spacedSubtestsForRunArg(fset, rel, call.Args[0], keyVar, valVar, cl)...)
+		}
+		return true
+	})
+	return out
+}
+
+func findTableSpacedSubtestsInFile(fset *token.FileSet, rel string, file *ast.File) []SpacedSubtest {
+	var out []SpacedSubtest
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+			continue
+		}
+		byVar := collectAnyTableLitsByVar(fn.Body)
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if rs, ok := n.(*ast.RangeStmt); ok {
+				out = append(out, findSpacedRunsInRange(fset, rel, rs, byVar)...)
+			}
+			return true
+		})
+	}
+	return out
+}
+
+func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedSubtest, bool) {
+	call, ok := n.(*ast.CallExpr)
+	if !ok || !isTestingRunCall(call) {
+		return SpacedSubtest{}, false
+	}
+	sub, ok := spacedSubtestFromLit(fset, rel, call.Args[0])
+	if !ok {
+		return SpacedSubtest{}, false
+	}
+	sub.Line = fset.Position(call.Pos()).Line
+	return sub, true
 }
 
 func isTestingRunCall(call *ast.CallExpr) bool {

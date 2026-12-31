@@ -92,6 +92,7 @@ func (g *pkgRuleGraph) scanTestFileLayerRules(pf parsedFile, zeroCallee map[stri
 		tables := collectTestTables(fd.Body)
 		out = append(out, g.checkTablesDuplicateRows(pf.rel, fd.Name.Name, tables)...)
 		out = append(out, g.checkWeakAssertionsInTest(pf.rel, fd, env)...)
+		out = append(out, g.checkBranchingTableTests(pf.rel, fd)...)
 		if tf, isZero := zeroCallee[pf.rel+":"+fd.Name.Name]; isZero {
 			if f, hit := evalTautologicalMockTest(tf, fd.Body); hit {
 				out = append(out, f)
@@ -766,6 +767,108 @@ func scanHardcodedPathsInFile(fset *token.FileSet, pf parsedFile) []RuleFinding 
 			}
 		}
 	}
+	return out
+}
+
+var assertionRecvNames = map[string]bool{
+	"t":       true,
+	"b":       true,
+	"assert":  true,
+	"require": true,
+}
+
+func nodeHasAssertionCall(node ast.Node) bool {
+	if node == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && assertionRecvNames[id.Name] {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func isRowBranchingIf(stmt ast.Stmt, rowVar string) (*ast.IfStmt, bool) {
+	ifStmt, ok := stmt.(*ast.IfStmt)
+	if !ok || ifStmt.Else == nil || rowVar == "" || !nodeMentionsIdent(ifStmt.Cond, rowVar) {
+		return nil, false
+	}
+	if !nodeHasAssertionCall(ifStmt.Body) || !nodeHasAssertionCall(ifStmt.Else) {
+		return nil, false
+	}
+	return ifStmt, true
+}
+
+func subtestClosureBody(call *ast.CallExpr) *ast.BlockStmt {
+	if !isTestingRunCall(call) {
+		return nil
+	}
+	fn, ok := call.Args[1].(*ast.FuncLit)
+	if !ok {
+		return nil
+	}
+	return fn.Body
+}
+
+func (g *pkgRuleGraph) branchingFindingsInRun(rel, testName, rowVar string, body *ast.BlockStmt) []RuleFinding {
+	var out []RuleFinding
+	for _, stmt := range body.List {
+		ifStmt, ok := isRowBranchingIf(stmt, rowVar)
+		if !ok {
+			continue
+		}
+		out = append(out, RuleFinding{
+			File:     rel,
+			Line:     g.fset.Position(ifStmt.Pos()).Line,
+			Rule:     "branching-table-test",
+			Source:   "astcheck:branching-table-test",
+			Severity: "advisory",
+			Symbol:   testName + ":" + rowVar,
+			Value:    1,
+			Message: fmt.Sprintf(
+				"table test %s branches with if/else on case variable %q between assertions; split distinct lifecycles/outcomes into separate table tests per RULES.md",
+				testName, rowVar,
+			),
+		})
+	}
+	return out
+}
+
+func (g *pkgRuleGraph) checkBranchingTableTests(rel string, fd *ast.FuncDecl) []RuleFinding {
+	var out []RuleFinding
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		rs, ok := n.(*ast.RangeStmt)
+		if !ok || rs.Body == nil {
+			return true
+		}
+		rowVar := exprIdentName(rs.Value)
+		if rowVar == "" {
+			return true
+		}
+		ast.Inspect(rs.Body, func(inner ast.Node) bool {
+			call, ok := inner.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if body := subtestClosureBody(call); body != nil {
+				out = append(out, g.branchingFindingsInRun(rel, fd.Name.Name, rowVar, body)...)
+			}
+			return true
+		})
+		return true
+	})
 	return out
 }
 

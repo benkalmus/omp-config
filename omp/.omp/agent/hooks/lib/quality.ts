@@ -194,6 +194,14 @@ const SIGNAL_RATIO_RE = /\b(?:jaccard|overlap)=([0-9]+(?:\.[0-9]+)?)/;
 const CALLER_FILES_RE = /caller file\(s\)\s+(.+?)\s+are below split budget/;
 const MID_EDIT_SUPPRESSED_RULES = new Set(["fragment-file", "premature-file-split"]);
 
+function isMidEditDeferredBagRule(item: RuleFinding): boolean {
+	return item.rule === "type-lifetime" && item.value !== undefined && item.value <= 1;
+}
+
+function isMidEditSuppressedRule(item: RuleFinding): boolean {
+	return MID_EDIT_SUPPRESSED_RULES.has(item.rule) || isMidEditDeferredBagRule(item);
+}
+
 const STATIC_RULE_SCORES: Record<string, number> = {
 	"exact-body": 100,
 	"duplicate-error": 95,
@@ -203,6 +211,8 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"redundant-layer-test": 88,
 	"duplicate-test-matrix": 88,
 	"weak-test-assertion": 86,
+	"untested-caller-package": 86,
+	"branching-table-test": 85,
 	"premature-file-split": 85,
 	"large-string-literal": 85,
 	"redundant-receiver-param": 85,
@@ -212,7 +222,6 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"uncovered-diff-blocks": 83,
 	"intra-table-duplicate-row": 82,
 	"duplicate-standalone-test": 82,
-	"untested-caller-package": 82,
 	"subsumed-subtest-row": 82,
 	"similar-function": 78,
 	"repeated-literal": 78,
@@ -718,23 +727,43 @@ export function evaluateCombinedRefactorDelta(
 		const added = reports.flatMap(({ diff }) => diff.functions.added);
 		added.sort(
 			(a, b) =>
-				b.cyclomatic - a.cyclomatic ||
+				a.cyclomatic - b.cyclomatic ||
 				(a.lines ?? Number.MAX_SAFE_INTEGER) - (b.lines ?? Number.MAX_SAFE_INTEGER),
 		);
-		const details = added.slice(0, 8).map(fn =>
-			fn.lines !== undefined
-				? `${fn.file}:${fn.line} ${fn.name} (+${fn.cyclomatic} cyc, ${fn.lines} lines)`
-				: `${fn.file}:${fn.line} ${fn.name} (+${fn.cyclomatic} cyc)`,
-		);
+		const details = added.slice(0, 8).map(formatSlicingCandidate);
 		findings.push({
 			pkg: label,
 			severity: "universal",
 			category: "slicing",
-			message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${hardMax} when total_cognitive drops ${totalCog}; Allow-Slicing trailer cannot bypass — inline single-caller helpers or unify parallel structs/methods to cut >= ${excess} cyclomatic points)`,
+			message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${hardMax} when total_cognitive drops ${totalCog}; every extracted function adds +1 base cyc and Allow-Slicing trailer cannot bypass — inline >= ${excess} small single-caller leaf helpers below or unify parallel structs/methods to cut >= ${excess} cyclomatic points)`,
 			...(details.length > 0 ? { details } : {}),
 		});
 	}
 	return findings;
+}
+
+function formatSlicingCandidate(fn: FunctionMetric): string {
+	const callerAdd = Math.max(0, fn.cyclomatic - 1);
+	const sizePart = fn.lines !== undefined ? `, ${fn.lines} lines` : "";
+	return `${fn.file}:${fn.line} ${fn.name} (+${fn.cyclomatic} cyc${sizePart}; inlining saves -1 total_cyc, adds +${callerAdd} cyc to caller)`;
+}
+
+export function midEditDeferredBagNames(base: QualityReport | null, current: QualityReport): string[] {
+	const baseSingle = new Set((base?.singleUse ?? []).map(s => s.name));
+	const names = new Set<string>();
+	for (const item of current.singleUse) {
+		if (!baseSingle.has(item.name)) names.add(item.name);
+	}
+	const curBags = (current.ruleFindings ?? []).filter(
+		item => item.severity !== "advisory" && item.severity !== "commit-hint" && isMidEditDeferredBagRule(item),
+	);
+	const baseBags = (base?.ruleFindings ?? []).filter(
+		item => item.severity !== "advisory" && item.severity !== "commit-hint" && isMidEditDeferredBagRule(item),
+	);
+	for (const item of filterNewlyIntroducedRules(base, diffRuleFindings(baseBags, curBags))) {
+		if (item.symbol) names.add(item.symbol);
+	}
+	return [...names];
 }
 
 export function guardViolations(
@@ -747,7 +776,7 @@ export function guardViolations(
 		violations.push(...productionViolations(base, current));
 	}
 	const currentRed = (current.ruleFindings ?? []).filter(
-		item => item.severity !== "advisory" && item.severity !== "commit-hint" && !MID_EDIT_SUPPRESSED_RULES.has(item.rule),
+		item => item.severity !== "advisory" && item.severity !== "commit-hint" && !isMidEditSuppressedRule(item),
 	);
 	const baseRed = (base?.ruleFindings ?? []).filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
 	const addedRed = filterNewlyIntroducedRules(base, diffRuleFindings(baseRed, currentRed));
@@ -782,12 +811,7 @@ function productionViolations(base: QualityReport | null, current: QualityReport
 		...diff.added.map(after => ({ after })),
 		...diff.changed,
 	].sort((a, b) => a.after.line - b.after.line);
-	return [
-		...pairs.flatMap(pair => metricViolations(pair.after, pair.before)),
-		...newNamedViolations(current.singleUse, new Set((base?.singleUse ?? []).map(s => s.name)), s =>
-			`${s.file}:${s.line} ${s.name} (single-use type with 0 methods and ${s.refs} sig ref; remove one-shot parameter bag or give it cohesive methods)`,
-		),
-	];
+	return pairs.flatMap(pair => metricViolations(pair.after, pair.before));
 }
 
 function metricViolations(fn: FunctionMetric, prev: FunctionMetric | undefined): string[] {
@@ -817,17 +841,6 @@ function paramsExceeded(fn: FunctionMetric, prev: FunctionMetric | undefined): b
 	return !fn.exported && exceedsLimit(fn.paramCount, prev?.paramCount, GUARD_MAX_PARAMS);
 }
 
-function newNamedViolations<T extends { name: string; line: number }>(
-	items: T[],
-	baseNames: Set<string>,
-	format: (item: T) => string,
-): string[] {
-	const violations: string[] = [];
-	for (const item of items) {
-		if (!baseNames.has(item.name)) violations.push(format(item));
-	}
-	return violations;
-}
 
 function countKeyViolations<T>(
 	items: T[],

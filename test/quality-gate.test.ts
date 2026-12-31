@@ -674,9 +674,12 @@ test("suppresses Allow-Slicing prompt above hard ceiling (+35 cyc / -39 cog) and
 		assert.match(hardRes?.reason ?? "", /Blocked git commit in "strict" mode/);
 		assert.match(
 			hardRes?.reason ?? "",
-			/\[universal\] pkg\/a: micro-helper slicing: total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; Allow-Slicing trailer cannot bypass — inline single-caller helpers or unify parallel structs\/methods to cut >= 15 cyclomatic points\)/,
+			/\[universal\] pkg\/a: micro-helper slicing: total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — inline >= 15 small single-caller leaf helpers below or unify parallel structs\/methods to cut >= 15 cyclomatic points\)/,
 		);
-		assert.match(hardRes?.reason ?? "", /pkg\/a\/a\.go:20 helper0 \(\+4 cyc, 6 lines\)/);
+		assert.match(
+			hardRes?.reason ?? "",
+			/pkg\/a\/a\.go:20 helper0 \(\+4 cyc, 6 lines; inlining saves -1 total_cyc, adds \+3 cyc to caller\)/,
+		);
 		assert.doesNotMatch(hardRes?.reason ?? "", /Micro-helper slicing check:/);
 		assert.doesNotMatch(hardRes?.reason ?? "", /or include "Allow-Slicing:/);
 
@@ -1433,7 +1436,7 @@ test("premature-file-split gate: blocks 10-trivial-getter calm caller and exempt
 	}
 });
 
-test("untested-caller-package pauses once at [82%] when pkgA adds tests and pkgB modifies cog>=2 without updating pkgB tests", async () => {
+test("untested-caller-package pauses once at [86%] when pkgA adds tests and pkgB modifies cog>=2 without updating pkgB tests", async () => {
 	const repo = initRepo({
 		"go.mod": "module example.com/two\n\ngo 1.22\n",
 		"pkgA/a.go": "package pkga\nfunc A(x int) int { return x }\n",
@@ -1488,7 +1491,7 @@ test("untested-caller-package pauses once at [82%] when pkgA adds tests and pkgB
 		)) as { block?: boolean; reason?: string };
 		assert.equal(first?.block, true);
 		assert.match(first?.reason ?? "", /Advisory review/);
-		assert.match(first?.reason ?? "", /\[82%\] untested-caller-package/);
+		assert.match(first?.reason ?? "", /\[86%\] untested-caller-package/);
 		assert.match(first?.reason ?? "", /pkgB\/b\.go:1/);
 
 		const retry = await toolCall(
@@ -1501,6 +1504,54 @@ test("untested-caller-package pauses once at [82%] when pkgA adds tests and pkgB
 			ctx,
 		)) as { additionalContext?: string };
 		assert.match(res?.additionalContext ?? "", /untested-caller-package/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("untested-caller-package pauses at [86%] when a sibling Go file in the same package has an untouched paired _test.go", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/sib\n\ngo 1.22\n",
+		"pkgA/source.go": "package pkga\nfunc Source(x int) int { return x }\n",
+		"pkgA/source_test.go": `package pkga\nimport "testing"\nfunc TestSource(t *testing.T) { _ = Source(1) }\n`,
+		"pkgA/injection.go": "package pkga\nfunc Inject(x int) int { return x }\n",
+		"pkgA/injection_test.go": `package pkga\nimport "testing"\nfunc TestInject(t *testing.T) { _ = Inject(1) }\n`,
+	});
+	try {
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const isBase = dir.includes("quality-rev-");
+				return {
+					code: 0,
+					stdout: JSON.stringify(
+						astReport({
+							production_lines: 20,
+							functions: [
+								{ name: "Source", file: "source.go", line: 2, cyclomatic: 2, cognitive: isBase ? 1 : 2, exported: true, param_count: 1 },
+								{ name: "Inject", file: "injection.go", line: 2, cyclomatic: 3, cognitive: isBase ? 1 : 4, exported: true, param_count: 1 },
+							],
+						}),
+					),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		stageRepoFile(repo, "pkgA/source.go", "package pkga\nfunc Source(x int) int { if x > 0 { return x }; return 0 }\n");
+		stageRepoFile(repo, "pkgA/source_test.go", `package pkga\nimport "testing"\nfunc TestSource(t *testing.T) { _ = Source(1) }\nfunc TestSourceNeg(t *testing.T) { _ = Source(-1) }\n`);
+		stageRepoFile(repo, "pkgA/injection.go", "package pkga\nfunc Inject(x int) int { if x > 0 { return x + 1 }; return 0 }\n");
+
+		const first = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor: unify source and injection'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(first?.block, true);
+		assert.match(first?.reason ?? "", /\[86%\] untested-caller-package/);
+		assert.match(first?.reason ?? "", /pkgA\/injection_test\.go/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

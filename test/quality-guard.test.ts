@@ -440,6 +440,82 @@ test("emits deduplicated NOTE (not FIX) for newly introduced deadPrivate on exis
 	}
 });
 
+test("emits deduplicated NOTE (not FIX) for mid-edit singleUse and 1-method parameter-bag rules while keeping >10-field type-lifetime as FIX", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	try {
+		const unitBase = astReport({
+			functions: [rawFn({ file: "foo.go", name: "Run", cyclomatic: 3, cognitive: 2 })],
+		});
+		const bagOnly = astReport({
+			functions: [rawFn({ file: "foo.go", name: "Run", cyclomatic: 3, cognitive: 2 })],
+			single_use_structs: [{ file: "foo.go", line: 10, name: "tempParams", refs: 1 }],
+			rule_findings: [
+				{
+					file: "foo.go",
+					line: 20,
+					rule: "type-lifetime",
+					source: "astcheck:type-lifetime",
+					severity: "error",
+					symbol: "oneShotSetup",
+					message: "unexported struct oneShotSetup has 5 fields, 0 signature refs, and only 1 externally-called method",
+					value: 1,
+				},
+			],
+		});
+		const giantStruct = astReport({
+			functions: [rawFn({ file: "foo.go", name: "Run", cyclomatic: 3, cognitive: 2 })],
+			rule_findings: [
+				{
+					file: "foo.go",
+					line: 30,
+					rule: "type-lifetime",
+					source: "astcheck:type-lifetime",
+					severity: "error",
+					symbol: "mainSourceInputs",
+					message: "unexported struct mainSourceInputs has 17 fields (max 10); split cohesive concerns",
+					value: 17,
+				},
+			],
+		});
+		let mode: "bag" | "giant" = "bag";
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) return { code: 0, stdout: JSON.stringify(unitBase), stderr: "" };
+				return { code: 0, stdout: JSON.stringify(mode === "bag" ? bagOnly : giantStruct), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+
+		const first = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(
+			first?.additionalContext ?? "",
+			/NOTE pkg\/a\/foo\.go: single-use \/ 1-method parameter-bag struct\(s\) in unit \(tempParams, oneShotSetup\)/,
+		);
+		assert.doesNotMatch(first?.additionalContext ?? "", /FIX pkg\/a\/foo\.go/);
+
+		// Deduplicated on second identical edit.
+		assert.equal(
+			await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } }, { cwd: repo }),
+			undefined,
+		);
+
+		// >10-field struct (value=17) still emits immediate FIX.
+		mode = "giant";
+		const giantRes = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(giantRes?.additionalContext ?? "", /FIX pkg\/a\/foo\.go.*mainSourceInputs has 17 fields/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
 test("emits advisory NOTE when a table-driven Go test case is dropped or edited", async () => {
 	const before = `package a\nimport "testing"\nfunc TestF(t *testing.T) {\n\ttests := []struct{ name string; want int }{\n\t\t{ name: "keep-row", want: 1 },\n\t\t{ name: "drop-row", want: 2 },\n\t}\n\t_ = tests\n}\n`;
 	const after = `package a\nimport "testing"\nfunc TestF(t *testing.T) {\n\ttests := []struct{ name string; want int }{\n\t\t{ name: "keep-row", want: 9 },\n\t}\n\t_ = tests\n}\n`;

@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { adapterForPath, adapterReferenceSpecs, type AnalyzeRequest, type LanguageAdapter } from "../lib/adapters.ts";
 import {
@@ -7,6 +8,7 @@ import {
 	guardViolations,
 	makeQualityReport,
 	maxRefactorCyclomaticDelta,
+	midEditDeferredBagNames,
 	softRefactorCyclomaticDelta,
 	type QualityReport,
 	type QualitySummary,
@@ -262,16 +264,27 @@ function violationNote(
 	return `FIX ${rel} (${prefix}max_cyc=${summary.maxCyclomatic} max_cog=${summary.maxCognitive} pass_through=${summary.passThroughCount} single_use=${summary.singleUseCount}): ${violations.slice(0, 6).join("; ")}`;
 }
 
+function isUnrootedTempScratch(realAbs: string, repoRoot: string | null): boolean {
+	if (repoRoot) return false;
+	try {
+		const tmpRoot = realpathSync(tmpdir());
+		return realAbs === tmpRoot || realAbs.startsWith(`${tmpRoot}/`);
+	} catch {
+		return false;
+	}
+}
+
 async function loadEditReports(
 	pi: ExtensionAPI,
 	adapter: LanguageAdapter,
 	realAbs: string,
 	rel: string,
 	sessionBaseByRepo: Map<string, string>,
-): Promise<{ current: QualityReport; baseline: BaselineResult; referenceConfig?: QualityReferenceConfig } | { error: string }> {
+): Promise<{ current: QualityReport; baseline: BaselineResult; referenceConfig?: QualityReferenceConfig } | { error: string | null }> {
 	const pkgDir = dirname(realAbs);
 	const targetBase = basename(realAbs);
 	const repoRoot = await gitRootOf(pi, pkgDir);
+	if (isUnrootedTempScratch(realAbs, repoRoot)) return { error: null };
 	const referenceConfig = repoRoot ? loadReferenceConfig(repoRoot) : undefined;
 	let current: QualityReport;
 	try {
@@ -375,6 +388,12 @@ function droppedRationaleNotes(rel: string, baseSrc: string | undefined, src: st
 	);
 }
 
+function deferredBagNote(rel: string, base: QualityReport | null, current: QualityReport): string | null {
+	const names = midEditDeferredBagNames(base, current);
+	if (names.length === 0) return null;
+	return `NOTE ${rel}: single-use / 1-method parameter-bag struct(s) in unit (${names.join(", ")}) — wire remaining callers/methods across files or pass values directly before commit`;
+}
+
 function prodEditNotes(
 	rel: string,
 	baseline: BaselineResult,
@@ -385,6 +404,7 @@ function prodEditNotes(
 	return [
 		cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
 		deadPrivateNote(rel, baseline.base, current),
+		deferredBagNote(rel, baseline.base, current),
 		...droppedRationaleNotes(rel, baseline.baseSrc, src),
 	];
 }

@@ -4,7 +4,7 @@ const WRAPUP_TAG = "[budget-wrapup]";
 const CHECKPOINTS = [25, 50, 75, 90] as const;
 const TIME_CHECKPOINTS = [40, 62, 76] as const;
 export const LATE_COMMIT_FREEZE_PCT = 82;
-export const MAX_PREMATURE_STOP_CONTINUATIONS = 3;
+export const MAX_PREMATURE_STOP_CONTINUATIONS = 6;
 export const STOP_CONTINUE_MAX_PCT = 88;
 
 export interface WrapupState {
@@ -197,7 +197,7 @@ function buildPrematureStopNotice(
 		state.stopContinuations = nextCount;
 		return {
 			continue: true,
-			additionalContext: `${prefix} 0 commits exist on HEAD yet. Do NOT stop with narration or leave changes uncommitted — continue executing tool calls, run fast scoped tests, and commit via git commit / commit.draft() now ([quality-gate] evaluates diff vs HEAD and allows reduced legacy functions).`,
+			additionalContext: `${prefix} 0 commits exist on HEAD yet (headless autonomous session — no human user is present to reply, choose options, or approve, and scoped package tests take <5s). Do NOT stop with narration, do NOT ask the user to choose, and NEVER re-run git commit unchanged after a [quality-gate] block: if you have not tried committing yet, run fast scoped tests and git commit / commit.draft() now ([quality-gate] evaluates diff vs HEAD and allows reduced legacy functions); if [quality-gate] blocked your commit, invoke edit/write immediately to fix every blocker (inlining N small cyc=1..3 single-caller helpers cuts -N from total_cyclomatic; pass/embed the existing receiver instead of >10-field structs; add focused boundary test rows), re-test the touched package only, and commit.`,
 		};
 	}
 	if (dirty !== "" && timePct < LATE_COMMIT_FREEZE_PCT) {

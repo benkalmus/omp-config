@@ -279,7 +279,7 @@ test("late-commit freeze at >= 82% blocks all non-todo tools on clean committed 
 });
 
 test("session_stop prevents premature 0-commit and dirty-tree stops up to cap and allows clean/interactive/late stops", async () => {
-	assert.equal(MAX_PREMATURE_STOP_CONTINUATIONS, 3);
+	assert.equal(MAX_PREMATURE_STOP_CONTINUATIONS, 6);
 	assert.equal(STOP_CONTINUE_MAX_PCT, 88);
 	const prevEnv = process.env.OMP_WRAPUP_MAX_TIME_SEC;
 	const realNow = Date.now;
@@ -325,12 +325,14 @@ test("session_stop prevents premature 0-commit and dirty-tree stops up to cap an
 		fakeNow = 98_000;
 		assert.equal(await onSessionStop({}, headlessCtx), undefined);
 
-		// Below 88% with 0 commits: returns continue:true up to 3 times, then undefined on 4th.
+		// Below 88% with 0 commits: returns continue:true up to 6 times, then undefined on 7th.
 		fakeNow = 50_000;
-		for (let i = 1; i <= 3; i += 1) {
+		for (let i = 1; i <= 6; i += 1) {
 			const res = (await onSessionStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string } | undefined;
 			assert.equal(res?.continue, true);
-			assert.match(res?.additionalContext ?? "", new RegExp(`Premature stop prevented \\(${i}/3, 60s of 100s remaining\\): 0 commits exist on HEAD yet`));
+			assert.match(res?.additionalContext ?? "", new RegExp(`Premature stop prevented \\(${i}/6, 60s of 100s remaining\\): 0 commits exist on HEAD yet`));
+			assert.match(res?.additionalContext ?? "", /headless autonomous session — no human user is present/);
+			assert.match(res?.additionalContext ?? "", /NEVER re-run git commit unchanged/);
 		}
 		assert.equal(await onSessionStop({}, headlessCtx), undefined);
 
@@ -345,7 +347,7 @@ test("session_stop prevents premature 0-commit and dirty-tree stops up to cap an
 		fakeNow = 60_000;
 		const dirtyRes = (await onSessionStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string } | undefined;
 		assert.equal(dirtyRes?.continue, true);
-		assert.match(dirtyRes?.additionalContext ?? "", /Premature stop prevented \(1\/3, 50s of 100s remaining\): uncommitted changes remain in git status/);
+		assert.match(dirtyRes?.additionalContext ?? "", /Premature stop prevented \(1\/6, 50s of 100s remaining\): uncommitted changes remain in git status/);
 
 		// Committed + dirty worktree at >= 82%: allows stop.
 		fakeNow = 92_000;

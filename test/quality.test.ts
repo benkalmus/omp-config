@@ -140,7 +140,7 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	assert.equal(slicingFindings[0].category, "slicing");
 	assert.match(
 		slicingFindings[0].message,
-		/micro-helper slicing: total_cyclomatic grew \+15 \(hard max \+14 when total_cognitive drops -6; Allow-Slicing trailer cannot bypass — inline single-caller helpers or unify parallel structs\/methods to cut >= 1 cyclomatic points\)/,
+		/micro-helper slicing: total_cyclomatic grew \+15 \(hard max \+14 when total_cognitive drops -6; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — inline >= 1 small single-caller leaf helpers below or unify parallel structs\/methods to cut >= 1 cyclomatic points\)/,
 	);
 	assert.equal(slicingFindings[0].details, undefined);
 	assert.equal(shouldBlock("strict", slicingFindings), true);
@@ -170,7 +170,7 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	const over30Findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: over30 }]);
 	assert.equal(over30Findings.length, 1);
 	assert.equal(over30Findings[0].severity, "universal");
-	assert.match(over30Findings[0].message, /total_cyclomatic grew \+21 \(hard max \+15 when total_cognitive drops -30; Allow-Slicing trailer cannot bypass.*cut >= 6 cyclomatic points\)/);
+	assert.match(over30Findings[0].message, /total_cyclomatic grew \+21 \(hard max \+15 when total_cognitive drops -30; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass.*cut >= 6 cyclomatic points\)/);
 
 	const over35 = emptyDelta();
 	over35.delta.total_cognitive = -35;
@@ -178,9 +178,9 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	const over35Findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: over35 }]);
 	assert.equal(over35Findings.length, 1);
 	assert.equal(over35Findings[0].severity, "universal");
-	assert.match(over35Findings[0].message, /total_cyclomatic grew \+26 \(hard max \+18 when total_cognitive drops -35; Allow-Slicing trailer cannot bypass.*cut >= 8 cyclomatic points\)/);
+	assert.match(over35Findings[0].message, /total_cyclomatic grew \+26 \(hard max \+18 when total_cognitive drops -35; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass.*cut >= 8 cyclomatic points\)/);
 
-	// Lists top <= 8 added functions sorted descending by cyclomatic (tie-break ascending lines).
+	// Lists <= 8 smallest added functions sorted ascending by cyclomatic (tie-break ascending lines) so callers inline safe leaf helpers first.
 	const heavySlice = emptyDelta();
 	heavySlice.delta.total_cognitive = -39;
 	heavySlice.delta.total_cyclomatic = 35;
@@ -194,23 +194,23 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 		fn({ file: "a.go", line: 70, name: "topFn", cyclomatic: 8, lines: 22 }),
 		fn({ file: "a.go", line: 80, name: "lowB", cyclomatic: 3, lines: 12 }),
 		fn({ file: "a.go", line: 90, name: "lowA", cyclomatic: 3, lines: 6 }),
-		fn({ file: "a.go", line: 100, name: "dropMe", cyclomatic: 1, lines: 4 }),
+		fn({ file: "a.go", line: 100, name: "leafZero", cyclomatic: 1, lines: 4 }),
 	];
 	const heavyFindings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: heavySlice }]);
 	assert.equal(heavyFindings.length, 1);
 	assert.match(
 		heavyFindings[0].message,
-		/total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; Allow-Slicing trailer cannot bypass — inline single-caller helpers or unify parallel structs\/methods to cut >= 15 cyclomatic points\)/,
+		/total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — inline >= 15 small single-caller leaf helpers below or unify parallel structs\/methods to cut >= 15 cyclomatic points\)/,
 	);
 	assert.deepEqual(heavyFindings[0].details, [
-		"a.go:70 topFn (+8 cyc, 22 lines)",
-		"a.go:30 bigA (+6 cyc, 9 lines)",
-		"a.go:20 bigB (+6 cyc, 18 lines)",
-		"a.go:50 midA (+4 cyc, 7 lines)",
-		"a.go:60 midB (+4 cyc, 11 lines)",
-		"a.go:40 midC (+4 cyc, 14 lines)",
-		"a.go:90 lowA (+3 cyc, 6 lines)",
-		"a.go:80 lowB (+3 cyc, 12 lines)",
+		"a.go:100 leafZero (+1 cyc, 4 lines; inlining saves -1 total_cyc, adds +0 cyc to caller)",
+		"a.go:10 tinyA (+2 cyc, 5 lines; inlining saves -1 total_cyc, adds +1 cyc to caller)",
+		"a.go:90 lowA (+3 cyc, 6 lines; inlining saves -1 total_cyc, adds +2 cyc to caller)",
+		"a.go:80 lowB (+3 cyc, 12 lines; inlining saves -1 total_cyc, adds +2 cyc to caller)",
+		"a.go:50 midA (+4 cyc, 7 lines; inlining saves -1 total_cyc, adds +3 cyc to caller)",
+		"a.go:60 midB (+4 cyc, 11 lines; inlining saves -1 total_cyc, adds +3 cyc to caller)",
+		"a.go:40 midC (+4 cyc, 14 lines; inlining saves -1 total_cyc, adds +3 cyc to caller)",
+		"a.go:30 bigA (+6 cyc, 9 lines; inlining saves -1 total_cyc, adds +5 cyc to caller)",
 	]);
 });
 
@@ -341,11 +341,14 @@ test("evaluates function and directive regressions against baseline", () => {
 		"a.go:30 worseComplex (cyc=13, cog=3)",
 		"a.go:40 tooManyParams (params=7, max 6; reuse an existing package struct or extract a cohesive scope struct with <= 10 fields and >= 1 method — no 0-method one-shot parameter bags)",
 		"a.go:60 wrapped (pass-through wrapper)",
-		"a.go:2 FreshBag (single-use type with 0 methods and 3 sig ref; remove one-shot parameter bag or give it cohesive methods)",
 		"a.go:6 new suppression (//nolint:b)",
 		"a_test.go:7 new test skip (t.Skip())",
 		"a_test.go:8 spaced subtest \"two words\"",
 	]);
+	assert.deepEqual(
+		diffReports(base, current).added_single_use.map(s => s.name),
+		["FreshBag"],
+	);
 
 	const testFileViolations = guardViolations(base, current, true);
 	assert.deepEqual(testFileViolations, [
@@ -1040,7 +1043,8 @@ test("scoreRuleFinding returns expected scores for iter2/iter3 and coverage-gate
 		["uncovered-diff-blocks", 83],
 		["intra-table-duplicate-row", 82],
 		["duplicate-standalone-test", 82],
-		["untested-caller-package", 82],
+		["untested-caller-package", 86],
+		["branching-table-test", 85],
 		["subsumed-subtest-row", 82],
 	];
 	for (const [rule, wantScore] of expected) {
