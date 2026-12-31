@@ -9,10 +9,12 @@ import {
 	guardAdvisories,
 	guardViolations,
 	makeQualityReport,
+	maxRefactorCyclomaticDelta,
 	parseGateMode,
 	rankAndCapAdvisories,
 	scoreRuleFinding,
 	shouldBlock,
+	softRefactorCyclomaticDelta,
 	type DirectiveItem,
 	type FunctionMetric,
 	type QualityReport,
@@ -146,6 +148,33 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	atLimit.delta.total_cognitive = -6;
 	atLimit.delta.total_cyclomatic = 14;
 	assert.deepEqual(evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: atLimit }]), []);
+
+	// Cognitive-scaled slicing ceiling: (-39, +16) passes hardMax=20; (-30, +21) and (-35, +26) block hardMax=15/18.
+	assert.equal(maxRefactorCyclomaticDelta(-39), 20);
+	assert.equal(softRefactorCyclomaticDelta(-39), 14);
+	assert.equal(maxRefactorCyclomaticDelta(-30), 15);
+	assert.equal(maxRefactorCyclomaticDelta(-35), 18);
+
+	const deepClean = emptyDelta();
+	deepClean.delta.total_cognitive = -39;
+	deepClean.delta.total_cyclomatic = 16;
+	assert.deepEqual(evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: deepClean }]), []);
+
+	const over30 = emptyDelta();
+	over30.delta.total_cognitive = -30;
+	over30.delta.total_cyclomatic = 21;
+	const over30Findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: over30 }]);
+	assert.equal(over30Findings.length, 1);
+	assert.equal(over30Findings[0].severity, "universal");
+	assert.match(over30Findings[0].message, /total_cyclomatic grew \+21 \(hard max \+15 when total_cognitive drops -30\)/);
+
+	const over35 = emptyDelta();
+	over35.delta.total_cognitive = -35;
+	over35.delta.total_cyclomatic = 26;
+	const over35Findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: over35 }]);
+	assert.equal(over35Findings.length, 1);
+	assert.equal(over35Findings[0].severity, "universal");
+	assert.match(over35Findings[0].message, /total_cyclomatic grew \+26 \(hard max \+18 when total_cognitive drops -35\)/);
 });
 
 test("diffs summaries, added directives, and function changes", () => {
@@ -276,7 +305,6 @@ test("evaluates function and directive regressions against baseline", () => {
 		"a.go:40 tooManyParams (params=7, max 6; reuse an existing package struct or extract a cohesive scope struct with <= 10 fields and >= 1 method — no 0-method one-shot parameter bags)",
 		"a.go:60 wrapped (pass-through wrapper)",
 		"a.go:2 FreshBag (single-use type with 0 methods and 3 sig ref; remove one-shot parameter bag or give it cohesive methods)",
-		"a.go:4 freshDead (unused private function in unit)",
 		"a.go:6 new suppression (//nolint:b)",
 		"a_test.go:7 new test skip (t.Skip())",
 		"a_test.go:8 spaced subtest \"two words\"",

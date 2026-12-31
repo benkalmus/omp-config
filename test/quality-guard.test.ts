@@ -319,7 +319,7 @@ test("deduplicates unchanged advisory NOTEs per session while continuing to emit
 	}
 });
 
-test("tracks cross-file micro-helper slicing across a package and emits FIX when cycDelta > 14 with cogDelta < 0", async () => {
+test("tracks cross-file micro-helper slicing across a package and emits NOTE (never FIX) when cycDelta exceeds soft limit", async () => {
 	const repo = initRepo({
 		"pkg/a/alpha.go": "package a\n",
 		"pkg/a/beta.go": "package a\n",
@@ -331,16 +331,16 @@ test("tracks cross-file micro-helper slicing across a package and emits FIX when
 				rawFn({ file: "beta.go", name: "Beta", cyclomatic: 8, cognitive: 12 }),
 			],
 		});
-		// Editing alpha.go adds +10 cyc and drops -6 cog -> unit cycDelta=+10, cogDelta=-6 -> NOTE (9..14).
+		// Editing alpha.go adds +11 cyc and drops -6 cog -> unit cycDelta=+11 (> softMax=10), cogDelta=-6 -> NOTE.
 		const alphaAfter = astReport({
 			functions: [
 				rawFn({ file: "alpha.go", name: "Alpha", cyclomatic: 6, cognitive: 4 }),
 				rawFn({ file: "alpha.go", name: "a1", cyclomatic: 4, cognitive: 1 }),
 				rawFn({ file: "alpha.go", name: "a2", cyclomatic: 4, cognitive: 1 }),
-				rawFn({ file: "alpha.go", name: "a3", cyclomatic: 4, cognitive: 0 }),
+				rawFn({ file: "alpha.go", name: "a3", cyclomatic: 5, cognitive: 0 }),
 			],
 		});
-		// Editing beta.go adds +7 cyc and drops -5 cog -> unit cycDelta=+17 (>14), cogDelta=-11 (<0) -> FIX!
+		// Editing beta.go adds +7 cyc and drops -5 cog -> unit cycDelta=+18 (> softMax=10), cogDelta=-11 -> NOTE (never FIX mid-edit).
 		const betaAfter = astReport({
 			functions: [
 				rawFn({ file: "beta.go", name: "Beta", cyclomatic: 5, cognitive: 4 }),
@@ -364,7 +364,10 @@ test("tracks cross-file micro-helper slicing across a package and emits FIX when
 			{ isError: false, toolName: "write", input: { path: "pkg/a/alpha.go" } },
 			{ cwd: repo },
 		)) as { additionalContext?: string };
-		assert.match(first?.additionalContext ?? "", /NOTE pkg\/a\/alpha\.go: total_cyclomatic grew \+10 vs HEAD/);
+		assert.match(
+			first?.additionalContext ?? "",
+			/NOTE pkg\/a\/alpha\.go: total_cyclomatic grew \+11 vs HEAD.*\(soft limit \+10, commit hard max \+14\)/,
+		);
 		assert.doesNotMatch(first?.additionalContext ?? "", /FIX pkg\/a\/alpha\.go/);
 
 		const second = (await toolResult(
@@ -373,16 +376,65 @@ test("tracks cross-file micro-helper slicing across a package and emits FIX when
 		)) as { additionalContext?: string };
 		assert.match(
 			second?.additionalContext ?? "",
-			/FIX pkg\/a\/beta\.go.*micro-helper slicing: total_cyclomatic grew \+17 \(hard max \+14 when total_cognitive drops -11\)/,
+			/NOTE pkg\/a\/beta\.go: total_cyclomatic grew \+18 vs HEAD.*\(soft limit \+10, commit hard max \+14\)/,
 		);
+		assert.doesNotMatch(second?.additionalContext ?? "", /FIX pkg\/a\/beta\.go/);
 
-		// session_start resets live unit file totals so beta.go alone (+7) does not trigger FIX.
+		// session_start resets live unit file totals so beta.go alone (+7) stays silent.
 		await sessionStart({}, { cwd: repo });
 		const afterReset = await toolResult(
 			{ isError: false, toolName: "write", input: { path: "pkg/a/beta.go" } },
 			{ cwd: repo },
 		);
 		assert.equal(afterReset, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("emits deduplicated NOTE (not FIX) for newly introduced deadPrivate on existing files", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	try {
+		const unitBase = astReport({
+			functions: [rawFn({ file: "foo.go", name: "Run", cyclomatic: 3, cognitive: 2 })],
+			dead_unexported: [{ file: "foo.go", line: 2, name: "knownDead" }],
+		});
+		const current = astReport({
+			functions: [rawFn({ file: "foo.go", name: "Run", cyclomatic: 3, cognitive: 2 })],
+			dead_unexported: [
+				{ file: "foo.go", line: 2, name: "knownDead" },
+				{ file: "foo.go", line: 20, name: "freshDead" },
+			],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				return {
+					code: 0,
+					stdout: JSON.stringify(dir.includes("quality-rev-") ? unitBase : current),
+					stderr: "",
+				};
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+
+		const first = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(
+			first?.additionalContext ?? "",
+			/NOTE pkg\/a\/foo\.go: unused private function\(s\) in unit \(freshDead\) — wire caller or delete before commit/,
+		);
+		assert.doesNotMatch(first?.additionalContext ?? "", /FIX pkg\/a\/foo\.go/);
+
+		// Deduplicated on repeated identical edit.
+		const second = await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		);
+		assert.equal(second, undefined);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

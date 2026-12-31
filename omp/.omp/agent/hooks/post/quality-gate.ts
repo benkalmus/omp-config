@@ -21,6 +21,7 @@ import {
 	parseGateMode,
 	rankAndCapAdvisories,
 	shouldBlock,
+	softRefactorCyclomaticDelta,
 	type GateFinding,
 	type GateMode,
 	type QualityDelta,
@@ -277,9 +278,6 @@ async function collectCommitTestCaseDiff(
 	return { summary, signature: diff.signature };
 }
 
-const MAX_REFACTOR_CYCLOMATIC_DELTA = 9;
-
-
 function checkSlicingPause(reports: Array<{ pkg: string; diff: QualityDelta }>): string | null {
 	let totalCyc = 0;
 	let totalCog = 0;
@@ -287,9 +285,10 @@ function checkSlicingPause(reports: Array<{ pkg: string; diff: QualityDelta }>):
 		totalCyc += diff.delta.total_cyclomatic;
 		totalCog += diff.delta.total_cognitive;
 	}
-	if (totalCyc <= MAX_REFACTOR_CYCLOMATIC_DELTA || totalCog >= 0) return null;
+	const softMax = softRefactorCyclomaticDelta(totalCog);
+	if (totalCog >= 0 || totalCyc <= softMax) return null;
 	return (
-		`${GATE_TAG} Micro-helper slicing check: total_cyclomatic grew +${totalCyc} (max +${MAX_REFACTOR_CYCLOMATIC_DELTA}) while total_cognitive dropped ${totalCog}.\n` +
+		`${GATE_TAG} Micro-helper slicing check: total_cyclomatic grew +${totalCyc} (max +${softMax}) while total_cognitive dropped ${totalCog}.\n` +
 		`Consolidate single-caller micro-helpers and unify duplicate branches, or include "Allow-Slicing: <reason>" in the commit message.`
 	);
 }

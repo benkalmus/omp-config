@@ -586,7 +586,7 @@ test("pauses once on missing tests and micro-helper slicing without re-pausing o
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		)) as { block?: boolean; reason?: string };
 		assert.equal(slicePause?.block, true);
-		assert.match(slicePause?.reason ?? "", /Micro-helper slicing check:.*max \+9/);
+		assert.match(slicePause?.reason ?? "", /Micro-helper slicing check:.*max \+10/);
 		assert.doesNotMatch(slicePause?.reason ?? "", /Missing-test check/);
 
 		// 3) Explicit Allow-Slicing trailer passes soft slicing via both bash and eval d.commit(...).

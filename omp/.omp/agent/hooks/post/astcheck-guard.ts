@@ -6,6 +6,8 @@ import {
 	guardAdvisories,
 	guardViolations,
 	makeQualityReport,
+	maxRefactorCyclomaticDelta,
+	softRefactorCyclomaticDelta,
 	type QualityReport,
 	type QualitySummary,
 } from "../lib/quality.ts";
@@ -329,22 +331,18 @@ function computeSlicingDelta(
 	};
 }
 
-function collectEditViolations(
+function prodEditNotes(
+	rel: string,
 	baseline: BaselineResult,
 	current: QualityReport,
 	targetBase: string,
-	isTestFile: boolean,
 	unitLiveFiles: Map<string, Map<string, FileComplexityTotals>>,
-): { violations: string[]; slicingDelta: { cycDelta: number; cogDelta: number } | null } {
-	const violations = guardViolations(baseline.base, current, isTestFile);
-	if (isTestFile) return { violations, slicingDelta: null };
+): Array<string | null> {
 	const slicingDelta = computeSlicingDelta(baseline, current, targetBase, unitLiveFiles);
-	if (slicingDelta && slicingDelta.cogDelta < 0 && slicingDelta.cycDelta > 14) {
-		violations.push(
-			`micro-helper slicing: total_cyclomatic grew +${slicingDelta.cycDelta} (hard max +14 when total_cognitive drops ${slicingDelta.cogDelta}); merge single-caller guard/nil wrappers instead of adding more helpers`,
-		);
-	}
-	return { violations, slicingDelta };
+	return [
+		cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
+		deadPrivateNote(rel, baseline.base, current),
+	];
 }
 
 async function processEditedPath(
@@ -368,19 +366,16 @@ async function processEditedPath(
 	const isTestFile = adapter.isTestFile(targetBase);
 	const src = readFileSync(realAbs, "utf8");
 	const parts: string[] = [];
-	const { violations, slicingDelta } = collectEditViolations(baseline, current, targetBase, isTestFile, unitLiveFiles);
+	const violations = guardViolations(baseline.base, current, isTestFile);
 	if (violations.length > 0) {
 		parts.push(violationNote(rel, current.summary, violations, isTestFile ? "" : prodLineInfo(baseline, src)));
 	}
 	const advisories = guardAdvisories(baseline.base, current, referenceConfig);
-	recordUnseenNotes(
-		parts,
-		[
-			advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null,
-			isTestFile ? testCaseNote(rel, baseline.baseSrc, src) : cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
-		],
-		emittedNotes,
-	);
+	const advisoryNote = advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null;
+	const extraNotes = isTestFile
+		? [testCaseNote(rel, baseline.baseSrc, src)]
+		: prodEditNotes(rel, baseline, current, targetBase, unitLiveFiles);
+	recordUnseenNotes(parts, [advisoryNote, ...extraNotes], emittedNotes);
 	return parts.length > 0 ? parts.join("\n- ") : null;
 }
 
@@ -392,9 +387,26 @@ function cyclomaticSlicingNote(
 ): string | null {
 	if (!slicingDelta || slicingDelta.cogDelta >= 0) return null;
 	const { cycDelta, cogDelta } = slicingDelta;
-	if (cycDelta < 9 || cycDelta > 14) return null;
+	const softMax = softRefactorCyclomaticDelta(cogDelta);
+	if (cycDelta <= softMax) return null;
+	const hardMax = maxRefactorCyclomaticDelta(cogDelta);
 	const funcNote = base ? ` (${current.summary.funcCount} funcs vs ${base.summary.funcCount})` : "";
-	return `NOTE ${rel}: total_cyclomatic grew +${cycDelta} vs HEAD${funcNote} while total_cognitive dropped ${cogDelta} — prefer unifying duplicate branches over slicing into single-caller micro-helpers`;
+	return `NOTE ${rel}: total_cyclomatic grew +${cycDelta} vs HEAD${funcNote} while total_cognitive dropped ${cogDelta} (soft limit +${softMax}, commit hard max +${hardMax}) — prefer unifying duplicate branches over slicing into single-caller micro-helpers`;
+}
+
+function deadPrivateNote(
+	rel: string,
+	base: QualityReport | null,
+	current: QualityReport,
+): string | null {
+	if (!base || current.deadPrivate.length === 0) return null;
+	const baseFiles = new Set(base.functions.map(fn => fn.file));
+	const baseDead = new Set(base.deadPrivate.map(d => d.name));
+	const names = current.deadPrivate
+		.filter(d => baseFiles.has(d.file) && !baseDead.has(d.name))
+		.map(d => d.name);
+	if (names.length === 0) return null;
+	return `NOTE ${rel}: unused private function(s) in unit (${names.join(", ")}) — wire caller or delete before commit`;
 }
 
 function testCaseNote(rel: string, baseSrc: string | undefined, src: string): string | null {
