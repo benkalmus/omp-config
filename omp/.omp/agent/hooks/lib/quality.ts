@@ -207,6 +207,7 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"redundant-receiver-param": 85,
 	"tautological-mock-matrix": 84,
 	"e2e-error-matrix": 84,
+	"dropped-rationale-comment": 83,
 	"uncovered-diff-blocks": 83,
 	"intra-table-duplicate-row": 82,
 	"duplicate-standalone-test": 82,

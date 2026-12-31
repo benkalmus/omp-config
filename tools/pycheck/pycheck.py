@@ -1801,12 +1801,28 @@ def _py_caller_label(corpus: Corpus, path: Path) -> str:
     return corpus.rel_to_unit(path) if corpus._in_unit(path) else path.name
 
 
+def _py_is_shared_helper_file(caller_count: int, func_count: int, lines: int) -> bool:
+    return caller_count >= 2 and (func_count >= 2 or lines >= 35)
+
+
+def _py_is_fragment_file(cog: int, min_file_cog: int, func_count: int, lines: int) -> bool:
+    return cog < min_file_cog and not (func_count >= 3 and lines >= 60)
+
+
 def _py_eval_file_budget(
-    corpus: Corpus, path: Path, callers: set[Path], file_cog: dict[Path, int], opts: _DupOpts
+    corpus: Corpus,
+    path: Path,
+    callers: set[Path],
+    file_cog: dict[Path, int],
+    func_count: int,
+    opts: _DupOpts,
 ) -> dict[str, object] | None:
+    lines = line_count(corpus.sources.get(path, ""))
+    if _py_is_shared_helper_file(len(callers), func_count, lines):
+        return None
     rel = corpus.rel_to_unit(path)
     cog = file_cog.get(path, 0)
-    if cog < opts.min_file_cog:
+    if _py_is_fragment_file(cog, opts.min_file_cog, func_count, lines):
         caller_rels = sorted(_py_caller_label(corpus, c) for c in callers)
         return {
             "file": rel,
@@ -1846,9 +1862,10 @@ def _py_collect_file_budget(corpus: Corpus, selected_rels: set[str], opts: _DupO
         if is_test_file(path) or path not in corpus.trees or corpus.rel_to_unit(path) not in selected_rels:
             continue
         callers = ext_callers.get(path)
-        if not callers or file_func_count.get(path, 0) < 1 or not _py_is_private_only_file(corpus, path):
+        func_count = file_func_count.get(path, 0)
+        if not callers or func_count < 1 or not _py_is_private_only_file(corpus, path):
             continue
-        if hit := _py_eval_file_budget(corpus, path, callers, file_cog, opts):
+        if hit := _py_eval_file_budget(corpus, path, callers, file_cog, func_count, opts):
             findings.append(hit)
     return findings
 

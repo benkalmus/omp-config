@@ -123,10 +123,12 @@ test("fires 45%, 68%, and 82% wall-time checkpoints once each and joins simultan
 	assert.equal(lines.length, 2);
 	assert.match(lines[0], /50% token checkpoint/);
 	assert.match(lines[1], /68% time checkpoint \(68s\/100s elapsed\)/);
+	assert.match(lines[1], /fast scoped tests on touched packages only/);
 
 	const t82 = checkMilestones(state, 83_000);
 	assert.ok(t82);
 	assert.match(t82, /82% time checkpoint \(82s\/100s elapsed\)/);
+	assert.match(t82, /run fast scoped package tests only and git commit immediately/);
 	assert.equal(checkMilestones(state, 95_000), null);
 });
 

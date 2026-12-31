@@ -40,6 +40,11 @@ import {
 	usesStagedIndex,
 } from "../lib/git-target.ts";
 import {
+	extractAllCommentWordSets,
+	findDroppedRationaleComments,
+	isRationaleCodeFile,
+} from "../lib/rationale-comments.ts";
+import {
 	canonicalize,
 	resolveGitRoot,
 	snapshotUnits,
@@ -55,6 +60,7 @@ const ALLOW_TEST_EDIT_RE = /\bAllow-Test-Edit:\s*\S+/i;
 const ALLOW_SLICING_RE = /\bAllow-Slicing:\s*\S+/i;
 const ALLOW_THIN_PKG_RE = /\bAllow-Thin-Package:\s*\S+/i;
 const ALLOW_EXPORT_RE = /\bAllow-Export:\s*\S+/i;
+const ALLOW_COMMENT_DROP_RE = /\bAllow-Comment-Drop:\s*\S+/i;
 const COMMIT_FILE_FLAG_RE = /(?:^|\s)(?:-F|--file)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/;
 
 export interface TouchedUnit {
@@ -1057,6 +1063,52 @@ function collectUntestedCallerPackageFindings(
 	return { findings, advisoryRules };
 }
 
+async function collectDroppedRationaleFindings(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	files: string[],
+): Promise<{ findings: GateFinding[]; advisoryRules: RuleFinding[] }> {
+	if (ALLOW_COMMENT_DROP_RE.test(scope.commitText)) return { findings: [], advisoryRules: [] };
+	const codeFiles = files.filter(isRationaleCodeFile);
+	if (codeFiles.length === 0) return { findings: [], advisoryRules: [] };
+	const currentByFile = new Map<string, string>();
+	const allCurrentWordSets: Set<string>[] = [];
+	for (const rel of codeFiles) {
+		const curSrc = await readCurrentTestSource(pi, scope, rel);
+		if (curSrc === null) continue;
+		currentByFile.set(rel, curSrc);
+		allCurrentWordSets.push(...extractAllCommentWordSets(rel, curSrc));
+	}
+	const findings: GateFinding[] = [];
+	const advisoryRules: RuleFinding[] = [];
+	for (const rel of currentByFile.keys()) {
+		const baseSrc = await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:${rel}`);
+		if (baseSrc === null) continue;
+		const pkg = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : ".";
+		for (const item of findDroppedRationaleComments(rel, baseSrc, allCurrentWordSets)) {
+			const message = `domain/rationale comment from HEAD was removed ("${item.preview}") — preserve non-obvious invariant/why comments or add Allow-Comment-Drop: <reason>`;
+			advisoryRules.push({
+				rule: "dropped-rationale-comment",
+				file: rel,
+				line: item.line,
+				message,
+				source: "quality-gate:dropped-rationale-comment",
+				severity: "advisory",
+				symbol: `${rel}:${item.line}`,
+				value: 1,
+			});
+			findings.push({
+				pkg,
+				severity: "advisory",
+				category: "rule-advisory",
+				message: `[83%] dropped-rationale-comment: ${rel}:${item.line} ${message}`,
+				details: [`${rel}:${item.line} ${message}`],
+			});
+		}
+	}
+	return { findings, advisoryRules };
+}
+
 async function collectCommitGateFindings(
 	pi: ExtensionAPI,
 	scope: CommitScope,
@@ -1075,6 +1127,7 @@ async function collectCommitGateFindings(
 	const missingTests = await checkHardMissingTests(pi, scope, listed.files, reports);
 	const repoAdvisories = await collectRepoScopeAdvisories(pi, scope, listed.files, reports);
 	const untestedPkg = collectUntestedCallerPackageFindings(scope, listed.units, listed.files, reports, analyzed.baseTestedPkgs);
+	const droppedComments = await collectDroppedRationaleFindings(pi, scope, listed.files);
 	const goPkgs = listed.units.filter(u => u.adapter.id === "go").map(u => u.relDir);
 	const coverage = await collectCoverageGateFindings(pi, scope, goPkgs, listed.files, reports, analyzed.referenceConfig);
 	return {
@@ -1084,10 +1137,16 @@ async function collectCommitGateFindings(
 			...evaluateCombinedRefactorDelta(reports),
 			...repoAdvisories,
 			...untestedPkg.findings,
+			...droppedComments.findings,
 			...coverage.findings,
 		],
 		reports,
-		crossAdvisories: [...analyzed.crossAdvisories, ...untestedPkg.advisoryRules, ...coverage.advisoryRules],
+		crossAdvisories: [
+			...analyzed.crossAdvisories,
+			...untestedPkg.advisoryRules,
+			...droppedComments.advisoryRules,
+			...coverage.advisoryRules,
+		],
 	};
 }
 

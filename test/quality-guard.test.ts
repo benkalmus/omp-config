@@ -457,3 +457,59 @@ test("emits advisory NOTE when a table-driven Go test case is dropped or edited"
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("emits deduplicated NOTE when a HEAD rationale comment is dropped during edit", async () => {
+	const before = [
+		"package a",
+		"func Run(x int) int {",
+		"\t// NOTE: preserve monotonic sequence numbers so downstream replicas avoid replay collisions",
+		"\t// Keep tie-breaking deterministic across shard restarts because checkpoints rely on stable",
+		"\t// ordering when merging partial cursor pages from standby workers.",
+		"\tif x > 0 {",
+		"\t\treturn x",
+		"\t}",
+		"\treturn 0",
+		"}",
+	].join("\n") + "\n";
+	const afterDropped = [
+		"package a",
+		"func Run(x int) int {",
+		"\tif x > 0 {",
+		"\t\treturn x",
+		"\t}",
+		"\treturn 0",
+		"}",
+	].join("\n") + "\n";
+	const repo = initRepo({ "pkg/a/foo.go": before });
+	try {
+		const cleanReport = astReport({
+			functions: [rawFn({ file: "foo.go", name: "Run", cyclomatic: 2, cognitive: 1 })],
+		});
+		const { pi, handlers } = makePi({
+			astcheck() {
+				return { code: 0, stdout: JSON.stringify(cleanReport), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+
+		writeRepoFile(repo, "pkg/a/foo.go", afterDropped);
+		const first = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(
+			first?.additionalContext ?? "",
+			/NOTE pkg\/a\/foo\.go: domain\/rationale comment from HEAD was removed \("NOTE: preserve monotonic sequence numbers/,
+		);
+
+		// Deduplicated on repeated identical edit.
+		const second = await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		);
+		assert.equal(second, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

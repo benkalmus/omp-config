@@ -13,6 +13,7 @@ import {
 } from "../lib/quality.ts";
 import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
+import { extractAllCommentWordSets, findDroppedRationaleComments } from "../lib/rationale-comments.ts";
 import { diffTestCases, extractTestCases, formatTestCaseDiff } from "../lib/test-cases.ts";
 
 // Split so edit-tool header sanitization cannot insert U+200B into the literal prefix.
@@ -331,17 +332,27 @@ function computeSlicingDelta(
 	};
 }
 
+function droppedRationaleNotes(rel: string, baseSrc: string | undefined, src: string): string[] {
+	if (baseSrc === undefined) return [];
+	const dropped = findDroppedRationaleComments(rel, baseSrc, extractAllCommentWordSets(rel, src));
+	return dropped.map(
+		item => `NOTE ${rel}: domain/rationale comment from HEAD was removed ("${item.preview}") — preserve non-obvious invariant/why comments when refactoring`,
+	);
+}
+
 function prodEditNotes(
 	rel: string,
 	baseline: BaselineResult,
 	current: QualityReport,
 	targetBase: string,
+	src: string,
 	unitLiveFiles: Map<string, Map<string, FileComplexityTotals>>,
 ): Array<string | null> {
 	const slicingDelta = computeSlicingDelta(baseline, current, targetBase, unitLiveFiles);
 	return [
 		cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
 		deadPrivateNote(rel, baseline.base, current),
+		...droppedRationaleNotes(rel, baseline.baseSrc, src),
 	];
 }
 
@@ -374,7 +385,7 @@ async function processEditedPath(
 	const advisoryNote = advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null;
 	const extraNotes = isTestFile
 		? [testCaseNote(rel, baseline.baseSrc, src)]
-		: prodEditNotes(rel, baseline, current, targetBase, unitLiveFiles);
+		: prodEditNotes(rel, baseline, current, targetBase, src, unitLiveFiles);
 	recordUnseenNotes(parts, [advisoryNote, ...extraNotes], emittedNotes);
 	return parts.length > 0 ? parts.join("\n- ") : null;
 }

@@ -346,13 +346,6 @@ func h2(a, b, c int) int {
 	if a > 0 { if b > 0 { if c > 0 { return 2 } } }
 	return 0
 }`
-	heavyCaller := `package sample
-func Busy(a, b, c, d int) int {
-	sum := h1(a, b, c)
-	if a > 0 { if b > 0 { if c > 0 { if d > 0 { sum++ } } } }
-	if a < 0 { if b < 0 { if c < 0 { if d < 0 { sum-- } } } }
-	return sum
-}`
 	tests := []struct {
 		name           string
 		files          map[string]string
@@ -385,10 +378,9 @@ func Busy(a, b, c, d int) int {
 			wantMsgContain: "inline into caller file(s) a.go, b.go",
 		},
 		{
-			name: "premature-file-split-two-callers-one-calm",
+			name: "premature-file-split-single-calm-caller",
 			files: map[string]string{
-				"busy.go":   heavyCaller,
-				"calm.go":   "package sample\nfunc Calm(a, b, c int) int { return h2(a, b, c) }\n",
+				"calm.go":   "package sample\nfunc Calm(a, b, c int) int { return h1(a, b, c) + h2(a, b, c) }\n",
 				"helper.go": heavyHelpers,
 			},
 			opts:           dupOptions{minFileCog: 12, splitFileCog: 15},
@@ -411,6 +403,46 @@ func Busy(a, b, c, d int) int {
 				t.Fatalf("expected %s on %s containing %q, got=%+v", tt.wantRule, tt.wantSymbol, tt.wantMsgContain, rep.RuleFindings)
 			}
 		})
+	}
+}
+
+func TestFileBudget_MultiCallerSharedHelperExempt(t *testing.T) {
+	sharedHelper := `package sample
+func setupA(x int) int {
+	if x > 0 { return x + 1 }
+	if x < 0 { return -x }
+	return 0
+}
+func setupB(x int) int {
+	if x > 10 { return x * 2 }
+	if x == 5 { return 5 }
+	if x < -5 { return -1 }
+	return x
+}
+`
+	repShared := analyzeMultiPkgFixture(t, map[string]string{
+		"a.go":            "package sample\nfunc A(x int) int { return setupA(x) }\n",
+		"b.go":            "package sample\nfunc B(x int) int { return setupB(x) }\n",
+		"source_setup.go": sharedHelper,
+	}, dupOptions{minFileCog: 12, splitFileCog: 60})
+	for _, f := range repShared.RuleFindings {
+		if f.Rule == "fragment-file" || f.Rule == "premature-file-split" {
+			t.Fatalf("2-caller 2-func cog=5 shared file must be exempt from fragment-file/premature-file-split, got=%+v", f)
+		}
+	}
+
+	repSingle := analyzeMultiPkgFixture(t, map[string]string{
+		"a.go":            "package sample\nfunc A(x int) int { return setupA(x) + setupB(x) }\n",
+		"source_setup.go": sharedHelper,
+	}, dupOptions{minFileCog: 12, splitFileCog: 60})
+	var gotFragment bool
+	for _, f := range repSingle.RuleFindings {
+		if f.Rule == "fragment-file" && f.Symbol == "source_setup.go" {
+			gotFragment = true
+		}
+	}
+	if !gotFragment {
+		t.Fatalf("1-caller cog=5 fragment file must still fire fragment-file, got=%+v", repSingle.RuleFindings)
 	}
 }
 

@@ -87,8 +87,8 @@ function checkpointGuidance(pct: number): string {
 
 function timeCheckpointGuidance(pct: number): string {
 	if (pct === 45) return "Finish your current slice and run a fast scoped compile/test check soon.";
-	if (pct === 68) return "Stop expanding scope: compile, run scoped tests, and commit your working change now.";
-	return "Urgent: run final verification and git commit immediately before the time limit.";
+	if (pct === 68) return "Stop expanding scope: compile, run fast scoped tests on touched packages only (skip full-repo wrapper scripts or version-mismatched linters), and commit your working change now.";
+	return "Urgent: run fast scoped package tests only and git commit immediately before the time limit.";
 }
 
 function checkTokenMilestone(state: WrapupState, nowMs: number): string | null {

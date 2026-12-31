@@ -27,6 +27,14 @@ type fileBudgetInfo struct {
 	privateOnly bool
 }
 
+func (info fileBudgetInfo) isExemptShared(callerCount int) bool {
+	return callerCount >= 2 && (info.funcCount >= 2 || info.lines >= 35)
+}
+
+func (info fileBudgetInfo) isFragment(minFileCog int) bool {
+	return info.cog < minFileCog && !(info.funcCount >= 3 && info.lines >= 60)
+}
+
 type testFuncInfo struct {
 	name      string
 	file      string
@@ -222,6 +230,50 @@ func (g *pkgRuleGraph) recordExternalIdentRefCallers(callerSets map[string]map[s
 	}
 }
 
+func (g *pkgRuleGraph) evalFileBudgetFinding(
+	rel string,
+	info fileBudgetInfo,
+	callers []string,
+	stats map[string]fileBudgetInfo,
+) (RuleFinding, bool) {
+	if info.isExemptShared(len(callers)) {
+		return RuleFinding{}, false
+	}
+	if info.isFragment(g.opts.minFileCog) {
+		return RuleFinding{
+			File:     rel,
+			Line:     1,
+			Rule:     "fragment-file",
+			Source:   "astcheck:fragment-file",
+			Severity: "error",
+			Symbol:   rel,
+			Value:    1,
+			Message: fmt.Sprintf(
+				"private-only file %s has total_cognitive=%d (min %d) and 0 types/exports; inline into caller file(s) %s",
+				rel, info.cog, g.opts.minFileCog, strings.Join(callers, ", "),
+			),
+		}, true
+	}
+	calm := g.filterCalmCallers(callers, stats)
+	if len(calm) == 0 {
+		return RuleFinding{}, false
+	}
+	calmList := strings.Join(calm, ", ")
+	return RuleFinding{
+		File:     rel,
+		Line:     1,
+		Rule:     "premature-file-split",
+		Source:   "astcheck:premature-file-split",
+		Severity: "error",
+		Symbol:   rel,
+		Value:    1,
+		Message: fmt.Sprintf(
+			"private-only file %s split prematurely while caller file(s) %s are below split budget (cognitive < %d, lines < %d); keep helpers in %s",
+			rel, calmList, g.opts.splitFileCog, splitFileMaxLines, calmList,
+		),
+	}, true
+}
+
 func (g *pkgRuleGraph) findFileBudgetFindings() []RuleFinding {
 	stats := g.buildFileStats()
 	extCallers := g.collectExternalCallerFiles()
@@ -238,38 +290,8 @@ func (g *pkgRuleGraph) findFileBudgetFindings() []RuleFinding {
 		if !info.privateOnly || info.funcCount == 0 || len(callers) == 0 {
 			continue
 		}
-		if info.cog < g.opts.minFileCog {
-			out = append(out, RuleFinding{
-				File:     rel,
-				Line:     1,
-				Rule:     "fragment-file",
-				Source:   "astcheck:fragment-file",
-				Severity: "error",
-				Symbol:   rel,
-				Value:    1,
-				Message: fmt.Sprintf(
-					"private-only file %s has total_cognitive=%d (min %d) and 0 types/exports; inline into caller file(s) %s",
-					rel, info.cog, g.opts.minFileCog, strings.Join(callers, ", "),
-				),
-			})
-			continue
-		}
-		calm := g.filterCalmCallers(callers, stats)
-		if len(calm) > 0 {
-			calmList := strings.Join(calm, ", ")
-			out = append(out, RuleFinding{
-				File:     rel,
-				Line:     1,
-				Rule:     "premature-file-split",
-				Source:   "astcheck:premature-file-split",
-				Severity: "error",
-				Symbol:   rel,
-				Value:    1,
-				Message: fmt.Sprintf(
-					"private-only file %s split prematurely while caller file(s) %s are below split budget (cognitive < %d, lines < %d); keep helpers in %s",
-					rel, calmList, g.opts.splitFileCog, splitFileMaxLines, calmList,
-				),
-			})
+		if finding, ok := g.evalFileBudgetFinding(rel, info, callers, stats); ok {
+			out = append(out, finding)
 		}
 	}
 	return out

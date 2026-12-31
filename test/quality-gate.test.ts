@@ -1532,3 +1532,85 @@ test("git commit --amend --no-edit preserves session Commit #1 trailers without 
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("dropped-rationale-comment pauses once at [83%], allows retry or Allow-Comment-Drop, and passes when moved to another helper file", async () => {
+	const baseFile = [
+		"package a",
+		"func Run(x int) int {",
+		"\t// NOTE: preserve monotonic sequence numbers so downstream replicas avoid replay collisions",
+		"\tif x > 0 {",
+		"\t\treturn x",
+		"\t}",
+		"\treturn 0",
+		"}",
+	].join("\n") + "\n";
+	const strippedFile = [
+		"package a",
+		"func Run(x int) int {",
+		"\tif x > 0 {",
+		"\t\treturn x",
+		"\t}",
+		"\treturn 0",
+		"}",
+	].join("\n") + "\n";
+	const movedHelper = [
+		"package a",
+		"func normalize(x int) int {",
+		"\t// Preserve monotonic sequence numbers so downstream replicas avoid replay collisions.",
+		"\treturn x",
+		"}",
+	].join("\n") + "\n";
+	const repo = initRepo({
+		"pkg/a/a.go": baseFile,
+		"pkg/a/a_test.go": `package a\nimport "testing"\nfunc TestRun(t *testing.T) { _ = Run(1) }\n`,
+	});
+	try {
+		const cleanReport = astReport({
+			functions: [{ name: "Run", file: "pkg/a/a.go", line: 2, cyclomatic: 2, cognitive: 1, exported: true, param_count: 1 }],
+		});
+		const { pi, handlers } = makePi({
+			astcheck() {
+				return { code: 0, stdout: JSON.stringify(cleanReport), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const sessionStart = handlers.get("session_start")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// 1) Dropping the HEAD rationale comment triggers the [83%] once-paused advisory.
+		stageRepoFile(repo, "pkg/a/a.go", strippedFile);
+		const paused = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor: simplify Run'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(paused?.block, true);
+		assert.match(paused?.reason ?? "", /\[83%\] dropped-rationale-comment/);
+
+		// 2) Retrying the commit proceeds once reviewed.
+		const retry = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor: simplify Run'" } },
+			ctx,
+		);
+		assert.equal(retry, undefined);
+
+		// 3) Reset session state: Allow-Comment-Drop trailer bypasses immediately.
+		await sessionStart({}, ctx);
+		const withTrailer = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor: simplify Run\n\nAllow-Comment-Drop: invariant moved to docs'" } },
+			ctx,
+		);
+		assert.equal(withTrailer, undefined);
+
+		// 4) Reset session state: moving the comment to another helper file in the commit passes cleanly.
+		await sessionStart({}, ctx);
+		stageRepoFile(repo, "pkg/a/helper.go", movedHelper);
+		const moved = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor: extract helper'" } },
+			ctx,
+		);
+		assert.equal(moved, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

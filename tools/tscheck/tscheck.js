@@ -2605,14 +2605,23 @@ function buildTsExternalCallerFiles(prodMods, allFunctions, corpus) {
   return callerMap;
 }
 
+function isTsSharedHelperFile(stats, callerCount) {
+  return callerCount >= 2 && (stats.funcCount >= 2 || stats.lines >= 35);
+}
+
+function isTsFragmentFile(stats, minFileCog) {
+  return stats.totalCognitive < minFileCog && !(stats.funcCount >= 3 && stats.lines >= 60);
+}
+
 function evalTsFileBudget(mod, file, state, opts) {
   if (!isTsPrivateOnlyFile(mod, state.indexByDir, state.corpus)) return null;
   const stats = state.metrics.get(mod.relFile);
   if (!stats || stats.funcCount < 1) return null;
   const rawCallers = state.callerMap.get(mod.relFile);
   if (!rawCallers || rawCallers.size < 1) return null;
+  if (isTsSharedHelperFile(stats, rawCallers.size)) return null;
   const callers = [...rawCallers].map(state.stripUnit).sort();
-  if (stats.totalCognitive < opts.minFileCog) {
+  if (isTsFragmentFile(stats, opts.minFileCog)) {
     return {
       file,
       line: 1,

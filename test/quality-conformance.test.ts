@@ -1261,3 +1261,160 @@ test("iter3 cross-language conformance: unused-receiver, error-as-predicate, and
 		}
 	}
 });
+
+test("iter6 cross-language conformance: 2-caller 2-func cog=5 shared file is exempt from fragment-file/premature-file-split while 1-caller still fires", async () => {
+	const langs: Array<{
+		id: string;
+		adapter: typeof goAdapter;
+		sharedName: string;
+		twoCallers: Record<string, string>;
+		oneCaller: Record<string, string>;
+	}> = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			sharedName: "source_setup.go",
+			twoCallers: {
+				"a.go": "package p\nfunc A(x int) int { return setupA(x) }\n",
+				"b.go": "package p\nfunc B(x int) int { return setupB(x) }\n",
+				"source_setup.go": [
+					"package p",
+					"func setupA(x int) int {",
+					"\tif x > 0 { return x + 1 }",
+					"\tif x < 0 { return -x }",
+					"\treturn 0",
+					"}",
+					"func setupB(x int) int {",
+					"\tif x > 10 { return x * 2 }",
+					"\tif x == 5 { return 5 }",
+					"\tif x < -5 { return -1 }",
+					"\treturn x",
+					"}",
+				].join("\n"),
+			},
+			oneCaller: {
+				"a.go": "package p\nfunc A(x int) int { return setupA(x) + setupB(x) }\n",
+				"source_setup.go": [
+					"package p",
+					"func setupA(x int) int {",
+					"\tif x > 0 { return x + 1 }",
+					"\tif x < 0 { return -x }",
+					"\treturn 0",
+					"}",
+					"func setupB(x int) int {",
+					"\tif x > 10 { return x * 2 }",
+					"\tif x == 5 { return 5 }",
+					"\tif x < -5 { return -1 }",
+					"\treturn x",
+					"}",
+				].join("\n"),
+			},
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			sharedName: "_source_setup.py",
+			twoCallers: {
+				"a.py": "from _source_setup import _setup_a\ndef a(x: int) -> int:\n    return _setup_a(x)\n",
+				"b.py": "from _source_setup import _setup_b\ndef b(x: int) -> int:\n    return _setup_b(x)\n",
+				"_source_setup.py": [
+					"def _setup_a(x: int) -> int:",
+					"    if x > 0:",
+					"        return x + 1",
+					"    if x < 0:",
+					"        return -x",
+					"    return 0",
+					"def _setup_b(x: int) -> int:",
+					"    if x > 10:",
+					"        return x * 2",
+					"    if x == 5:",
+					"        return 5",
+					"    if x < -5:",
+					"        return -1",
+					"    return x",
+				].join("\n"),
+			},
+			oneCaller: {
+				"a.py": "from _source_setup import _setup_a, _setup_b\ndef a(x: int) -> int:\n    return _setup_a(x) + _setup_b(x)\n",
+				"_source_setup.py": [
+					"def _setup_a(x: int) -> int:",
+					"    if x > 0:",
+					"        return x + 1",
+					"    if x < 0:",
+					"        return -x",
+					"    return 0",
+					"def _setup_b(x: int) -> int:",
+					"    if x > 10:",
+					"        return x * 2",
+					"    if x == 5:",
+					"        return 5",
+					"    if x < -5:",
+					"        return -1",
+					"    return x",
+				].join("\n"),
+			},
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			sharedName: "source_setup.ts",
+			twoCallers: {
+				"a.ts": 'import { _setupA } from "./source_setup.ts";\nexport function a(x: number): number { return _setupA(x); }\n',
+				"b.ts": 'import { _setupB } from "./source_setup.ts";\nexport function b(x: number): number { return _setupB(x); }\n',
+				"source_setup.ts": [
+					"export function _setupA(x: number): number {",
+					"\tif (x > 0) return x + 1;",
+					"\tif (x < 0) return -x;",
+					"\treturn 0;",
+					"}",
+					"export function _setupB(x: number): number {",
+					"\tif (x > 10) return x * 2;",
+					"\tif (x === 5) return 5;",
+					"\tif (x < -5) return -1;",
+					"\treturn x;",
+					"}",
+				].join("\n"),
+			},
+			oneCaller: {
+				"a.ts": 'import { _setupA, _setupB } from "./source_setup.ts";\nexport function a(x: number): number { return _setupA(x) + _setupB(x); }\n',
+				"source_setup.ts": [
+					"export function _setupA(x: number): number {",
+					"\tif (x > 0) return x + 1;",
+					"\tif (x < 0) return -x;",
+					"\treturn 0;",
+					"}",
+					"export function _setupB(x: number): number {",
+					"\tif (x > 10) return x * 2;",
+					"\tif (x === 5) return 5;",
+					"\tif (x < -5) return -1;",
+					"\treturn x;",
+					"}",
+				].join("\n"),
+			},
+		},
+	];
+
+	for (const lang of langs) {
+		const dirTwo = mkdtempSync(join(tmpdir(), `iter6-shared-two-${lang.id}-`));
+		const dirOne = mkdtempSync(join(tmpdir(), `iter6-shared-one-${lang.id}-`));
+		try {
+			for (const [name, content] of Object.entries(lang.twoCallers)) {
+				writeFileSync(join(dirTwo, name), content, "utf8");
+			}
+			for (const [name, content] of Object.entries(lang.oneCaller)) {
+				writeFileSync(join(dirOne, name), content, "utf8");
+			}
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dirTwo, "astcheck", args) });
+			const repTwo = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirTwo, cwd: dirTwo, shallow: true });
+			const badTwo = repTwo.ruleFindings.filter(f => f.rule === "fragment-file" || f.rule === "premature-file-split");
+			assert.deepEqual(badTwo, [], `${lang.id}: 2-caller shared file must be exempt, got ${JSON.stringify(badTwo)}`);
+
+			const repOne = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirOne, cwd: dirOne, shallow: true });
+			const hitOne = repOne.ruleFindings.find(f => f.rule === "fragment-file" && f.file === lang.sharedName);
+			assert.ok(hitOne, `${lang.id}: 1-caller cog=5 file must still fire fragment-file, got ${JSON.stringify(repOne.ruleFindings)}`);
+		} finally {
+			rmSync(dirTwo, { recursive: true, force: true });
+			rmSync(dirOne, { recursive: true, force: true });
+		}
+	}
+});
