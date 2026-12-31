@@ -6,7 +6,9 @@ export const UNCHANGED_RESULT_LIMIT = 6;
 export const MAX_LOOP_RECOVERIES = 10;
 export const OBSERVATION_WINDOW = 20;
 export const READ_STREAK_DISCOVERY_LIMIT = 18;
+export const READ_LINES_DISCOVERY_LIMIT = 3000;
 export const READ_STREAK_IMPL_LIMIT = 12;
+export const READ_LINES_IMPL_LIMIT = 1800;
 export const UNVERIFIED_EDIT_STREAK_LIMIT = 8;
 export const MULTI_FILE_EDIT_STREAK_LIMIT = 6;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
@@ -48,6 +50,9 @@ interface GuardState {
 	recoveries: number;
 	pendingRecovery: string | null;
 	readStreak: number;
+	readStreakLines: number;
+	readCallsSinceNudge: number;
+	readLinesSinceNudge: number;
 	hasEdited: boolean;
 	editStreak: number;
 	editedFiles: Set<string>;
@@ -86,10 +91,20 @@ export function createGuardState(): GuardState {
 		recoveries: 0,
 		pendingRecovery: null,
 		readStreak: 0,
+		readStreakLines: 0,
+		readCallsSinceNudge: 0,
+		readLinesSinceNudge: 0,
 		hasEdited: false,
 		editStreak: 0,
 		editedFiles: new Set(),
 	};
+}
+
+function resetReadStreak(state: GuardState): void {
+	state.readStreak = 0;
+	state.readStreakLines = 0;
+	state.readCallsSinceNudge = 0;
+	state.readLinesSinceNudge = 0;
 }
 
 function resetRunState(state: GuardState): void {
@@ -98,7 +113,7 @@ function resetRunState(state: GuardState): void {
 	state.blockedShapes.clear();
 	state.recoveries = 0;
 	state.pendingRecovery = null;
-	state.readStreak = 0;
+	resetReadStreak(state);
 	state.hasEdited = false;
 	state.editStreak = 0;
 	state.editedFiles.clear();
@@ -203,20 +218,27 @@ export function isReadOnlyToolCall(toolName: string, input: unknown): boolean {
 	return segments.length > 0 && segments.every(isReadOnlySegment);
 }
 
-function updateReadStreak(state: GuardState, observation: ToolObservation): string | undefined {
+function updateReadStreak(state: GuardState, observation: ToolObservation, text: string): string | undefined {
 	if (MUTATING_FILE_TOOLS[observation.toolName]) {
 		if (!observation.isError) state.hasEdited = true;
-		state.readStreak = 0;
+		resetReadStreak(state);
 		return undefined;
 	}
 	if (!isReadOnlyToolCall(observation.toolName, observation.input)) {
-		state.readStreak = 0;
+		resetReadStreak(state);
 		return undefined;
 	}
+	const lines = text ? text.split("\n").length : 0;
 	state.readStreak += 1;
-	const limit = state.hasEdited ? READ_STREAK_IMPL_LIMIT : READ_STREAK_DISCOVERY_LIMIT;
-	if (state.readStreak % limit !== 0) return undefined;
-	return `${GUARD_TAG} You have run ${state.readStreak} consecutive read-only calls. Pause and reason about your plan: choose your next concrete edit or verification step, or keep exploring if you still need specific context.`;
+	state.readStreakLines += lines;
+	state.readCallsSinceNudge += 1;
+	state.readLinesSinceNudge += lines;
+	const callLimit = state.hasEdited ? READ_STREAK_IMPL_LIMIT : READ_STREAK_DISCOVERY_LIMIT;
+	const lineLimit = state.hasEdited ? READ_LINES_IMPL_LIMIT : READ_LINES_DISCOVERY_LIMIT;
+	if (state.readCallsSinceNudge < callLimit || state.readLinesSinceNudge < lineLimit) return undefined;
+	state.readCallsSinceNudge = 0;
+	state.readLinesSinceNudge = 0;
+	return `${GUARD_TAG} You have read ${state.readStreakLines} lines across ${state.readStreak} consecutive read-only calls. Decide whether you have enough context to plan your next edit or verification step, or continue reading if specific files are still needed.`;
 }
 
 function collectRawEditPaths(input: Record<string, unknown>): string[] {
@@ -375,10 +397,10 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	pushObservation(state, entry);
 	const loop = detectLoop(state, observation.toolName, entry.identicalKey, entry.resultHash);
 	if (loop.stop) {
-		state.readStreak = 0;
+		resetReadStreak(state);
 		return loop;
 	}
-	const readNudge = updateReadStreak(state, observation);
+	const readNudge = updateReadStreak(state, observation, normalized);
 	const editNudge = updateEditStreak(state, observation);
 	const nudge = readNudge ?? editNudge;
 	return nudge ? { stop: false, nudge } : loop;

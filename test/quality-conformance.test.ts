@@ -683,6 +683,7 @@ test("adapter.analyze() covers all 10 design rules across Go, Python, and TypeSc
 				const midEditDeferred =
 					row.rule === "fragment-file" ||
 					row.rule === "premature-file-split" ||
+					row.rule === "redundant-receiver-param" ||
 					(row.rule === "type-lifetime" && (hit.value ?? 0) <= 1);
 				if (midEditDeferred) {
 					assert.doesNotMatch(guardViolations(null, report, false).join("\n"), new RegExp(row.rule), `${row.lang}:${row.rule} must stay suppressed in mid-edit guardViolations`);

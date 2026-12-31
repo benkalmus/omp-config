@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { collectCoverageGateFindings, readGoModulePath } from "../lib/coverage-gate.ts";
 import {
@@ -462,15 +463,40 @@ async function checkHardMissingTests(
 	];
 }
 
+function isGoProdFile(rel: string): boolean {
+	return rel.endsWith(".go") && !rel.endsWith("_test.go");
+}
+
 function groupGoProdDirs(files: string[]): string[] {
 	const dirs = new Set<string>();
 	for (const rel of files) {
-		if (rel.endsWith(".go") && !rel.endsWith("_test.go")) {
+		if (isGoProdFile(rel)) {
 			const dir = dirname(rel);
 			if (dir !== ".") dirs.add(dir);
 		}
 	}
 	return [...dirs];
+}
+
+async function isSharedLeafNewPackage(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	files: string[],
+	dir: string,
+	diff: QualityDelta,
+): Promise<boolean> {
+	if (diff.functions.added.length < 1 || diff.delta.total_cognitive < 3) return false;
+	const modPath = readGoModulePath(scope.repoRoot);
+	if (!modPath) return false;
+	const targetImport = `${modPath}/${dir}`;
+	const importers = new Set<string>();
+	for (const rel of files.filter(isGoProdFile)) {
+		const pkgDir = dirname(rel);
+		if (pkgDir === dir || importers.has(pkgDir)) continue;
+		const src = await readCurrentTestSource(pi, scope, rel);
+		if (src && extractGoImports(src).has(targetImport)) importers.add(pkgDir);
+	}
+	return importers.size >= 2;
 }
 
 async function checkThinNewPackagePause(
@@ -488,7 +514,9 @@ async function checkThinNewPackagePause(
 		if (!diff) continue;
 		const totalCog = diff.delta.total_cognitive;
 		const funcs = diff.functions.added.length;
-		if (funcs <= 2 || totalCog < 12) newPkgs.push(`${dir} (${funcs} func(s), total_cognitive=${totalCog})`);
+		if (funcs > 2 && totalCog >= 12) continue;
+		if (await isSharedLeafNewPackage(pi, scope, files, dir, diff)) continue;
+		newPkgs.push(`${dir} (${funcs} func(s), total_cognitive=${totalCog})`);
 	}
 	if (newPkgs.length === 0) return null;
 	return (
@@ -502,12 +530,29 @@ function goPackageNameOf(src: string): string | null {
 	return m && m[1] !== "main" ? m[1] : null;
 }
 
-function newExportedGoSymbols(curSrc: string, baseSrc: string): string[] {
-	const decls = [
-		...[...curSrc.matchAll(/^func\s+([A-Z]\w*)\s*\(/gm)].map(m => m[1]),
-		...[...curSrc.matchAll(/^type\s+([A-Z]\w*)\b/gm)].map(m => m[1]),
+interface ExportedGoSymbol {
+	kind: "func" | "type";
+	name: string;
+}
+
+function newExportedGoSymbols(curSrc: string, baseSrc: string): ExportedGoSymbol[] {
+	const seen = new Set<string>();
+	const out: ExportedGoSymbol[] = [];
+	const patterns: Array<{ kind: "func" | "type"; re: RegExp }> = [
+		{ kind: "func", re: /^func\s+([A-Z]\w*)\s*(?:\[[^\]]*\])?\s*\(/gm },
+		{ kind: "type", re: /^type\s+([A-Z]\w*)\b/gm },
 	];
-	return [...new Set(decls)].filter(sym => !new RegExp(`^(?:func|type)\\s+${sym}\\b`, "m").test(baseSrc));
+	for (const { kind, re } of patterns) {
+		for (const m of curSrc.matchAll(re)) {
+			const name = m[1];
+			if (seen.has(name)) continue;
+			seen.add(name);
+			if (!new RegExp(`^(?:func|type)\\s+${name}\\b`, "m").test(baseSrc)) {
+				out.push({ kind, name });
+			}
+		}
+	}
+	return out;
 }
 
 async function hasExternalGoCaller(
@@ -521,20 +566,64 @@ async function hasExternalGoCaller(
 	return grepRes.lines.map(s => s.trim()).some(s => s && dirname(s) !== pkgDir);
 }
 
+async function readPkgGoFuncSigs(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	pkgDir: string,
+	pkgName: string,
+	files: string[],
+): Promise<Array<{ qualified: string; sig: string }>> {
+	const rels = new Set(files.filter(f => isGoProdFile(f) && dirname(f) === pkgDir));
+	const absDir = join(scope.repoRoot, ...pkgDir.split("/"));
+	if (existsSync(absDir)) {
+		for (const name of readdirSync(absDir)) {
+			if (isGoProdFile(name)) rels.add(`${pkgDir}/${name}`);
+		}
+	}
+	const sigs: Array<{ qualified: string; sig: string }> = [];
+	for (const rel of rels) {
+		const src = await readCurrentTestSource(pi, scope, rel);
+		if (!src) continue;
+		for (const m of src.matchAll(/^func\s+([A-Z]\w*)([\s\S]*?)\{\s*$/gm)) {
+			sigs.push({ qualified: `${pkgName}.${m[1]}`, sig: m[2] });
+		}
+	}
+	return sigs;
+}
+
+async function isSymbolExternallyUsed(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	pkgDir: string,
+	pkgName: string,
+	sym: ExportedGoSymbol,
+	files: string[],
+): Promise<boolean> {
+	if (await hasExternalGoCaller(pi, scope, pkgDir, `${pkgName}.${sym.name}`)) return true;
+	if (sym.kind !== "type") return false;
+	const pkgFuncs = await readPkgGoFuncSigs(pi, scope, pkgDir, pkgName, files);
+	const typeRe = new RegExp(`\\b${sym.name}\\b`);
+	for (const fn of pkgFuncs) {
+		if (typeRe.test(fn.sig) && await hasExternalGoCaller(pi, scope, pkgDir, fn.qualified)) return true;
+	}
+	return false;
+}
+
 async function checkOverExportedPause(
 	pi: ExtensionAPI,
 	scope: CommitScope,
 	files: string[],
 ): Promise<string | null> {
 	const overExported: string[] = [];
-	for (const rel of files.filter(f => f.endsWith(".go") && !f.endsWith("_test.go") && dirname(f) !== ".")) {
+	const prodFiles = files.filter(rel => isGoProdFile(rel) && dirname(rel) !== ".");
+	for (const rel of prodFiles) {
 		const curSrc = await readCurrentTestSource(pi, scope, rel);
 		const pkgName = curSrc ? goPackageNameOf(curSrc) : null;
 		if (!curSrc || !pkgName) continue;
 		const baseSrc = (await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:${rel}`)) ?? "";
 		for (const sym of newExportedGoSymbols(curSrc, baseSrc)) {
-			if (!(await hasExternalGoCaller(pi, scope, dirname(rel), `${pkgName}.${sym}`))) {
-				overExported.push(`${rel}: ${pkgName}.${sym}`);
+			if (!(await isSymbolExternallyUsed(pi, scope, dirname(rel), pkgName, sym, files))) {
+				overExported.push(`${rel}: ${pkgName}.${sym.name}`);
 			}
 		}
 	}
@@ -831,21 +920,30 @@ function crossDupConfigArgs(cfg: QualityReferenceConfig): string[] {
 	return args;
 }
 
+const TIMEOUT_ERR_RE = /timed?\s*out|ETIMEDOUT|SIGTERM|SIGKILL/i;
+
+function isExecTimeout(code: number, detail: string, elapsedMs: number, timeout: number): boolean {
+	return TIMEOUT_ERR_RE.test(detail) || (timeout > 0 && code < 0 && elapsedMs >= timeout * 0.8);
+}
+
 async function execAstcheckJson<T>(
 	pi: ExtensionAPI,
 	args: string[],
 	cwd: string,
 	timeout: number,
-): Promise<{ parsed?: T; error?: string }> {
+): Promise<{ parsed?: T; error?: string; timedOut?: boolean }> {
+	const startedAt = Date.now();
 	let res: { code: number; stdout: string; stderr?: string };
 	try {
 		res = await pi.exec("astcheck", args, { cwd, timeout });
 	} catch (err) {
-		return { error: err instanceof Error ? err.message : String(err) };
+		const error = err instanceof Error ? err.message : String(err);
+		return { error, timedOut: TIMEOUT_ERR_RE.test(error) };
 	}
+	const elapsedMs = Date.now() - startedAt;
 	if (res.code !== 0 || !res.stdout.trim()) {
 		const detail = (res.stderr || res.stdout || "empty output").trim();
-		return { error: `${detail}; exit=${res.code}` };
+		return { error: `${detail}; exit=${res.code}`, timedOut: isExecTimeout(res.code, detail, elapsedMs, timeout) };
 	}
 	try {
 		return { parsed: JSON.parse(res.stdout) as T };
@@ -863,7 +961,7 @@ async function runCrossPackageAstcheck(
 	stagedOnly: boolean,
 	cfg: QualityReferenceConfig,
 	baseRev: string,
-): Promise<{ parsed?: CrossPkgDiffPayload; error?: string }> {
+): Promise<{ parsed?: CrossPkgDiffPayload; error?: string; timedOut?: boolean }> {
 	const args = ["-dir", lca, "-diff", baseRev, ...crossDupConfigArgs(cfg)];
 	if (stagedOnly) args.push("-staged");
 	return execAstcheckJson<CrossPkgDiffPayload>(pi, args, repoRoot, Math.min(cfg.analysisTimeoutMs, CROSS_DUP_FULL_TIMEOUT_MS));
@@ -910,7 +1008,7 @@ async function runScopedCrossDup(
 ): Promise<{ result: { parsed?: CrossPkgDiffPayload; error?: string }; scopeNotes: GateFinding[] }> {
 	if (isCloseCrossDupLCA(lca, goDirs)) {
 		const full = await runCrossPackageAstcheck(pi, roots.repoRoot, lca, stagedOnly, cfg, roots.baseRev);
-		if (!full.error || !/timed?\s*out|ETIMEDOUT|SIGTERM|SIGKILL|signal/i.test(full.error)) {
+		if (!full.timedOut) {
 			return { result: full, scopeNotes: [] };
 		}
 	}
@@ -1171,6 +1269,101 @@ async function collectDroppedRationaleFindings(
 	return { findings, advisoryRules };
 }
 
+const INDEX_COMPILE_TIMEOUT_MS = 10_000;
+
+function isDirtyGoInPkgs(porcelainLine: string, goPkgs: string[]): boolean {
+	if (porcelainLine.length < 4 || porcelainLine[1] === " ") return false;
+	const rawPath = porcelainLine.slice(3).trim();
+	const target = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop()!.trim() : rawPath;
+	if (!target.endsWith(".go")) return false;
+	const dir = dirname(target);
+	return goPkgs.some(pkg => pkg === "." || dir === pkg || dir.startsWith(`${pkg}/`));
+}
+
+async function hasDirtyWorkingGoFiles(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	goPkgs: string[],
+): Promise<boolean> {
+	const status = await execGitLines(pi, repoRoot, ["status", "--porcelain", "--untracked-files=all"]);
+	if (status.error) return false;
+	return status.lines.some(line => isDirtyGoInPkgs(line, goPkgs));
+}
+
+async function prepareIndexWorktree(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	tmpDir: string,
+	wtDir: string,
+): Promise<boolean> {
+	const addRes = await pi.exec("git", ["worktree", "add", "--detach", wtDir, "HEAD"], { cwd: repoRoot })
+		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	if (addRes.code !== 0) return false;
+	const diffRes = await pi.exec("git", ["diff", "--cached", "--binary", "HEAD"], { cwd: repoRoot })
+		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	if (diffRes.code !== 0) return false;
+	if (!diffRes.stdout) return true;
+	const patchFile = join(tmpDir, "index.patch");
+	writeFileSync(patchFile, diffRes.stdout, "utf8");
+	const applyRes = await pi.exec("git", ["apply", "--allow-empty", patchFile], { cwd: wtDir })
+		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	return applyRes.code === 0;
+}
+
+async function compileWorktreeGoPkg(
+	pi: ExtensionAPI,
+	wtDir: string,
+	pkg: string,
+	outBin: string,
+): Promise<GateFinding | null> {
+	if (pkg !== "." && !existsSync(join(wtDir, ...pkg.split("/")))) return null;
+	const target = pkg === "." ? "." : `./${pkg}`;
+	const startedAt = Date.now();
+	const res = await pi.exec("go", ["test", "-c", "-o", outBin, target], {
+		cwd: wtDir,
+		timeout: INDEX_COMPILE_TIMEOUT_MS,
+	}).catch(err => ({
+		code: -1,
+		stdout: "",
+		stderr: err instanceof Error ? err.message : String(err),
+	}));
+	if (res.code === 0) return null;
+	const detail = (res.stderr || res.stdout || "").trim();
+	if (isExecTimeout(res.code, detail, Date.now() - startedAt, INDEX_COMPILE_TIMEOUT_MS)) return null;
+	const lines = detail.split("\n").map(l => l.trim()).filter(Boolean);
+	return {
+		pkg,
+		severity: "universal",
+		category: "index-compile",
+		message: "staged index snapshot fails to compile (unstaged/untracked .go changes remain in working tree)",
+		details: lines.length > 0 ? lines.slice(0, 8) : [`go test -c ${target} exited with code ${res.code}`],
+	};
+}
+
+async function checkIndexGoCompile(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	goPkgs: string[],
+): Promise<GateFinding[]> {
+	if (scope.source !== "index" || goPkgs.length === 0) return [];
+	if (!existsSync(join(scope.repoRoot, "go.mod"))) return [];
+	if (!(await hasDirtyWorkingGoFiles(pi, scope.repoRoot, goPkgs))) return [];
+	const tmpDir = mkdtempSync(join(tmpdir(), "qg-idx-compile-"));
+	const wtDir = join(tmpDir, "wt");
+	try {
+		if (!(await prepareIndexWorktree(pi, scope.repoRoot, tmpDir, wtDir))) return [];
+		const findings: GateFinding[] = [];
+		for (const pkg of goPkgs) {
+			const finding = await compileWorktreeGoPkg(pi, wtDir, pkg, join(tmpDir, "pkg.test"));
+			if (finding) findings.push(finding);
+		}
+		return findings;
+	} finally {
+		await pi.exec("git", ["worktree", "remove", "--force", wtDir], { cwd: scope.repoRoot }).catch(() => {});
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+}
+
 async function collectCommitGateFindings(
 	pi: ExtensionAPI,
 	scope: CommitScope,
@@ -1191,10 +1384,12 @@ async function collectCommitGateFindings(
 	const untestedPkg = collectUntestedCallerPackageFindings(scope, listed.units, listed.files, reports, analyzed.baseTestedPkgs, analyzed.baseTestFiles);
 	const droppedComments = await collectDroppedRationaleFindings(pi, scope, listed.files);
 	const goPkgs = listed.units.filter(u => u.adapter.id === "go").map(u => u.relDir);
+	const indexCompile = await checkIndexGoCompile(pi, scope, goPkgs);
 	const coverage = await collectCoverageGateFindings(pi, scope, goPkgs, listed.files, reports, analyzed.referenceConfig);
 	return {
 		findings: [
 			...analyzed.findings,
+			...indexCompile,
 			...missingTests,
 			...evaluateCombinedRefactorDelta(reports),
 			...repoAdvisories,

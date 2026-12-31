@@ -192,7 +192,11 @@ const SPLIT_FILE_MAX_LINES = 450;
 const FILE_GROWTH_MIN_DELTA = 15;
 const SIGNAL_RATIO_RE = /\b(?:jaccard|overlap)=([0-9]+(?:\.[0-9]+)?)/;
 const CALLER_FILES_RE = /caller file\(s\)\s+(.+?)\s+are below split budget/;
-const MID_EDIT_SUPPRESSED_RULES = new Set(["fragment-file", "premature-file-split"]);
+const MID_EDIT_SUPPRESSED_RULES = new Set([
+	"fragment-file",
+	"premature-file-split",
+	"redundant-receiver-param",
+]);
 
 function isMidEditDeferredBagRule(item: RuleFinding): boolean {
 	return item.rule === "type-lifetime" && item.value !== undefined && item.value <= 1;
@@ -762,6 +766,24 @@ export function midEditDeferredBagNames(base: QualityReport | null, current: Qua
 	);
 	for (const item of filterNewlyIntroducedRules(base, diffRuleFindings(baseBags, curBags))) {
 		if (item.symbol) names.add(item.symbol);
+	}
+	return [...names];
+}
+
+export function midEditDeferredRuleNames(
+	base: QualityReport | null,
+	current: QualityReport,
+	rule: string,
+): string[] {
+	const curItems = (current.ruleFindings ?? []).filter(
+		item => item.severity !== "advisory" && item.severity !== "commit-hint" && item.rule === rule,
+	);
+	const baseItems = (base?.ruleFindings ?? []).filter(
+		item => item.severity !== "advisory" && item.severity !== "commit-hint" && item.rule === rule,
+	);
+	const names = new Set<string>();
+	for (const item of filterNewlyIntroducedRules(base, diffRuleFindings(baseItems, curItems))) {
+		names.add(item.symbol || `${item.file}:${item.line}`);
 	}
 	return [...names];
 }

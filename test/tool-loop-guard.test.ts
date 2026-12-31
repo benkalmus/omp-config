@@ -5,6 +5,8 @@ import toolLoopGuard, {
 	IDENTICAL_CALL_LIMIT,
 	MAX_LOOP_RECOVERIES,
 	MULTI_FILE_EDIT_STREAK_LIMIT,
+	READ_LINES_DISCOVERY_LIMIT,
+	READ_LINES_IMPL_LIMIT,
 	READ_STREAK_DISCOVERY_LIMIT,
 	READ_STREAK_IMPL_LIMIT,
 	RECOVERY_MARKER,
@@ -678,60 +680,101 @@ test("classifies read-only tools and bash readers without treating mutating bash
 	assert.equal(isReadOnlyToolCall("edit", { input: "..." }), false);
 });
 
-test("nudges reflection on consecutive read streaks with lower threshold after first edit", async () => {
+function makeLines(count: number, tag: string): string {
+	return Array.from({ length: count }, (_, idx) => `${tag}-${idx}`).join("\n");
+}
+
+test("read-focus-nudge-requires-both-calls-and-lines-across-discovery-and-impl", () => {
+	// Setup
 	const state = createGuardState();
-	for (let i = 1; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
+	assert.equal(READ_STREAK_DISCOVERY_LIMIT, 18);
+	assert.equal(READ_LINES_DISCOVERY_LIMIT, 3000);
+	assert.equal(READ_STREAK_IMPL_LIMIT, 12);
+	assert.equal(READ_LINES_IMPL_LIMIT, 1800);
+
+	// 18 short reads totaling < 3000 lines (18 * 15 = 270 lines) do NOT trigger discovery nudge.
+	for (let i = 1; i <= READ_STREAK_DISCOVERY_LIMIT; i += 1) {
 		const res = observeToolResult(state, {
 			toolName: i % 2 === 0 ? "read" : "bash",
-			input: i % 2 === 0 ? { path: `f${i}.go` } : { command: `sed -n '${i}p' f.go` },
-			content: [{ type: "text", text: `line ${i}` }],
+			input: i % 2 === 0 ? { path: `short-${i}.go` } : { command: `sed -n '${i}p' f.go` },
+			content: [{ type: "text", text: makeLines(15, `short-${i}`) }],
 			isError: false,
 		});
 		assert.equal(res.stop, false);
 		assert.equal(res.nudge, undefined);
 	}
-	const discoveryNudge = observeToolResult(state, {
-		toolName: "bash",
-		input: { command: "cat final.go" },
-		content: [{ type: "text", text: "final" }],
+
+	// Crossing 3000 cumulative lines on call 19 triggers discovery nudge once.
+	const firstDiscovery = observeToolResult(state, {
+		toolName: "read",
+		input: { path: "big-discovery.go" },
+		content: [{ type: "text", text: makeLines(2730, "big") }],
 		isError: false,
 	});
-	assert.equal(discoveryNudge.stop, false);
-	assert.match(discoveryNudge.nudge ?? "", /18 consecutive read-only calls.*Pause and reason about your plan/);
+	assert.equal(firstDiscovery.stop, false);
+	assert.equal(
+		firstDiscovery.nudge,
+		"[tool-loop-guard] You have read 3000 lines across 19 consecutive read-only calls. Decide whether you have enough context to plan your next edit or verification step, or continue reading if specific files are still needed.",
+	);
 
-	// An edit resets the streak and lowers the limit to READ_STREAK_IMPL_LIMIT.
+	// Second discovery nudge requires another full window of 18 calls AND 3000 lines.
+	for (let i = 1; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
+		const res = observeToolResult(state, {
+			toolName: "read",
+			input: { path: `window2-${i}.go` },
+			content: [{ type: "text", text: makeLines(200, `w2-${i}`) }],
+			isError: false,
+		});
+		assert.equal(res.nudge, undefined);
+	}
+	const secondDiscovery = observeToolResult(state, {
+		toolName: "read",
+		input: { path: "window2-18.go" },
+		content: [{ type: "text", text: makeLines(200, "w2-18") }],
+		isError: false,
+	});
+	assert.equal(secondDiscovery.stop, false);
+	assert.equal(
+		secondDiscovery.nudge,
+		"[tool-loop-guard] You have read 6600 lines across 37 consecutive read-only calls. Decide whether you have enough context to plan your next edit or verification step, or continue reading if specific files are still needed.",
+	);
+
+	// An edit resets the streak and switches thresholds to 12 calls + 1800 lines.
 	observeToolResult(state, {
 		toolName: "edit",
 		input: { path: "f1.go" },
 		content: [{ type: "text", text: "ok" }],
 		isError: false,
 	});
-	for (let i = 1; i < READ_STREAK_IMPL_LIMIT; i += 1) {
+	for (let i = 1; i <= READ_STREAK_IMPL_LIMIT; i += 1) {
 		const res = observeToolResult(state, {
 			toolName: "bash",
-			input: { command: `grep -n foo f${i}.go` },
-			content: [{ type: "text", text: `match ${i}` }],
+			input: { command: `grep -n foo impl-${i}.go` },
+			content: [{ type: "text", text: makeLines(100, `impl-short-${i}`) }],
 			isError: false,
 		});
 		assert.equal(res.nudge, undefined);
 	}
 	const implNudge = observeToolResult(state, {
 		toolName: "read",
-		input: { path: "f99.go" },
-		content: [{ type: "text", text: "body 99" }],
+		input: { path: "impl-13.go" },
+		content: [{ type: "text", text: makeLines(600, "impl-big") }],
 		isError: false,
 	});
 	assert.equal(implNudge.stop, false);
-	assert.match(implNudge.nudge ?? "", /12 consecutive read-only calls/);
+	assert.equal(
+		implNudge.nudge,
+		"[tool-loop-guard] You have read 1800 lines across 13 consecutive read-only calls. Decide whether you have enough context to plan your next edit or verification step, or continue reading if specific files are still needed.",
+	);
 
-	// Next read does not re-fire immediately (cooldown until 24).
-	const afterNudge = observeToolResult(state, {
+	// Next read immediately after nudge does not re-fire.
+	const afterImplNudge = observeToolResult(state, {
 		toolName: "read",
-		input: { path: "f100.go" },
-		content: [{ type: "text", text: "body 100" }],
+		input: { path: "impl-14.go" },
+		content: [{ type: "text", text: makeLines(2000, "impl-after") }],
 		isError: false,
 	});
-	assert.equal(afterNudge.nudge, undefined);
+	assert.equal(afterImplNudge.nudge, undefined);
 });
 
 test("identical-call trip on read does not block different line ranges", async () => {

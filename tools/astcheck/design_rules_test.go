@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -348,6 +349,87 @@ func NewTask() interface{ Close() error } { return &resolverTask{f1: 1} }`,
 			}
 			if got != tt.wantFlag {
 				t.Fatalf("one-method param-bag got=%v want=%v findings=%+v", got, tt.wantFlag, rep.RuleFindings)
+			}
+		})
+	}
+}
+
+func TestDesignRules_TypeLifetimeValueJSON(t *testing.T) {
+	tests := []struct {
+		name            string
+		files           map[string]string
+		wantValue       int
+		wantJSONContain string
+	}{
+		{
+			name: "single-file-zero-method-bag-emits-value-1",
+			files: map[string]string{
+				"a.go": `package p
+type bag struct { x int }
+func Entry() int { return step1(bag{x: 1}) }
+func step1(b bag) int { return step2(b) }
+func step2(b bag) int { return b.x }
+`,
+			},
+			wantValue:       1,
+			wantJSONContain: `"value":1`,
+		},
+		{
+			name: "single-file-one-method-param-bag-emits-value-1",
+			files: map[string]string{
+				"a.go": `package p
+type paramBag struct { f1, f2, f3, f4, f5 int }
+func (b paramBag) run() int { return b.f1 + b.f2 + b.f3 + b.f4 + b.f5 }
+func Entry() int { return (paramBag{f1: 1}).run() }
+`,
+			},
+			wantValue:       1,
+			wantJSONContain: `"value":1`,
+		},
+		{
+			name: "single-file-one-shot-named-type-emits-value-1",
+			files: map[string]string{
+				"a.go": `package p
+type seenSet map[string]struct{}
+func Entry() int {
+	s := seenSet{}
+	return len(s)
+}
+`,
+			},
+			wantValue:       1,
+			wantJSONContain: `"value":1`,
+		},
+		{
+			name: "multi-file-zero-method-bag-emits-file-breadth",
+			files: map[string]string{
+				"a.go": `package p
+type bag struct { x int }
+func Entry() int { return step1(bag{x: 1}) }
+`,
+				"b.go": `package p
+func step1(b bag) int { return step2(b) }
+func step2(b bag) int { return b.x }
+`,
+			},
+			wantValue:       2,
+			wantJSONContain: `"value":2`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := analyzeFixture(t, tt.files)
+			f, found := findRule(rep.RuleFindings, "type-lifetime")
+			if !found || f.Severity != "error" || f.Value != tt.wantValue {
+				t.Fatalf("type-lifetime got=(%v, %+v) want severity=error value=%d", found, f, tt.wantValue)
+			}
+			raw, err := json.Marshal(f)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			if !strings.Contains(string(raw), tt.wantJSONContain) {
+				t.Fatalf("json %s does not contain %s", raw, tt.wantJSONContain)
 			}
 		})
 	}

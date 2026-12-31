@@ -1892,3 +1892,194 @@ test("iter8: Commit #1 combines blocking findings, Allow-Test-Edit confirmation,
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("iter12-cross-dup-timeout-falls-back-to-snapshot-while-fast-dup-and-crash-block", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/crossdup\n\ngo 1.22\n",
+		".omp-quality.json": JSON.stringify({ analysisTimeoutMs: 50 }),
+		"parent/a/a.go": "package a\nfunc Run(x int) int { return x }\n",
+		"parent/a/a_test.go": 'package a\nimport "testing"\nfunc TestRun(t *testing.T) { _ = Run(1) }\n',
+		"parent/b/b.go": "package b\nfunc Other(x int) int { return x }\n",
+	});
+	try {
+		let mode: "timeout" | "dup" | "crash" = "timeout";
+		const base = makePi();
+		const origExec = (base.pi as { exec: (cmd: string, args: string[], opts?: { cwd?: string }) => Promise<{ code: number; stdout: string; stderr: string }> }).exec;
+		(base.pi as { exec: typeof origExec }).exec = async (cmd, args, opts) => {
+			if (cmd === "astcheck" && args.includes("-diff")) {
+				if (mode === "timeout") {
+					await new Promise(resolve => setTimeout(resolve, 55));
+					return { code: -1, stdout: "", stderr: "" };
+				}
+				if (mode === "dup") {
+					return {
+						code: 0,
+						stdout: JSON.stringify({
+							before_rule_findings: [],
+							after_rule_findings: [
+								{
+									rule: "dup-code",
+									file: "a/a.go",
+									line: 2,
+									message: "duplicated sibling helper",
+									source: "astcheck:dup-code",
+									severity: "error",
+									symbol: "Run",
+									value: 95,
+								},
+							],
+						}),
+						stderr: "",
+					};
+				}
+				return { code: 2, stdout: "", stderr: "parse boom" };
+			}
+			return origExec(cmd, args, opts);
+		};
+
+		qualityGate(base.pi as never);
+		const toolCall = base.handlers.get("tool_call")!;
+		const toolResult = base.handlers.get("tool_result")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		stageRepoFile(repo, "parent/a/a.go", "package a\nfunc Run(x int) int { return x + 1 }\n");
+		stageRepoFile(
+			repo,
+			"parent/a/a_test.go",
+			'package a\nimport "testing"\nfunc TestRun(t *testing.T) { _ = Run(1) }\nfunc TestRunInc(t *testing.T) { _ = Run(2) }\n',
+		);
+
+		const timedOutRes = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'update Run'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(timedOutRes?.block ?? false, false, `expected timeout fallback, got=${JSON.stringify(timedOutRes)}`);
+		const advisoryRes = (await toolResult(
+			{ toolName: "bash", input: { command: "git commit -m 'update Run'" } },
+			ctx,
+		)) as { additionalContext?: string } | undefined;
+		assert.match(advisoryRes?.additionalContext ?? "", /cross-package dup scan under parent scoped to 1 touched package/);
+
+		mode = "dup";
+		const dupRes = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'update Run'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(dupRes?.block, true);
+		assert.match(dupRes?.reason ?? "", /\[universal\] parent: \+1 cross-package duplicate\(s\) under parent/);
+
+		mode = "crash";
+		const crashRes = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'update Run'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(crashRes?.block, true);
+		assert.match(crashRes?.reason ?? "", /\[universal\] parent: cross-package astcheck failed \(parse boom; exit=2\)/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter12-index-commit-blocks-when-unstaged-test-file-breaks-go-compile", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/idxcompile\n\ngo 1.22\n",
+		"pkg/calc.go": "package pkg\nfunc Add(a, b int) int { return a + b }\n",
+		"pkg/calc_test.go": 'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal("bad") } }\n',
+	});
+	try {
+		const { pi, handlers } = makePi();
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		stageRepoFile(repo, "pkg/calc.go", "package pkg\nfunc Add(a, b, c int) int { return a + b + c }\n");
+		// Working tree test file is updated so local `go test` passes, but omitted from the staged index.
+		writeRepoFile(
+			repo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2, 3) != 6 { t.Fatal("bad") } }\n',
+		);
+
+		const blocked = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'update Add signature'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(blocked?.block, true);
+		assert.match(blocked?.reason ?? "", /\[universal\] pkg: staged index snapshot fails to compile/);
+		assert.match(blocked?.reason ?? "", /not enough arguments in call to Add/);
+
+		stageRepoFile(
+			repo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2, 3) != 6 { t.Fatal("bad") } }\n',
+		);
+		const allowed = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'update Add signature\n\nAllow-Test-Edit: updated args'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(allowed?.block ?? false, false, `expected clean staged index to pass, got=${JSON.stringify(allowed)}`);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter12-exempts-returned-exported-type-and-shared-leaf-new-package", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/leaf\n\ngo 1.22\n",
+		"pkga/a.go": "package pkga\nfunc CallA(x int) int { return x }\n",
+		"pkga/a_test.go": 'package pkga\nimport "testing"\nfunc TestCallA(t *testing.T) { _ = CallA(1) }\n',
+		"pkgb/b.go": "package pkgb\nfunc CallB(x int) int { return x }\n",
+		"pkgb/b_test.go": 'package pkgb\nimport "testing"\nfunc TestCallB(t *testing.T) { _ = CallB(1) }\n',
+	});
+	try {
+		const leafReport = astReport({
+			functions: [{ name: "Resolve", file: "leaf.go", line: 4, cyclomatic: 4, cognitive: 4, exported: true, param_count: 1 }],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.endsWith("/leaf") && !dir.includes("quality-rev-")) {
+					return { code: 0, stdout: JSON.stringify(leafReport), stderr: "" };
+				}
+				return { code: 0, stdout: JSON.stringify(astReport()), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		const leafSrc = [
+			"package leaf",
+			"type Resolved struct { Val int }",
+			"func Resolve(x int) Resolved {",
+			"\tif x < 0 { return Resolved{Val: -x} }",
+			"\tif x == 0 { return Resolved{Val: 1} }",
+			"\treturn Resolved{Val: x}",
+			"}",
+		].join("\n") + "\n";
+		stageRepoFile(repo, "leaf/leaf.go", leafSrc);
+		stageRepoFile(repo, "leaf/leaf_test.go", 'package leaf\nimport "testing"\nfunc TestResolve(t *testing.T) { _ = Resolve(1) }\n');
+		stageRepoFile(repo, "pkga/a.go", 'package pkga\nimport "example.com/leaf/leaf"\nfunc CallA(x int) int { res := leaf.Resolve(x); return res.Val }\n');
+		stageRepoFile(repo, "pkga/a_test.go", 'package pkga\nimport "testing"\nfunc TestCallA(t *testing.T) { _ = CallA(1) }\nfunc TestCallA2(t *testing.T) { _ = CallA(2) }\n');
+		stageRepoFile(repo, "pkgb/b.go", 'package pkgb\nimport "example.com/leaf/leaf"\nfunc CallB(x int) int { res := leaf.Resolve(x); return res.Val }\n');
+		stageRepoFile(repo, "pkgb/b_test.go", 'package pkgb\nimport "testing"\nfunc TestCallB(t *testing.T) { _ = CallB(1) }\nfunc TestCallB2(t *testing.T) { _ = CallB(2) }\n');
+
+		const allowed = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'extract shared leaf package'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(allowed?.block ?? false, false, `expected shared leaf + returned type to pass, got=${JSON.stringify(allowed)}`);
+
+		stageRepoFile(repo, "leaf/leaf.go", `${leafSrc}type Orphan struct{}\n`);
+		const flagged = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'extract shared leaf package'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(flagged?.block, true);
+		assert.match(flagged?.reason ?? "", /Over-exported symbol check:.*leaf\.Orphan/);
+		assert.doesNotMatch(flagged?.reason ?? "", /leaf\.Resolved/);
+		assert.doesNotMatch(flagged?.reason ?? "", /Thin new package check/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

@@ -9,6 +9,7 @@ import {
 	makeQualityReport,
 	maxRefactorCyclomaticDelta,
 	midEditDeferredBagNames,
+	midEditDeferredRuleNames,
 	softRefactorCyclomaticDelta,
 	type QualityReport,
 	type QualitySummary,
@@ -401,10 +402,16 @@ function prodEditNotes(
 	slicingDelta: SlicingDelta | null,
 	src: string,
 ): Array<string | null> {
+	const redundantReceivers = midEditDeferredRuleNames(baseline.base, current, "redundant-receiver-param");
+	const receiverNote =
+		redundantReceivers.length > 0
+			? `NOTE ${rel}: redundant-receiver-param on ${redundantReceivers.join(", ")} — update signature and callers before commit`
+			: null;
 	return [
 		cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
 		deadPrivateNote(rel, baseline.base, current),
 		deferredBagNote(rel, baseline.base, current),
+		receiverNote,
 		...droppedRationaleNotes(rel, baseline.baseSrc, src),
 	];
 }

@@ -712,7 +712,7 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 	line := c.fset.Position(item.spec.Pos()).Line
 	if c.isOneMethodParamBag(name, fields, st) {
 		msg := fmt.Sprintf("unexported struct %s has %d fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope struct (>= 3 methods) or direct parameters", name, fields)
-		return structLifetimeFinding(item.rel, line, name, "error", msg, 1), true
+		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name)), true
 	}
 	if isExemptStructName(name) {
 		return RuleFinding{}, false
@@ -731,7 +731,7 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 	}
 	if c.isBreadthOneZeroMethod(name) {
 		msg := fmt.Sprintf("unexported 0-method struct %s has breadth-1 lifetime (constructed in 1 func and only forwarded down a single-caller chain); pass values directly or add cohesive methods", name)
-		return structLifetimeFinding(item.rel, line, name, "error", msg, 0), true
+		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name)), true
 	}
 	return RuleFinding{}, false
 }
@@ -903,6 +903,7 @@ func findOneShotNamedTypes(fset *token.FileSet, pkg *packageData) []RuleFinding 
 				Source:   "astcheck:type-lifetime",
 				Severity: "error",
 				Symbol:   name,
+				Value:    typeFileBreadth(pkg, name),
 			})
 		}
 	}
@@ -959,6 +960,16 @@ func countFuncsReferencingIdent(pkg *packageData, name string) int {
 		}
 	}
 	return count
+}
+
+func typeFileBreadth(pkg *packageData, name string) int {
+	files := 0
+	for _, pf := range pkg.prodFiles {
+		if !ast.IsGenerated(pf.file) && nodeMentionsIdent(pf.file, name) {
+			files++
+		}
+	}
+	return max(1, files)
 }
 
 func nodeMentionsIdent(root ast.Node, name string) bool {

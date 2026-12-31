@@ -10,6 +10,7 @@ import {
 	guardViolations,
 	makeQualityReport,
 	maxRefactorCyclomaticDelta,
+	midEditDeferredRuleNames,
 	parseGateMode,
 	rankAndCapAdvisories,
 	scoreRuleFinding,
@@ -942,6 +943,40 @@ test("guardViolations suppresses mid-edit fragment-file, premature-file-split, a
 		diffReports(tenGettersBase, current, { splitFileCognitive: 60 }).added_rule_findings.some(f => f.rule === "premature-file-split"),
 		true,
 	);
+});
+
+test("redundant-receiver-param-suppressed-mid-edit-but-blocks-at-commit", () => {
+	// Setup
+	const base = report({
+		functions: [fn({ file: "svc.go", name: "run", line: 10, cyclomatic: 2, cognitive: 2 })],
+	});
+	const current = report({
+		functions: [fn({ file: "svc.go", name: "run", line: 10, cyclomatic: 2, cognitive: 2 })],
+		ruleFindings: [
+			{
+				file: "svc.go",
+				line: 10,
+				rule: "redundant-receiver-param",
+				severity: "error",
+				symbol: "(*Svc).run",
+				message: 'method (*Svc).run takes param "cfg" always passed as receiver.cfg',
+				value: 1,
+			},
+		],
+	});
+
+	// Action
+	const midEditViolations = guardViolations(base, current, false);
+	const deferredNames = midEditDeferredRuleNames(base, current, "redundant-receiver-param");
+	const gateFindings = evaluateGateDelta("pkg/a", diffReports(base, current));
+
+	// Assert
+	assert.deepEqual(midEditViolations, []);
+	assert.deepEqual(deferredNames, ["(*Svc).run"]);
+	assert.equal(gateFindings.length, 1);
+	assert.equal(gateFindings[0].severity, "universal");
+	assert.equal(gateFindings[0].category, "rule");
+	assert.match(gateFindings[0].message, /redundant-receiver-param/);
 });
 
 test("guardAdvisories suppresses redundant-layer-test when one test existed in baseline and extractHighConfidenceAdvisories filters >= 80%", () => {
