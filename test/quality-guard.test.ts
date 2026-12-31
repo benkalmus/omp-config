@@ -513,3 +513,61 @@ test("emits deduplicated NOTE when a HEAD rationale comment is dropped during ed
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("iter8: +16 cyc / -39 cog stays NOTE-only while +27 cyc / -10 cog / +12 funcs emits runaway helper slicing FIX", async () => {
+	const repo = initRepo({ "pkg/a/foo.go": "package a\n" });
+	try {
+		const baseReport = astReport({
+			functions: [
+				rawFn({ file: "foo.go", name: "Big", cyclomatic: 10, cognitive: 45 }),
+			],
+		});
+		// +16 cyc / -39 cog (hardMax=20, softMax=14): 16 <= hardMax+6 (26) -> NOTE only, never FIX.
+		const normalSliceReport = astReport({
+			functions: [
+				rawFn({ file: "foo.go", name: "Big", cyclomatic: 6, cognitive: 3 }),
+				rawFn({ file: "foo.go", name: "h1", cyclomatic: 5, cognitive: 1 }),
+				rawFn({ file: "foo.go", name: "h2", cyclomatic: 5, cognitive: 1 }),
+				rawFn({ file: "foo.go", name: "h3", cyclomatic: 5, cognitive: 1 }),
+				rawFn({ file: "foo.go", name: "h4", cyclomatic: 5, cognitive: 0 }),
+			],
+		});
+		// +27 cyc / -10 cog / +12 funcs (hardMax=14, hardMax+6=20): 27 > 20 && 12 >= 10 -> FIX.
+		const runawayFns = [rawFn({ file: "foo.go", name: "Big", cyclomatic: 1, cognitive: 11 })];
+		for (let i = 1; i <= 12; i++) {
+			runawayFns.push(rawFn({ file: "foo.go", name: `h${i}`, cyclomatic: 3, cognitive: 2 }));
+		}
+		const runawayReport = astReport({ functions: runawayFns });
+
+		let mode: "normal" | "runaway" = "normal";
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) return { code: 0, stdout: JSON.stringify(baseReport), stderr: "" };
+				return { code: 0, stdout: JSON.stringify(mode === "normal" ? normalSliceReport : runawayReport), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+
+		const normalRes = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(normalRes?.additionalContext ?? "", /NOTE pkg\/a\/foo\.go: total_cyclomatic grew \+16 vs HEAD/);
+		assert.doesNotMatch(normalRes?.additionalContext ?? "", /FIX pkg\/a\/foo\.go/);
+
+		mode = "runaway";
+		const runawayRes = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/foo.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string };
+		assert.match(
+			runawayRes?.additionalContext ?? "",
+			/FIX pkg\/a\/foo\.go.*runaway helper slicing: total_cyclomatic grew \+27 \(\+12 funcs vs commit hard max \+14\)/,
+		);
+		assert.doesNotMatch(runawayRes?.additionalContext ?? "", /NOTE pkg\/a\/foo\.go: total_cyclomatic grew \+27/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

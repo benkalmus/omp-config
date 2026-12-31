@@ -180,26 +180,26 @@ function resolveModuleSpecifier(specifier, fromFile, dir, fileSet, config) {
   return null;
 }
 
-class ModuleInfo {
-  constructor(file, relFile, sourceText, sourceFile) {
-    this.file = file;
-    this.relFile = relFile;
-    this.sourceText = sourceText;
-    this.sourceFile = sourceFile;
-    this.declarations = []; // { name, kind, node, qualified, exported }
-    this.exportNames = new Set(); // exported external names
-    this.localToExported = new Map(); // local name -> exported name
-    this.exportStars = []; // module specifiers
-    this.exportEquals = null;
-    this.imports = []; // { local, specifier, imported, namespace, isDefault, isNamespace }
-    this.moduleExportsObject = false;
-    this.issuesGenerated = false;
-  }
+function createModuleInfo(file, relFile, sourceText, sourceFile) {
+  return {
+    file,
+    relFile,
+    sourceText,
+    sourceFile,
+    declarations: [], // { name, kind, node, qualified, exported }
+    exportNames: new Set(), // exported external names
+    localToExported: new Map(), // local name -> exported name
+    exportStars: [], // module specifiers
+    exportEquals: null,
+    imports: [], // { local, specifier, imported, namespace, isDefault, isNamespace }
+    moduleExportsObject: false,
+    issuesGenerated: false,
+  };
+}
 
-  hasExportBoundary() {
-    return this.exportNames.size > 0 || this.moduleExportsObject ||
-      this.exportStars.length > 0 || this.localToExported.size > 0;
-  }
+function hasExportBoundary(mod) {
+  return mod.exportNames.size > 0 || mod.moduleExportsObject ||
+    mod.exportStars.length > 0 || mod.localToExported.size > 0;
 }
 
 function isFunctionLike(node) {
@@ -463,7 +463,7 @@ function markModifierExports(mod) {
 }
 
 function collectModule(file, relFile, sourceText, sourceFile) {
-  const mod = new ModuleInfo(file, relFile, sourceText, sourceFile);
+  const mod = createModuleInfo(file, relFile, sourceText, sourceFile);
   const sf = sourceFile;
   for (const statement of sf.statements) visitTopStatement(mod, statement);
   addRequireImports(mod, sf);
@@ -926,7 +926,7 @@ function declarationIsExported(mod, decl, opts) {
   }
   if (isDeclarationExported(decl.node)) return true;
   if (mod.localToExported.has(name)) return true;
-  if (!mod.hasExportBoundary() && (isJsFile(mod.relFile) || opts.underscorePrivate)) {
+  if (!hasExportBoundary(mod) && (isJsFile(mod.relFile) || opts.underscorePrivate)) {
     return !name.startsWith("_");
   }
   return false;
@@ -1849,7 +1849,7 @@ function evalTsInterfaceNode(n, sf, file, implMethodSets) {
   return evalTsPropCap(file, line, name, exported, props);
 }
 
-const TS_PARAM_BAG_MIN_FIELDS = 7;
+const TS_PARAM_BAG_MIN_FIELDS = 4;
 
 function collectTypeRefNamesInNode(typeNode, out) {
   if (!typeNode) return;
@@ -2651,7 +2651,7 @@ function indexModReExportsTarget(indexMod, targetFile, corpus) {
 
 function isTsPrivateOnlyFile(mod, indexByDir, corpus) {
   if (mod.declarations.some((d) => TS_TYPE_DECL_KINDS.has(d.kind))) return false;
-  if (!mod.hasExportBoundary()) return true;
+  if (!hasExportBoundary(mod)) return true;
   if (mod.exportNames.size > 0 && [...mod.exportNames].every((n) => n.startsWith("_"))) return true;
   const dirKey = path.posix.dirname(mod.relFile);
   const idxMod = indexByDir.get(dirKey) || indexByDir.get(".");

@@ -174,7 +174,10 @@ test("resolves repo root for git -C, leading cd, and subdirectory cwd", async ()
 		)) as { block?: boolean; reason?: string };
 		assert.equal(cBlock?.block, true);
 		assert.match(cBlock?.reason ?? "", /pkg\/a: \+1 new suppression directive/);
-		assert.match(cBlock?.reason ?? "", /Fix the findings above and retry git commit\./);
+		assert.match(
+			cBlock?.reason ?? "",
+			/Fix the blocking findings above and retry git commit \(headless mode: do not stop or ask the user for confirmation; resolve autonomously and commit now\)\./,
+		);
 		assert.doesNotMatch(cBlock?.reason ?? "", /\/gate advisory/);
 
 		const uiBlock = (await toolCall(
@@ -1664,6 +1667,91 @@ test("dropped-rationale-comment pauses once at [83%], allows retry or Allow-Comm
 		);
 		assert.equal(moved, undefined);
 	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter8: Commit #1 combines blocking findings, Allow-Test-Edit confirmation, separate non-blocking advisories, and headless remaining time", async () => {
+	const baseTest = [
+		"package a",
+		'import "testing"',
+		"func TestRun(t *testing.T) {",
+		"\ttests := []struct{ name string; want int }{",
+		'\t\t{ name: "keep-row", want: 1 },',
+		"\t}",
+		"\t_ = tests",
+		"}",
+	].join("\n") + "\n";
+	const editedTest = [
+		"package a",
+		'import "testing"',
+		"func TestRun(t *testing.T) {",
+		"\ttests := []struct{ name string; want int }{",
+		'\t\t{ name: "keep-row", want: 2 },',
+		"\t}",
+		"\t_ = tests",
+		"}",
+	].join("\n") + "\n";
+	const repo = initRepo({
+		"pkg/a/a.go": "package a\nfunc Run() int { return 1 }\n",
+		"pkg/a/a_test.go": baseTest,
+	});
+	const prevMaxTime = process.env.OMP_WRAPUP_MAX_TIME_SEC;
+	process.env.OMP_WRAPUP_MAX_TIME_SEC = "900";
+	try {
+		const baseReport = astReport({
+			functions: [{ name: "Run", file: "a.go", line: 2, cyclomatic: 1, cognitive: 0, exported: true, param_count: 0 }],
+		});
+		const afterReport = astReport({
+			functions: [{ name: "Run", file: "a.go", line: 2, cyclomatic: 1, cognitive: 0, exported: true, param_count: 0 }],
+			nolints: [{ file: "a.go", line: 2, text: "//nolint:gocyclo" }],
+			rule_findings: [
+				{
+					rule: "dup-code",
+					file: "a.go",
+					line: 2,
+					message: "similar helper bodies",
+					source: "astcheck:dup-code",
+					severity: "advisory",
+					symbol: "Run",
+					value: 75,
+				},
+			],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const payload = dir.includes("quality-rev-") ? baseReport : afterReport;
+				return { code: 0, stdout: JSON.stringify(payload), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const toolCall = handlers.get("tool_call")!;
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		stageRepoFile(repo, "pkg/a/a.go", "package a\n//nolint:gocyclo\nfunc Run() int { return 2 }\n");
+		stageRepoFile(repo, "pkg/a/a_test.go", editedTest);
+
+		const block = (await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor: update Run'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		const reason = block?.reason ?? "";
+		assert.equal(block?.block, true);
+		assert.match(reason, /^\[quality-gate\] Blocked git commit in "strict" mode:/);
+		assert.match(reason, /\[universal\] pkg\/a: \+1 new suppression directive/);
+		assert.match(reason, /Allow-Test-Edit:/);
+		assert.match(reason, /Non-blocking advisories \(informational only — do NOT block git commit\):/);
+		assert.match(reason, /\[advisory\] pkg\/a:/);
+		assert.match(reason, /\(\d+s of 900s remaining\) \(headless mode: do not stop or ask the user for confirmation; resolve autonomously and commit now\)\./);
+		// Blocking section must appear BEFORE Non-blocking advisories section.
+		assert.ok(
+			reason.indexOf("[universal]") < reason.indexOf("Non-blocking advisories"),
+			`expected [universal] before Non-blocking advisories:\n${reason}`,
+		);
+	} finally {
+		if (prevMaxTime === undefined) delete process.env.OMP_WRAPUP_MAX_TIME_SEC;
+		else process.env.OMP_WRAPUP_MAX_TIME_SEC = prevMaxTime;
 		rmSync(repo, { recursive: true, force: true });
 	}
 });

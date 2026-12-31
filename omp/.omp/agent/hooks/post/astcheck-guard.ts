@@ -22,6 +22,13 @@ const EDIT_OPEN_PREFIX = "@" + "@:open ";
 interface FileComplexityTotals {
 	cyc: number;
 	cog: number;
+	funcs: number;
+}
+
+interface SlicingDelta {
+	cycDelta: number;
+	cogDelta: number;
+	funcDelta: number;
 }
 
 interface BaselineResult {
@@ -292,8 +299,12 @@ function seedUnitFileTotals(report: QualityReport): Map<string, FileComplexityTo
 	const totals = new Map<string, FileComplexityTotals>();
 	for (const fn of report.functions) {
 		const file = basename(fn.file);
-		const prev = totals.get(file) ?? { cyc: 0, cog: 0 };
-		totals.set(file, { cyc: prev.cyc + fn.cyclomatic, cog: prev.cog + fn.cognitive });
+		const prev = totals.get(file) ?? { cyc: 0, cog: 0, funcs: 0 };
+		totals.set(file, {
+			cyc: prev.cyc + fn.cyclomatic,
+			cog: prev.cog + fn.cognitive,
+			funcs: prev.funcs + 1,
+		});
 	}
 	return totals;
 }
@@ -303,7 +314,7 @@ function computeSlicingDelta(
 	current: QualityReport,
 	targetBase: string,
 	unitLiveFiles: Map<string, Map<string, FileComplexityTotals>>,
-): { cycDelta: number; cogDelta: number } | null {
+): SlicingDelta | null {
 	if (baseline.unitCacheKey && baseline.unitReport) {
 		let liveFiles = unitLiveFiles.get(baseline.unitCacheKey);
 		if (!liveFiles) {
@@ -313,23 +324,47 @@ function computeSlicingDelta(
 		liveFiles.set(targetBase, {
 			cyc: current.summary.totalCyclomatic,
 			cog: current.summary.totalCognitive,
+			funcs: current.summary.funcCount,
 		});
 		let liveCyc = 0;
 		let liveCog = 0;
+		let liveFuncs = 0;
 		for (const totals of liveFiles.values()) {
 			liveCyc += totals.cyc;
 			liveCog += totals.cog;
+			liveFuncs += totals.funcs;
 		}
 		return {
 			cycDelta: liveCyc - baseline.unitReport.summary.totalCyclomatic,
 			cogDelta: liveCog - baseline.unitReport.summary.totalCognitive,
+			funcDelta: liveFuncs - baseline.unitReport.summary.funcCount,
 		};
 	}
 	if (!baseline.base) return null;
 	return {
 		cycDelta: current.summary.totalCyclomatic - baseline.base.summary.totalCyclomatic,
 		cogDelta: current.summary.totalCognitive - baseline.base.summary.totalCognitive,
+		funcDelta: current.summary.funcCount - baseline.base.summary.funcCount,
 	};
+}
+
+function runawaySlicingViolation(slicingDelta: SlicingDelta | null): string | null {
+	if (!slicingDelta || slicingDelta.cogDelta > 0 || slicingDelta.funcDelta < 10) return null;
+	const hardMax = maxRefactorCyclomaticDelta(slicingDelta.cogDelta);
+	if (slicingDelta.cycDelta <= hardMax + 6) return null;
+	return `runaway helper slicing: total_cyclomatic grew +${slicingDelta.cycDelta} (+${slicingDelta.funcDelta} funcs vs commit hard max +${hardMax}); unify shared logic into ONE shared helper/scope across callers instead of per-caller helper chains`;
+}
+
+function collectGuardViolations(
+	base: QualityReport | null,
+	current: QualityReport,
+	isTestFile: boolean,
+	slicingDelta: SlicingDelta | null,
+): string[] {
+	const violations = guardViolations(base, current, isTestFile);
+	const runaway = runawaySlicingViolation(slicingDelta);
+	if (runaway) violations.push(runaway);
+	return violations;
 }
 
 function droppedRationaleNotes(rel: string, baseSrc: string | undefined, src: string): string[] {
@@ -344,11 +379,9 @@ function prodEditNotes(
 	rel: string,
 	baseline: BaselineResult,
 	current: QualityReport,
-	targetBase: string,
+	slicingDelta: SlicingDelta | null,
 	src: string,
-	unitLiveFiles: Map<string, Map<string, FileComplexityTotals>>,
 ): Array<string | null> {
-	const slicingDelta = computeSlicingDelta(baseline, current, targetBase, unitLiveFiles);
 	return [
 		cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
 		deadPrivateNote(rel, baseline.base, current),
@@ -377,7 +410,8 @@ async function processEditedPath(
 	const isTestFile = adapter.isTestFile(targetBase);
 	const src = readFileSync(realAbs, "utf8");
 	const parts: string[] = [];
-	const violations = guardViolations(baseline.base, current, isTestFile);
+	const slicingDelta = isTestFile ? null : computeSlicingDelta(baseline, current, targetBase, unitLiveFiles);
+	const violations = collectGuardViolations(baseline.base, current, isTestFile, slicingDelta);
 	if (violations.length > 0) {
 		parts.push(violationNote(rel, current.summary, violations, isTestFile ? "" : prodLineInfo(baseline, src)));
 	}
@@ -385,7 +419,7 @@ async function processEditedPath(
 	const advisoryNote = advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null;
 	const extraNotes = isTestFile
 		? [testCaseNote(rel, baseline.baseSrc, src)]
-		: prodEditNotes(rel, baseline, current, targetBase, src, unitLiveFiles);
+		: prodEditNotes(rel, baseline, current, slicingDelta, src);
 	recordUnseenNotes(parts, [advisoryNote, ...extraNotes], emittedNotes);
 	return parts.length > 0 ? parts.join("\n- ") : null;
 }
@@ -394,9 +428,9 @@ function cyclomaticSlicingNote(
 	rel: string,
 	base: QualityReport | null,
 	current: QualityReport,
-	slicingDelta: { cycDelta: number; cogDelta: number } | null,
+	slicingDelta: SlicingDelta | null,
 ): string | null {
-	if (!slicingDelta || slicingDelta.cogDelta >= 0) return null;
+	if (!slicingDelta || slicingDelta.cogDelta >= 0 || runawaySlicingViolation(slicingDelta)) return null;
 	const { cycDelta, cogDelta } = slicingDelta;
 	const softMax = softRefactorCyclomaticDelta(cogDelta);
 	if (cycDelta <= softMax) return null;

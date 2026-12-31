@@ -261,15 +261,27 @@ func TestDesignRules_OneMethodParamBag(t *testing.T) {
 		wantFlag bool
 	}{
 		{
-			name: "flags-9-field-param-bag-with-build-and-internal-helper",
+			name: "flags-5-field-param-bag-with-build-and-internal-helper",
 			src: `package p
-type algoliaRetrievalSourceSetup struct {
-	f1, f2, f3, f4, f5, f6, f7, f8, f9 int
+type recommendSourceFactory struct {
+	f1, f2, f3, f4, f5 int
 }
-func (s algoliaRetrievalSourceSetup) objectIDs() int { return s.f1 + s.f2 }
-func (s algoliaRetrievalSourceSetup) build() int { return s.objectIDs() + s.f3 + s.f4 + s.f5 + s.f6 + s.f7 + s.f8 + s.f9 }
-func Entry() int { return (algoliaRetrievalSourceSetup{f1: 1}).build() }`,
+func (s recommendSourceFactory) objectIDs() int { return s.f1 + s.f2 }
+func (s recommendSourceFactory) build() int { return s.objectIDs() + s.f3 + s.f4 + s.f5 }
+func Entry() int { return (recommendSourceFactory{f1: 1}).build() }`,
 			wantFlag: true,
+		},
+		{
+			name: "allows-5-field-stateful-struct-with-mutex",
+			src: `package p
+import "sync"
+type guardedCache struct {
+	mu sync.Mutex
+	f1, f2, f3, f4 int
+}
+func (c *guardedCache) load() int { c.mu.Lock(); defer c.mu.Unlock(); return c.f1 + c.f2 + c.f3 + c.f4 }
+func Entry() int { c := &guardedCache{f1: 1}; return c.load() }`,
+			wantFlag: false,
 		},
 		{
 			name: "allows-10-field-cohesive-scope-struct-with-3-external-methods",

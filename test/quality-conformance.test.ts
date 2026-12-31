@@ -1419,7 +1419,7 @@ test("iter6 cross-language conformance: 2-caller 2-func cog=5 shared file is exe
 	}
 });
 
-test("iter7 conformance #27: 1-method >=7-field parameter-bag struct/class fires type-lifetime error while 3-method cohesive scope passes across Go, Python, and TypeScript", async () => {
+test("iter8 conformance #27: 1-method >=4-field parameter-bag struct/class fires type-lifetime error while 3-method cohesive scope passes across Go, Python, and TypeScript", async () => {
 	const langs = [
 		{
 			id: "go",
@@ -1427,12 +1427,12 @@ test("iter7 conformance #27: 1-method >=7-field parameter-bag struct/class fires
 			badFiles: {
 				"setup.go": [
 					"package p",
-					"type algoliaRetrievalSourceSetup struct {",
-					"\tf1, f2, f3, f4, f5, f6, f7, f8, f9 int",
+					"type recommendSourceFactory struct {",
+					"\tf1, f2, f3, f4, f5 int",
 					"}",
-					"func (s algoliaRetrievalSourceSetup) objectIDs() int { return s.f1 + s.f2 }",
-					"func (s algoliaRetrievalSourceSetup) build() int { return s.objectIDs() + s.f3 + s.f4 + s.f5 + s.f6 + s.f7 + s.f8 + s.f9 }",
-					"func Entry() int { return (algoliaRetrievalSourceSetup{f1: 1}).build() }",
+					"func (s recommendSourceFactory) objectIDs() int { return s.f1 + s.f2 }",
+					"func (s recommendSourceFactory) build() int { return s.objectIDs() + s.f3 + s.f4 + s.f5 }",
+					"func Entry() int { return (recommendSourceFactory{f1: 1}).build() }",
 				].join("\n"),
 			},
 			goodFiles: {
@@ -1456,22 +1456,18 @@ test("iter7 conformance #27: 1-method >=7-field parameter-bag struct/class fires
 			adapter: pythonAdapter,
 			badFiles: {
 				"setup.py": [
-					"class _AlgoliaSourceSetup:",
+					"class _RecommendSourceFactory:",
 					"    f1: int",
 					"    f2: int",
 					"    f3: int",
 					"    f4: int",
 					"    f5: int",
-					"    f6: int",
-					"    f7: int",
-					"    f8: int",
-					"    f9: int",
 					"    def _object_ids(self) -> int:",
 					"        return self.f1 + self.f2",
 					"    def build(self) -> int:",
-					"        return self._object_ids() + self.f3 + self.f4 + self.f5 + self.f6 + self.f7 + self.f8 + self.f9",
+					"        return self._object_ids() + self.f3 + self.f4 + self.f5",
 					"def entry() -> int:",
-					"    return _AlgoliaSourceSetup().build()",
+					"    return _RecommendSourceFactory().build()",
 				].join("\n"),
 			},
 			goodFiles: {
@@ -1504,12 +1500,12 @@ test("iter7 conformance #27: 1-method >=7-field parameter-bag struct/class fires
 			adapter: tsAdapter,
 			badFiles: {
 				"setup.ts": [
-					"class AlgoliaSourceSetup {",
-					"\tf1 = 0; f2 = 0; f3 = 0; f4 = 0; f5 = 0; f6 = 0; f7 = 0; f8 = 0; f9 = 0;",
+					"class RecommendSourceFactory {",
+					"\tf1 = 0; f2 = 0; f3 = 0; f4 = 0; f5 = 0;",
 					"\tobjectIDs(): number { return this.f1 + this.f2; }",
-					"\tbuild(): number { return this.objectIDs() + this.f3 + this.f4 + this.f5 + this.f6 + this.f7 + this.f8 + this.f9; }",
+					"\tbuild(): number { return this.objectIDs() + this.f3 + this.f4 + this.f5; }",
 					"}",
-					"export function entry(): number { return new AlgoliaSourceSetup().build(); }",
+					"export function entry(): number { return new RecommendSourceFactory().build(); }",
 				].join("\n"),
 			},
 			goodFiles: {
@@ -1538,7 +1534,7 @@ test("iter7 conformance #27: 1-method >=7-field parameter-bag struct/class fires
 			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dirBad, "astcheck", args) });
 			const repBad = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirBad, cwd: dirBad, shallow: true });
 			const hitBad = repBad.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "error" && f.value === 1);
-			assert.ok(hitBad, `${lang.id}: expected 1-method >=7-field param-bag type-lifetime error, got ${JSON.stringify(repBad.ruleFindings)}`);
+			assert.ok(hitBad, `${lang.id}: expected 1-method >=4-field param-bag type-lifetime error, got ${JSON.stringify(repBad.ruleFindings)}`);
 
 			const repGood = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirGood, cwd: dirGood, shallow: true });
 			const hitGood = repGood.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "error");

@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	paramBagMinFields        = 7
+	paramBagMinFields        = 4
 	privateStructAmberFields = 9
 	privateStructRedFields   = 10
 	publicStructAmberFields  = 13
@@ -631,11 +631,49 @@ func (c structLifetimeChecker) hasInterfaceOrExportedMethod(mset map[string]bool
 	return false
 }
 
-func (c structLifetimeChecker) isOneMethodParamBag(name string, fields int) bool {
-	if ast.IsExported(name) || fields < paramBagMinFields {
+func isConcurrencyType(expr ast.Expr) bool {
+	for {
+		star, ok := expr.(*ast.StarExpr)
+		if !ok {
+			break
+		}
+		expr = star.X
+	}
+	if _, ok := expr.(*ast.ChanType); ok {
+		return true
+	}
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
 		return false
 	}
-	if c.pkg.paramTypeRefs[name] > 0 || c.pkg.resultTypeRefs[name] > 0 || c.pkg.fieldTypeRefs[name] > 0 {
+	id, ok := sel.X.(*ast.Ident)
+	return ok && (id.Name == "sync" || id.Name == "atomic")
+}
+
+func hasConcurrencyField(st *ast.StructType) bool {
+	if st.Fields == nil {
+		return false
+	}
+	for _, f := range st.Fields.List {
+		if isConcurrencyType(f.Type) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c structLifetimeChecker) hasTypeRefs(name string) bool {
+	return c.pkg.paramTypeRefs[name] > 0 ||
+		c.pkg.resultTypeRefs[name] > 0 ||
+		c.pkg.fieldTypeRefs[name] > 0 ||
+		c.pkg.varTypeRefs[name] > 0
+}
+
+func (c structLifetimeChecker) isOneMethodParamBag(name string, fields int, st *ast.StructType) bool {
+	if ast.IsExported(name) || fields < paramBagMinFields || c.hasTypeRefs(name) {
+		return false
+	}
+	if len(c.constructions[name]) == 0 || hasConcurrencyField(st) {
 		return false
 	}
 	mset := c.methodsByType[name]
@@ -680,7 +718,7 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 		msg := fmt.Sprintf("%s struct %s has %d fields (max %d); split cohesive concerns", scope, name, fields, red)
 		return structLifetimeFinding(item.rel, line, name, "error", msg, fields), true
 	}
-	if c.isOneMethodParamBag(name, fields) {
+	if c.isOneMethodParamBag(name, fields, st) {
 		msg := fmt.Sprintf("unexported struct %s has %d fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope struct (>= 3 methods) or direct parameters", name, fields)
 		return structLifetimeFinding(item.rel, line, name, "error", msg, 1), true
 	}

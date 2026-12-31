@@ -974,7 +974,7 @@ def _py_ann_assign_fields(node: ast.ClassDef) -> list[tuple[str, ast.expr]]:
     ]
 
 
-_PY_PARAM_BAG_MIN_FIELDS = 7
+_PY_PARAM_BAG_MIN_FIELDS = 4
 
 
 def _py_init_self_fields(fn: ast.FunctionDef) -> set[str]:
@@ -1383,35 +1383,35 @@ def _py_stmt_owner(stmt: ast.stmt) -> str:
     return "module"
 
 
-class _PyStrScanner:
-    def __init__(self, rel: str, source: str, doc_ids: set[int], limits: tuple[int, int, int, int]) -> None:
-        self.rel = rel
-        self.source = source
-        self.doc_ids = doc_ids
-        self.limits = limits
-        self.out: list[dict[str, object]] = []
-
-    def walk(self, node: ast.AST, owner: str) -> None:
-        if isinstance(node, ast.JoinedStr):
-            seg = ast.get_source_segment(self.source, node) or ""
-            if hit := _py_eval_str_size(self.rel, node.lineno, owner, seg, self.limits):
-                self.out.append(hit)
-            return
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in self.doc_ids:
-            if hit := _py_eval_str_size(self.rel, node.lineno, owner, node.value, self.limits):
-                self.out.append(hit)
-            return
-        for child in ast.iter_child_nodes(node):
-            self.walk(child, owner)
+def _py_walk_file_strings(
+    node: ast.AST,
+    owner: str,
+    rel: str,
+    source: str,
+    doc_ids: set[int],
+    limits: tuple[int, int, int, int],
+) -> list[dict[str, object]]:
+    if isinstance(node, ast.JoinedStr):
+        seg = ast.get_source_segment(source, node) or ""
+        hit = _py_eval_str_size(rel, node.lineno, owner, seg, limits)
+        return [hit] if hit else []
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
+        hit = _py_eval_str_size(rel, node.lineno, owner, node.value, limits)
+        return [hit] if hit else []
+    out: list[dict[str, object]] = []
+    for child in ast.iter_child_nodes(node):
+        out.extend(_py_walk_file_strings(child, owner, rel, source, doc_ids, limits))
+    return out
 
 
 def _py_scan_file_strings(rel: str, tree: ast.AST, source: str, limits: tuple[int, int, int, int]) -> list[dict[str, object]]:
-    scanner = _PyStrScanner(rel, source, _py_docstring_ids(tree), limits)
+    doc_ids = _py_docstring_ids(tree)
     stmts = tree.body if isinstance(tree, ast.Module) else [tree]
+    out: list[dict[str, object]] = []
     for stmt in stmts:
         owner = _py_stmt_owner(stmt) if isinstance(stmt, ast.stmt) else "module"
-        scanner.walk(stmt, owner)
-    return scanner.out
+        out.extend(_py_walk_file_strings(stmt, owner, rel, source, doc_ids, limits))
+    return out
 
 
 def _py_collect_large_string_literals(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
@@ -2391,7 +2391,7 @@ def _gather_file(corpus: Corpus, path: Path, callers: list[int], adjacency: list
         if info.path == path:
             result["functions"].append(_function_metric(corpus, info, path, rel, callers, adjacency))
     all_names = corpus.all_markers.get(path)
-    result["dead_private"] = _dead_private(corpus, path, rel, reference_counts, all_names)
+    result["dead_private"] = _collect_dead_private(corpus.trees[path].body, None, corpus.modules[path], rel, reference_counts, all_names)
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
             result["single_use_candidates"].append((path, node))
@@ -2680,46 +2680,43 @@ def _is_exported(bare: str, all_names: set[str] | None) -> bool:
     return not bare.startswith("_")
 
 
-class _DeadPrivateFinder:
-    def __init__(self, corpus: Corpus, path: Path, rel: str,
-                 reference_counts: dict[tuple[str, str], int], all_names: set[str] | None) -> None:
-        self.module = corpus.modules[path]
-        self.rel = rel
-        self.reference_counts = reference_counts
-        self.all_names = all_names
-        self.dead: list[dict[str, Any]] = []
-
-    def consider(self, node: ast.FunctionDef | ast.AsyncFunctionDef, qualified: str, in_class: str | None) -> None:
-        bare = node.name
-        if not is_private(bare):
-            return
-        if node.decorator_list:
-            return
-        if self.all_names is not None and bare in self.all_names:
-            return
-        key = ("func", f"{self.module}:{in_class}:{bare}") if in_class is not None else ("symbol", f"{self.module}:{bare}")
-        if self.reference_counts.get(key, 0) > 0:
-            return
-        self.dead.append({"file": self.rel, "line": node.lineno, "name": qualified})
-
-    def visit_body(self, body: list[ast.stmt], class_name: str | None) -> None:
-        for node in body:
-            if isinstance(node, ast.ClassDef):
-                scoped = f"{class_name}.{node.name}" if class_name else node.name
-                self.visit_body(node.body, scoped)
-                continue
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if class_name is None:
-                    self.consider(node, node.name, None)
-                else:
-                    self.consider(node, f"{class_name}.{node.name}", class_name)
+def _is_dead_private_func(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    module: str,
+    in_class: str | None,
+    reference_counts: dict[tuple[str, str], int],
+    all_names: set[str] | None,
+) -> bool:
+    bare = node.name
+    if not is_private(bare) or node.decorator_list:
+        return False
+    if all_names is not None and bare in all_names:
+        return False
+    key = ("func", f"{module}:{in_class}:{bare}") if in_class is not None else ("symbol", f"{module}:{bare}")
+    return reference_counts.get(key, 0) == 0
 
 
-def _dead_private(corpus: Corpus, path: Path, rel: str, reference_counts: dict[tuple[str, str], int],
-                  all_names: set[str] | None) -> list[dict[str, Any]]:
-    finder = _DeadPrivateFinder(corpus, path, rel, reference_counts, all_names)
-    finder.visit_body(corpus.trees[path].body, None)
-    return finder.dead
+def _collect_dead_private(
+    body: list[ast.stmt],
+    class_name: str | None,
+    module: str,
+    rel: str,
+    reference_counts: dict[tuple[str, str], int],
+    all_names: set[str] | None,
+) -> list[dict[str, Any]]:
+    dead: list[dict[str, Any]] = []
+    for node in body:
+        if isinstance(node, ast.ClassDef):
+            scoped = f"{class_name}.{node.name}" if class_name else node.name
+            dead.extend(_collect_dead_private(node.body, scoped, module, rel, reference_counts, all_names))
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if _is_dead_private_func(node, module, class_name, reference_counts, all_names):
+                qualified = node.name if class_name is None else f"{class_name}.{node.name}"
+                dead.append({"file": rel, "line": node.lineno, "name": qualified})
+    return dead
+
+
 
 
 class _SingleUseCounters:

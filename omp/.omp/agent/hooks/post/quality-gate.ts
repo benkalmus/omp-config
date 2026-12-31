@@ -51,6 +51,7 @@ import {
 	type SnapshotResult,
 	type UnitSnapshotSpec,
 } from "../lib/snapshot.ts";
+import { parseWallBudgetSec } from "./budget-wrapup.ts";
 
 export { extractScopedAddPaths, isGitCommitCommand, resolveTargetDir, usesStagedIndex };
 
@@ -1150,11 +1151,59 @@ async function collectCommitGateFindings(
 	};
 }
 
-function formatGateBlock(mode: GateMode, ctx: { hasUI: boolean }, summary: string, hints: string): string {
+function isBlockingFinding(mode: GateMode, finding: GateFinding): boolean {
+	if (mode === "refactor") return finding.severity !== "advisory";
+	return mode === "strict" && finding.severity === "universal";
+}
+
+function partitionFindings(
+	mode: GateMode,
+	findings: GateFinding[],
+): { blocking: GateFinding[]; advisory: GateFinding[] } {
+	const blocking: GateFinding[] = [];
+	const advisory: GateFinding[] = [];
+	for (const f of findings) {
+		if (isBlockingFinding(mode, f)) blocking.push(f);
+		else advisory.push(f);
+	}
+	return { blocking, advisory };
+}
+
+function formatHeadlessRetryFooter(sessionStartedAtMs: number): string {
+	const wallBudgetSec = parseWallBudgetSec();
+	const remNote = wallBudgetSec > 0
+		? ` (${Math.max(0, Math.round(wallBudgetSec - (Date.now() - sessionStartedAtMs) / 1000))}s of ${wallBudgetSec}s remaining)`
+		: "";
+	return `Fix the blocking findings above and retry git commit${remNote} (headless mode: do not stop or ask the user for confirmation; resolve autonomously and commit now).`;
+}
+
+function formatGateBlock(
+	mode: GateMode,
+	ctx: { hasUI: boolean },
+	parts: { blockingSummary: string; advisorySummary: string; pauseBlock: string; hints: string },
+	sessionStartedAtMs: number,
+): string {
+	const sections = [`${GATE_TAG} Blocked git commit in "${mode}" mode:`, parts.blockingSummary];
+	if (parts.pauseBlock) sections.push(parts.pauseBlock);
+	if (parts.advisorySummary) {
+		sections.push(
+			`Non-blocking advisories (informational only — do NOT block git commit):\n${parts.advisorySummary}`,
+		);
+	}
 	const tail = ctx.hasUI
 		? `Fix the findings above or run "/gate advisory" to downgrade to non-blocking warnings.`
-		: `Fix the findings above and retry git commit.`;
-	return `${GATE_TAG} Blocked git commit in "${mode}" mode:\n${summary}${hints}\n${tail}`;
+		: formatHeadlessRetryFooter(sessionStartedAtMs);
+	return `${sections.join("\n")}${parts.hints}\n${tail}`;
+}
+
+function formatPauseBlock(
+	ctx: { hasUI: boolean },
+	combinedPause: string,
+	hints: string,
+	sessionStartedAtMs: number,
+): string {
+	if (ctx.hasUI) return `${combinedPause}${hints}`;
+	return `${combinedPause}${hints}\n${formatHeadlessRetryFooter(sessionStartedAtMs)}`;
 }
 
 async function readAmendHeadMessage(pi: ExtensionAPI, repoRoot: string, baseRev: string): Promise<string> {
@@ -1204,6 +1253,7 @@ async function resolveCommitContext(
 export default function qualityGate(pi: ExtensionAPI): void {
 	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE || process.env.OMP_GO_GATE_MODE || "") ?? "strict";
 	let pendingAdvisory: string | null = null;
+	let sessionStartedAtMs = Date.now();
 	const reviewedAdvisoryKeys = new Set<string>();
 	const sessionBaseByRepo = new Map<string, string>();
 
@@ -1227,6 +1277,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async () => {
 		pendingAdvisory = null;
+		sessionStartedAtMs = Date.now();
 		reviewedAdvisoryKeys.clear();
 		sessionBaseByRepo.clear();
 	});
@@ -1243,18 +1294,29 @@ export default function qualityGate(pi: ExtensionAPI): void {
 
 		const { findings, reports, crossAdvisories } = collected;
 		const hints = formatCommitHints(reports);
-		const summary = formatFindings(findings);
+		const pauseReason = mode !== "advisory" ? await checkCommitConfirmations(pi, scope, listed, reports) : null;
+		const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, reports, crossAdvisories);
+		const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
 		if (shouldBlock(mode, findings)) {
-			return { block: true, reason: formatGateBlock(mode, ctx, summary, hints) };
+			const { blocking, advisory } = partitionFindings(mode, findings);
+			const reason = formatGateBlock(
+				mode,
+				ctx,
+				{
+					blockingSummary: formatFindings(blocking),
+					advisorySummary: advisory.length > 0 ? formatFindings(advisory) : "",
+					pauseBlock: combinedPause,
+					hints,
+				},
+				sessionStartedAtMs,
+			);
+			return { block: true, reason };
 		}
-		if (mode !== "advisory") {
-			const pauseReason = await checkCommitConfirmations(pi, scope, listed, reports);
-			const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, reports, crossAdvisories);
-			const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
-			if (combinedPause) return { block: true, reason: `${combinedPause}${hints}` };
+		if (combinedPause) {
+			return { block: true, reason: formatPauseBlock(ctx, combinedPause, hints, sessionStartedAtMs) };
 		}
 		if (findings.length > 0) {
-			pendingAdvisory = `${GATE_TAG} Advisory findings (mode=${mode}):\n${summary}`;
+			pendingAdvisory = `${GATE_TAG} Advisory findings (mode=${mode}):\n${formatFindings(findings)}`;
 		}
 	});
 
