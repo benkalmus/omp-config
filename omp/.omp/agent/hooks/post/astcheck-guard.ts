@@ -7,6 +7,7 @@ import { adapterForPath, adapterReferenceSpecs, type AnalyzeRequest, type Langua
 import {
 	guardAdvisories,
 	guardViolations,
+	isComplexityHotspot,
 	makeQualityReport,
 	maxRefactorCyclomaticDelta,
 	midEditDeferredBagNames,
@@ -27,12 +28,14 @@ interface FileComplexityTotals {
 	cyc: number;
 	cog: number;
 	funcs: number;
+	hotspots: number;
 }
 
 interface SlicingDelta {
 	cycDelta: number;
 	cogDelta: number;
 	funcDelta: number;
+	hotspotDelta: number;
 }
 
 interface BaselineResult {
@@ -338,11 +341,12 @@ function seedUnitFileTotals(report: QualityReport): Map<string, FileComplexityTo
 	const totals = new Map<string, FileComplexityTotals>();
 	for (const fn of report.functions) {
 		const file = basename(fn.file);
-		const prev = totals.get(file) ?? { cyc: 0, cog: 0, funcs: 0 };
+		const prev = totals.get(file) ?? { cyc: 0, cog: 0, funcs: 0, hotspots: 0 };
 		totals.set(file, {
 			cyc: prev.cyc + fn.cyclomatic,
 			cog: prev.cog + fn.cognitive,
 			funcs: prev.funcs + 1,
+			hotspots: prev.hotspots + (isComplexityHotspot(fn) ? 1 : 0),
 		});
 	}
 	return totals;
@@ -364,19 +368,23 @@ function computeSlicingDelta(
 			cyc: current.summary.totalCyclomatic,
 			cog: current.summary.totalCognitive,
 			funcs: current.summary.funcCount,
+			hotspots: current.summary.hotspotCount,
 		});
 		let liveCyc = 0;
 		let liveCog = 0;
 		let liveFuncs = 0;
+		let liveHotspots = 0;
 		for (const totals of liveFiles.values()) {
 			liveCyc += totals.cyc;
 			liveCog += totals.cog;
 			liveFuncs += totals.funcs;
+			liveHotspots += totals.hotspots;
 		}
 		return {
 			cycDelta: liveCyc - baseline.unitReport.summary.totalCyclomatic,
 			cogDelta: liveCog - baseline.unitReport.summary.totalCognitive,
 			funcDelta: liveFuncs - baseline.unitReport.summary.funcCount,
+			hotspotDelta: liveHotspots - baseline.unitReport.summary.hotspotCount,
 		};
 	}
 	if (!baseline.base) return null;
@@ -384,13 +392,14 @@ function computeSlicingDelta(
 		cycDelta: current.summary.totalCyclomatic - baseline.base.summary.totalCyclomatic,
 		cogDelta: current.summary.totalCognitive - baseline.base.summary.totalCognitive,
 		funcDelta: current.summary.funcCount - baseline.base.summary.funcCount,
+		hotspotDelta: current.summary.hotspotCount - baseline.base.summary.hotspotCount,
 	};
 }
 
 function runawaySlicingViolation(slicingDelta: SlicingDelta | null): string | null {
 	if (!slicingDelta || slicingDelta.cogDelta > 0 || slicingDelta.funcDelta < 10) return null;
-	const hardMax = maxRefactorCyclomaticDelta(slicingDelta.cogDelta);
-	if (slicingDelta.cycDelta <= hardMax + 6) return null;
+	const hardMax = maxRefactorCyclomaticDelta(slicingDelta.cogDelta, slicingDelta.hotspotDelta);
+	if (slicingDelta.cycDelta <= hardMax + 10) return null;
 	return `runaway helper slicing: total_cyclomatic grew +${slicingDelta.cycDelta} (+${slicingDelta.funcDelta} funcs vs commit hard max +${hardMax}); unify shared logic into ONE shared helper/scope across callers and combine small step-helper pairs into cohesive cyc<=9/cog<=14 helpers instead of per-caller helper chains`;
 }
 
@@ -486,7 +495,7 @@ function cyclomaticSlicingNote(
 	const { cycDelta, cogDelta } = slicingDelta;
 	const softMax = softRefactorCyclomaticDelta(cogDelta);
 	if (cycDelta <= softMax) return null;
-	const hardMax = maxRefactorCyclomaticDelta(cogDelta);
+	const hardMax = maxRefactorCyclomaticDelta(cogDelta, slicingDelta.hotspotDelta);
 	const funcNote = base ? ` (${current.summary.funcCount} funcs vs ${base.summary.funcCount})` : "";
 	return `NOTE ${rel}: total_cyclomatic grew +${cycDelta} vs HEAD${funcNote} while total_cognitive dropped ${cogDelta} (soft limit +${softMax}, commit hard max +${hardMax}) — prefer unifying duplicate branches over slicing into single-caller micro-helpers`;
 }

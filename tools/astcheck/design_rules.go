@@ -817,7 +817,7 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 		amber, red, scope = publicStructAmberFields, publicStructRedFields, "exported"
 	}
 	if fields > red {
-		msg := fmt.Sprintf("%s struct %s has %d fields (max %d); keep only shared client/config fields on the struct and pass per-call inputs as method parameters", scope, name, fields, red)
+		msg := fmt.Sprintf("%s struct %s has %d fields (max %d); keep only shared client/config fields on ONE shared builder/scope struct with cohesive methods and pass per-call inputs as method parameters (do not split into single-use or 0-method sub-structs)", scope, name, fields, red)
 		return structLifetimeFinding(item.rel, line, name, "error", msg, fields), true
 	}
 	if fields >= amber {

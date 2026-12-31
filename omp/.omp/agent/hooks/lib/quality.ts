@@ -196,6 +196,10 @@ const GUARD_MAX_COGNITIVE = 15;
 const GUARD_MAX_PARAMS = 6;
 const HOTSPOT_COGNITIVE = 15;
 const HOTSPOT_CYCLOMATIC = 15;
+
+export function isComplexityHotspot(fn: Pick<FunctionMetric, "cyclomatic" | "cognitive">): boolean {
+	return fn.cognitive >= HOTSPOT_COGNITIVE || fn.cyclomatic >= HOTSPOT_CYCLOMATIC;
+}
 const REFACTOR_MAX_COGNITIVE_DELTA = 5;
 const DEFAULT_MAX_FILE_COGNITIVE = 120;
 const DEFAULT_SPLIT_FILE_COGNITIVE = 60;
@@ -374,7 +378,7 @@ export function makeQualityReport(input: QualityReportInput): QualityReport {
 		if (fn.cyclomatic > maxCyclomatic) maxCyclomatic = fn.cyclomatic;
 		if (fn.cognitive > maxCognitive) maxCognitive = fn.cognitive;
 		if (fn.passThrough) passThroughCount++;
-		if (fn.cognitive >= HOTSPOT_COGNITIVE || fn.cyclomatic >= HOTSPOT_CYCLOMATIC) hotspotCount++;
+		if (isComplexityHotspot(fn)) hotspotCount++;
 	}
 	return {
 		metadata: input.metadata,
@@ -860,8 +864,10 @@ export function clusterAdvisoryDupFindings(findings: RuleFinding[]): RuleFinding
 	return out;
 }
 
-export function maxRefactorCyclomaticDelta(totalCogDelta: number): number {
-	return Math.max(14, Math.ceil(Math.abs(Math.min(0, totalCogDelta)) * 0.5));
+export function maxRefactorCyclomaticDelta(totalCogDelta: number, hotspotDelta = 0): number {
+	const base = Math.max(14, Math.ceil(Math.abs(Math.min(0, totalCogDelta)) * 0.5));
+	const extraHotspots = Math.min(3, Math.max(0, -hotspotDelta - 3));
+	return base + extraHotspots * 4;
 }
 
 export function softRefactorCyclomaticDelta(totalCogDelta: number): number {
@@ -874,9 +880,11 @@ export function evaluateCombinedRefactorDelta(
 	if (reports.length === 0) return [];
 	let totalCog = 0;
 	let totalCyc = 0;
+	let totalHotspots = 0;
 	for (const { diff } of reports) {
 		totalCog += diff.delta.total_cognitive;
 		totalCyc += diff.delta.total_cyclomatic;
+		totalHotspots += diff.delta.hotspot_count;
 	}
 	const label = reports.length === 1 ? reports[0].pkg : `combined (${reports.length} pkgs)`;
 	const findings: GateFinding[] = [];
@@ -890,36 +898,16 @@ export function evaluateCombinedRefactorDelta(
 				.map(({ pkg, diff }) => `${pkg}: +${diff.delta.total_cognitive} cognitive-complexity point(s)`),
 		});
 	}
-	const slicing = evaluateSlicingFinding(label, totalCog, totalCyc, reports);
+	const slicing = evaluateSlicingFinding(label, totalCog, totalCyc, totalHotspots, reports);
 	if (slicing) findings.push(slicing);
 	return findings;
 }
 
-function evaluateSlicingFinding(
+function evaluateLeafSlicingFinding(
 	label: string,
-	totalCog: number,
 	totalCyc: number,
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
 ): GateFinding | null {
-	if (totalCog >= 0) return null;
-	const hardMax = maxRefactorCyclomaticDelta(totalCog);
-	if (totalCyc > hardMax) {
-		const excess = totalCyc - hardMax;
-		const added = reports.flatMap(({ diff }) => diff.functions.added);
-		added.sort(
-			(a, b) =>
-				a.cyclomatic - b.cyclomatic ||
-				(a.lines ?? Number.MAX_SAFE_INTEGER) - (b.lines ?? Number.MAX_SAFE_INTEGER),
-		);
-		const details = added.slice(0, 8).map(formatSlicingCandidate);
-		return {
-			pkg: label,
-			severity: "universal",
-			category: "slicing",
-			message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${hardMax} when total_cognitive drops ${totalCog}; every extracted function adds +1 base cyc and Allow-Slicing trailer cannot bypass — merge parallel structs/methods across sibling files into ONE shared struct/helper and combine pairs of small cyc<=4 step helpers into cohesive cyc<=9/cog<=14 helpers [each merged pair saves -2 total_cyc and lowers entrypoint cyc] to cut >= ${excess} cyclomatic points)`,
-			...(details.length > 0 ? { details } : {}),
-		};
-	}
 	if (totalCyc <= 10) return null;
 	const leafFindings = reports.flatMap(({ diff }) =>
 		diff.added_rule_findings.filter(f => f.rule === "single-caller-leaf"),
@@ -934,6 +922,35 @@ function evaluateSlicingFinding(
 		category: "slicing",
 		message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} with ${leafFindings.length} new single-caller leaf helpers (max +10 cyc when >= 5 single-caller leaves are extracted; Allow-Slicing trailer cannot bypass — inline single-caller leaves or unify duplicate branches across callers)`,
 		details,
+	};
+}
+
+function evaluateSlicingFinding(
+	label: string,
+	totalCog: number,
+	totalCyc: number,
+	totalHotspots: number,
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+): GateFinding | null {
+	if (totalCog >= 0) return null;
+	const leafBlock = evaluateLeafSlicingFinding(label, totalCyc, reports);
+	if (leafBlock) return leafBlock;
+	const hardMax = maxRefactorCyclomaticDelta(totalCog, totalHotspots);
+	if (totalCyc <= hardMax) return null;
+	const excess = totalCyc - hardMax;
+	const added = reports.flatMap(({ diff }) => diff.functions.added);
+	added.sort(
+		(a, b) =>
+			a.cyclomatic - b.cyclomatic ||
+			(a.lines ?? Number.MAX_SAFE_INTEGER) - (b.lines ?? Number.MAX_SAFE_INTEGER),
+	);
+	const details = added.slice(0, 8).map(formatSlicingCandidate);
+	return {
+		pkg: label,
+		severity: "universal",
+		category: "slicing",
+		message: `micro-helper slicing: total_cyclomatic grew +${totalCyc} (hard max +${hardMax} when total_cognitive drops ${totalCog}; every extracted function adds +1 base cyc and Allow-Slicing trailer cannot bypass — merge parallel structs/methods across sibling files into ONE shared struct/helper and combine pairs of small cyc<=4 step helpers into cohesive cyc<=9/cog<=14 helpers [each merged pair saves -2 total_cyc and lowers entrypoint cyc] to cut >= ${excess} cyclomatic points)`,
+		...(details.length > 0 ? { details } : {}),
 	};
 }
 

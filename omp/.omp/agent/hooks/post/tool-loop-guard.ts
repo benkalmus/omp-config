@@ -24,7 +24,7 @@ const READONLY_TOOLS = new Set(["read", "grep", "glob", "find", "lsp", "ast_grep
 const READONLY_BASH_CMDS = new Set([
 	"find", "fd", "rg", "grep", "ls", "ag", "ack",
 	"cat", "sed", "head", "tail", "awk", "wc", "nl", "bat", "less", "more", "stat", "file", "tree", "cut",
-	"journalctl",
+	"journalctl", "astcheck", "pycheck", "tscheck", "shcheck", "jq", "which", "command", "type", "true",
 ]);
 const READONLY_GIT_SUBCMDS = new Set([
 	"status", "diff", "log", "show", "blame", "grep", "rev-parse", "ls-files", "ls-tree",

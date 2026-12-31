@@ -84,19 +84,40 @@ async function prepareIndexWorktree(
 	return { worktreeDir: wtDir };
 }
 
+function findGoModuleRelDir(rootDir: string, pkg: string): string | null {
+	let cur = pkg === "." ? "" : pkg;
+	for (;;) {
+		const dir = cur ? join(rootDir, ...cur.split("/")) : rootDir;
+		if (existsSync(join(dir, "go.mod"))) return cur;
+		if (!cur) return null;
+		const slash = cur.lastIndexOf("/");
+		cur = slash >= 0 ? cur.slice(0, slash) : "";
+	}
+}
+
+function resolveGoCompileTarget(wtDir: string, pkg: string): { cwd: string; target: string } | null {
+	if (pkg !== "." && !existsSync(join(wtDir, ...pkg.split("/")))) return null;
+	const modRel = findGoModuleRelDir(wtDir, pkg);
+	if (modRel === null) return null;
+	const cwd = modRel ? join(wtDir, ...modRel.split("/")) : wtDir;
+	const relPkg = modRel ? (pkg === modRel ? "." : pkg.slice(modRel.length + 1)) : pkg;
+	return { cwd, target: relPkg === "." ? "." : `./${relPkg}` };
+}
+
 async function compileWorktreeGoPkg(
 	pi: ExtensionAPI,
 	wtDir: string,
 	pkg: string,
 	outBin: string,
+	failureMessage: string,
 	deadlineMs?: number,
 ): Promise<GateFinding | null> {
-	if (pkg !== "." && !existsSync(join(wtDir, ...pkg.split("/")))) return null;
-	const target = pkg === "." ? "." : `./${pkg}`;
+	const resolved = resolveGoCompileTarget(wtDir, pkg);
+	if (!resolved) return null;
 	const timeout = boundedDeadlineTimeout(deadlineMs, INDEX_COMPILE_TIMEOUT_MS);
 	const startedAt = Date.now();
-	const res = await pi.exec("go", ["test", "-c", "-o", outBin, target], {
-		cwd: wtDir,
+	const res = await pi.exec("go", ["test", "-c", "-o", outBin, resolved.target], {
+		cwd: resolved.cwd,
 		timeout,
 	}).catch(err => ({
 		code: -1,
@@ -113,8 +134,8 @@ async function compileWorktreeGoPkg(
 		pkg,
 		severity: "universal",
 		category: "compile",
-		message: "staged index snapshot fails to compile (unstaged/untracked .go changes remain in working tree)",
-		details: lines.length > 0 ? lines.slice(0, 8) : [`go test -c ${target} exited with code ${res.code}`],
+		message: failureMessage,
+		details: lines.length > 0 ? lines.slice(0, 8) : [`go test -c ${resolved.target} exited with code ${res.code}`],
 	};
 }
 
@@ -123,6 +144,7 @@ async function compileWorktreePkgs(
 	wtDir: string,
 	tmpDir: string,
 	goPkgs: string[],
+	failureMessage: string,
 	deadlineMs?: number,
 ): Promise<GateFinding[]> {
 	const findings: GateFinding[] = [];
@@ -131,10 +153,22 @@ async function compileWorktreePkgs(
 			findings.push(skipFinding(pkg, "commit gate deadline reached"));
 			continue;
 		}
-		const finding = await compileWorktreeGoPkg(pi, wtDir, pkg, join(tmpDir, "pkg.test"), deadlineMs);
+		const finding = await compileWorktreeGoPkg(
+			pi,
+			wtDir,
+			pkg,
+			join(tmpDir, "pkg.test"),
+			failureMessage,
+			deadlineMs,
+		);
 		if (finding) findings.push(finding);
 	}
 	return findings;
+}
+
+async function removeTempWorktree(pi: ExtensionAPI, repoRoot: string, tmpDir: string, wtDir: string): Promise<void> {
+	await pi.exec("git", ["worktree", "remove", "--force", wtDir], { cwd: repoRoot }).catch(() => {});
+	rmSync(tmpDir, { recursive: true, force: true });
 }
 
 export async function checkIndexGoCompile(
@@ -142,22 +176,53 @@ export async function checkIndexGoCompile(
 	scope: IndexCompileScope,
 	goPkgs: string[],
 ): Promise<GateFinding[]> {
-	if (scope.source !== "index" || goPkgs.length === 0) return [];
-	if (!existsSync(join(scope.repoRoot, "go.mod"))) return [];
-	const dirtyStatus = await hasDirtyWorkingGoFiles(pi, scope.repoRoot, goPkgs);
-	if (dirtyStatus.skipReason) return [skipFinding(goPkgs[0], dirtyStatus.skipReason)];
+	const validPkgs = scope.source === "index" ? goPkgs.filter(pkg => findGoModuleRelDir(scope.repoRoot, pkg) !== null) : [];
+	if (validPkgs.length === 0) return [];
+	const dirtyStatus = await hasDirtyWorkingGoFiles(pi, scope.repoRoot, validPkgs);
+	if (dirtyStatus.skipReason) return [skipFinding(validPkgs[0], dirtyStatus.skipReason)];
 	if (!dirtyStatus.dirty) return [];
-	if (isDeadlineBelow(scope.deadlineMs, 2_000)) return [skipFinding(goPkgs[0], "commit gate deadline reached")];
+	if (isDeadlineBelow(scope.deadlineMs, 2_000)) return [skipFinding(validPkgs[0], "commit gate deadline reached")];
 	const tmpDir = mkdtempSync(join(tmpdir(), "qg-idx-compile-"));
 	const wtDir = join(tmpDir, "wt");
 	try {
 		const prepared = await prepareIndexWorktree(pi, scope.repoRoot, tmpDir, wtDir);
 		if (!prepared.worktreeDir) {
-			return [skipFinding(goPkgs[0], prepared.skipReason ?? "worktree setup failed")];
+			return [skipFinding(validPkgs[0], prepared.skipReason ?? "worktree setup failed")];
 		}
-		return await compileWorktreePkgs(pi, prepared.worktreeDir, tmpDir, goPkgs, scope.deadlineMs);
+		return await compileWorktreePkgs(
+			pi,
+			prepared.worktreeDir,
+			tmpDir,
+			validPkgs,
+			"staged index snapshot fails to compile (unstaged/untracked .go changes remain in working tree)",
+			scope.deadlineMs,
+		);
 	} finally {
-		await pi.exec("git", ["worktree", "remove", "--force", wtDir], { cwd: scope.repoRoot }).catch(() => {});
-		rmSync(tmpDir, { recursive: true, force: true });
+		await removeTempWorktree(pi, scope.repoRoot, tmpDir, wtDir);
+	}
+}
+
+export async function checkHeadGoCompile(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	goPkgs: string[],
+): Promise<GateFinding[]> {
+	const validPkgs = goPkgs.filter(pkg => findGoModuleRelDir(repoRoot, pkg) !== null);
+	if (validPkgs.length === 0) return [];
+	const tmpDir = mkdtempSync(join(tmpdir(), "qg-head-compile-"));
+	const wtDir = join(tmpDir, "wt");
+	try {
+		const addRes = await execGitStep(pi, repoRoot, ["worktree", "add", "--detach", wtDir, "HEAD"]);
+		if (!addRes.ok) return [];
+		const findings = await compileWorktreePkgs(
+			pi,
+			wtDir,
+			tmpDir,
+			validPkgs,
+			"committed HEAD snapshot fails to compile after partial commit",
+		);
+		return findings.filter(f => f.severity === "universal");
+	} finally {
+		await removeTempWorktree(pi, repoRoot, tmpDir, wtDir);
 	}
 }

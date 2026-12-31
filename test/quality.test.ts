@@ -160,6 +160,33 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	assert.equal(softRefactorCyclomaticDelta(-39), 14);
 	assert.equal(maxRefactorCyclomaticDelta(-30), 15);
 	assert.equal(maxRefactorCyclomaticDelta(-35), 18);
+	assert.equal(maxRefactorCyclomaticDelta(-37, -3), 19);
+	assert.equal(maxRefactorCyclomaticDelta(-46, -4), 27);
+	assert.equal(maxRefactorCyclomaticDelta(-47, -5), 32);
+	assert.equal(maxRefactorCyclomaticDelta(-47, -8), 36);
+
+	const multiHotspotClean = emptyDelta();
+	multiHotspotClean.delta.total_cognitive = -47;
+	multiHotspotClean.delta.total_cyclomatic = 28;
+	multiHotspotClean.delta.hotspot_count = -5;
+	assert.deepEqual(evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: multiHotspotClean }]), []);
+
+	const multiHotspotLeafSpam = emptyDelta();
+	multiHotspotLeafSpam.delta.total_cognitive = -47;
+	multiHotspotLeafSpam.delta.total_cyclomatic = 28;
+	multiHotspotLeafSpam.delta.hotspot_count = -5;
+	multiHotspotLeafSpam.added_rule_findings = Array.from({ length: 5 }, (_, idx) => ({
+		rule: "single-caller-leaf",
+		file: "a.go",
+		line: 10 + idx * 5,
+		severity: "advisory" as const,
+		symbol: `leaf${idx}`,
+		message: `unexported leaf leaf${idx} has 1 caller`,
+	}));
+	const leafSpamFindings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: multiHotspotLeafSpam }]);
+	assert.equal(leafSpamFindings.length, 1);
+	assert.equal(leafSpamFindings[0].severity, "universal");
+	assert.match(leafSpamFindings[0].message, /5 new single-caller leaf helpers/);
 
 	const deepClean = emptyDelta();
 	deepClean.delta.total_cognitive = -39;
