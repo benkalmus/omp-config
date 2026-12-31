@@ -1,8 +1,8 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { collectCoverageGateFindings, readGoModulePath } from "../lib/coverage-gate.ts";
+import { checkIndexGoCompile, isExecTimeout } from "../lib/index-compile.ts";
 import {
 	adapterForPath,
 	adapterReferenceSpecs,
@@ -920,12 +920,6 @@ function crossDupConfigArgs(cfg: QualityReferenceConfig): string[] {
 	return args;
 }
 
-const TIMEOUT_ERR_RE = /timed?\s*out|ETIMEDOUT|SIGTERM|SIGKILL/i;
-
-function isExecTimeout(code: number, detail: string, elapsedMs: number, timeout: number): boolean {
-	return TIMEOUT_ERR_RE.test(detail) || (timeout > 0 && code < 0 && elapsedMs >= timeout * 0.8);
-}
-
 async function execAstcheckJson<T>(
 	pi: ExtensionAPI,
 	args: string[],
@@ -938,7 +932,7 @@ async function execAstcheckJson<T>(
 		res = await pi.exec("astcheck", args, { cwd, timeout });
 	} catch (err) {
 		const error = err instanceof Error ? err.message : String(err);
-		return { error, timedOut: TIMEOUT_ERR_RE.test(error) };
+		return { error, timedOut: isExecTimeout(1, error, 0, 0) };
 	}
 	const elapsedMs = Date.now() - startedAt;
 	if (res.code !== 0 || !res.stdout.trim()) {
@@ -1267,101 +1261,6 @@ async function collectDroppedRationaleFindings(
 		}
 	}
 	return { findings, advisoryRules };
-}
-
-const INDEX_COMPILE_TIMEOUT_MS = 10_000;
-
-function isDirtyGoInPkgs(porcelainLine: string, goPkgs: string[]): boolean {
-	if (porcelainLine.length < 4 || porcelainLine[1] === " ") return false;
-	const rawPath = porcelainLine.slice(3).trim();
-	const target = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop()!.trim() : rawPath;
-	if (!target.endsWith(".go")) return false;
-	const dir = dirname(target);
-	return goPkgs.some(pkg => pkg === "." || dir === pkg || dir.startsWith(`${pkg}/`));
-}
-
-async function hasDirtyWorkingGoFiles(
-	pi: ExtensionAPI,
-	repoRoot: string,
-	goPkgs: string[],
-): Promise<boolean> {
-	const status = await execGitLines(pi, repoRoot, ["status", "--porcelain", "--untracked-files=all"]);
-	if (status.error) return false;
-	return status.lines.some(line => isDirtyGoInPkgs(line, goPkgs));
-}
-
-async function prepareIndexWorktree(
-	pi: ExtensionAPI,
-	repoRoot: string,
-	tmpDir: string,
-	wtDir: string,
-): Promise<boolean> {
-	const addRes = await pi.exec("git", ["worktree", "add", "--detach", wtDir, "HEAD"], { cwd: repoRoot })
-		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
-	if (addRes.code !== 0) return false;
-	const diffRes = await pi.exec("git", ["diff", "--cached", "--binary", "HEAD"], { cwd: repoRoot })
-		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
-	if (diffRes.code !== 0) return false;
-	if (!diffRes.stdout) return true;
-	const patchFile = join(tmpDir, "index.patch");
-	writeFileSync(patchFile, diffRes.stdout, "utf8");
-	const applyRes = await pi.exec("git", ["apply", "--allow-empty", patchFile], { cwd: wtDir })
-		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
-	return applyRes.code === 0;
-}
-
-async function compileWorktreeGoPkg(
-	pi: ExtensionAPI,
-	wtDir: string,
-	pkg: string,
-	outBin: string,
-): Promise<GateFinding | null> {
-	if (pkg !== "." && !existsSync(join(wtDir, ...pkg.split("/")))) return null;
-	const target = pkg === "." ? "." : `./${pkg}`;
-	const startedAt = Date.now();
-	const res = await pi.exec("go", ["test", "-c", "-o", outBin, target], {
-		cwd: wtDir,
-		timeout: INDEX_COMPILE_TIMEOUT_MS,
-	}).catch(err => ({
-		code: -1,
-		stdout: "",
-		stderr: err instanceof Error ? err.message : String(err),
-	}));
-	if (res.code === 0) return null;
-	const detail = (res.stderr || res.stdout || "").trim();
-	if (isExecTimeout(res.code, detail, Date.now() - startedAt, INDEX_COMPILE_TIMEOUT_MS)) return null;
-	const lines = detail.split("\n").map(l => l.trim()).filter(Boolean);
-	return {
-		pkg,
-		severity: "universal",
-		category: "index-compile",
-		message: "staged index snapshot fails to compile (unstaged/untracked .go changes remain in working tree)",
-		details: lines.length > 0 ? lines.slice(0, 8) : [`go test -c ${target} exited with code ${res.code}`],
-	};
-}
-
-async function checkIndexGoCompile(
-	pi: ExtensionAPI,
-	scope: CommitScope,
-	goPkgs: string[],
-): Promise<GateFinding[]> {
-	if (scope.source !== "index" || goPkgs.length === 0) return [];
-	if (!existsSync(join(scope.repoRoot, "go.mod"))) return [];
-	if (!(await hasDirtyWorkingGoFiles(pi, scope.repoRoot, goPkgs))) return [];
-	const tmpDir = mkdtempSync(join(tmpdir(), "qg-idx-compile-"));
-	const wtDir = join(tmpDir, "wt");
-	try {
-		if (!(await prepareIndexWorktree(pi, scope.repoRoot, tmpDir, wtDir))) return [];
-		const findings: GateFinding[] = [];
-		for (const pkg of goPkgs) {
-			const finding = await compileWorktreeGoPkg(pi, wtDir, pkg, join(tmpDir, "pkg.test"));
-			if (finding) findings.push(finding);
-		}
-		return findings;
-	} finally {
-		await pi.exec("git", ["worktree", "remove", "--force", wtDir], { cwd: scope.repoRoot }).catch(() => {});
-		rmSync(tmpDir, { recursive: true, force: true });
-	}
 }
 
 async function collectCommitGateFindings(

@@ -5,6 +5,7 @@ import budgetWrapup, {
 	LATE_COMMIT_FREEZE_PCT,
 	MAX_PREMATURE_STOP_CONTINUATIONS,
 	STOP_CONTINUE_MAX_PCT,
+	TIME_CHECKPOINTS,
 	checkMilestones,
 	extractBillableTokens,
 	parseTokenBudget,
@@ -101,7 +102,8 @@ test("parseWallBudgetSec prefers env over argv flags and defaults to 0 when abse
 	assert.equal(parseWallBudgetSec(["node", "omp", "--max-time", "bad"], { OMP_WRAPUP_MAX_TIME_SEC: "NaN" }), 0);
 });
 
-test("fires 40%, 62%, and 76% wall-time checkpoints once each and joins simultaneous token checkpoints", () => {
+test("fires-85-percent-wall-time-checkpoint-once-and-joins-simultaneous-token-checkpoint", () => {
+	assert.deepEqual(TIME_CHECKPOINTS, [85]);
 	const state = {
 		sessionId: "s-time",
 		budgetTokens: 100_000,
@@ -112,32 +114,25 @@ test("fires 40%, 62%, and 76% wall-time checkpoints once each and joins simultan
 		pendingNotice: null,
 	};
 
-	assert.equal(checkMilestones(state, 40_000), null);
-
-	const t40 = checkMilestones(state, 41_000);
-	assert.ok(t40);
-	assert.match(t40, /40% time checkpoint \(40s\/100s elapsed\)/);
-	assert.equal(checkMilestones(state, 42_000), null);
+	assert.equal(checkMilestones(state, 41_000), null);
+	assert.equal(checkMilestones(state, 63_000), null);
+	assert.equal(checkMilestones(state, 85_000), null);
 
 	state.usedTokens = 50_000;
-	const both = checkMilestones(state, 63_000);
+	const both = checkMilestones(state, 86_000);
 	assert.ok(both);
 	const lines = both.split("\n");
 	assert.equal(lines.length, 2);
 	assert.match(lines[0], /50% token checkpoint/);
-	assert.match(lines[1], /62% time checkpoint \(62s\/100s elapsed\)/);
-	assert.match(lines[1], /fast scoped tests on touched packages only/);
-	assert.match(lines[1], /evaluates diff vs HEAD and allows reduced legacy functions/);
-
-	const t76 = checkMilestones(state, 77_000);
-	assert.ok(t76);
-	assert.match(t76, /76% time checkpoint \(76s\/100s elapsed\)/);
-	assert.match(t76, /run fast scoped package tests only and run git commit \/ commit\.draft\(\) immediately/);
-	assert.match(t76, /NEVER exit with uncommitted passing changes/);
+	assert.match(lines[1], /85% time checkpoint \(85s\/100s elapsed\)/);
+	assert.match(
+		lines[1],
+		/Final wrap-up window: finish verification on your current slice and commit your verified changes cleanly before the deadline\./,
+	);
 	assert.equal(checkMilestones(state, 95_000), null);
 });
 
-test("surfaces wall-time checkpoint on tool_result, merges pending and live notices, and clears on /wrapup off", async () => {
+test("surfaces-85-percent-wall-time-checkpoint-on-tool-result-and-clears-on-off", async () => {
 	const prevEnv = process.env.OMP_WRAPUP_MAX_TIME_SEC;
 	const realNow = Date.now;
 	let fakeNow = 10_000;
@@ -175,17 +170,18 @@ test("surfaces wall-time checkpoint on tool_result, merges pending and live noti
 		fakeNow = 56_000;
 		onMsgEnd({ message: { role: "assistant", usage: { input: 25_000, output: 0 } } }, ctx);
 		onMsgEnd({ message: { role: "assistant", usage: { input: 25_000, output: 0 } } }, ctx);
-		fakeNow = 79_000;
+		fakeNow = 95_000;
 		const combined = onToolResult({}, ctx) as { additionalContext?: string } | undefined;
 		const text = combined?.additionalContext ?? "";
 		assert.match(text, /25% token checkpoint/);
-		assert.match(text, /40% time checkpoint/);
 		assert.match(text, /50% token checkpoint/);
-		assert.match(text, /62% time checkpoint/);
+		assert.match(text, /85% time checkpoint/);
+		assert.doesNotMatch(text, /40% time checkpoint/);
+		assert.doesNotMatch(text, /62% time checkpoint/);
 		assert.equal(onToolResult({}, ctx), undefined);
 
 		await cmd("status", ctx);
-		assert.match(notifications.at(-1) ?? "", /time 69s\/100s/);
+		assert.match(notifications.at(-1) ?? "", /time 85s\/100s/);
 
 		await cmd("off", ctx);
 		fakeNow = 110_000;
@@ -278,7 +274,7 @@ test("late-commit freeze at >= 82% blocks all non-todo tools on clean committed 
 	}
 });
 
-test("session_stop prevents premature 0-commit and dirty-tree stops up to cap and allows clean/interactive/late stops", async () => {
+test("session-stop-prevents-premature-stops-up-to-cap-and-allows-clean-interactive-or-late-stops", async () => {
 	assert.equal(MAX_PREMATURE_STOP_CONTINUATIONS, 6);
 	assert.equal(STOP_CONTINUE_MAX_PCT, 88);
 	const prevEnv = process.env.OMP_WRAPUP_MAX_TIME_SEC;
@@ -330,9 +326,12 @@ test("session_stop prevents premature 0-commit and dirty-tree stops up to cap an
 		for (let i = 1; i <= 6; i += 1) {
 			const res = (await onSessionStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string } | undefined;
 			assert.equal(res?.continue, true);
-			assert.match(res?.additionalContext ?? "", new RegExp(`Premature stop prevented \\(${i}/6, 60s of 100s remaining\\): 0 commits exist on HEAD yet`));
-			assert.match(res?.additionalContext ?? "", /headless autonomous session — no human user is present/);
-			assert.match(res?.additionalContext ?? "", /NEVER re-run git commit unchanged/);
+			assert.match(
+				res?.additionalContext ?? "",
+				new RegExp(
+					`Premature stop prevented \\(${i}/6, 60s of 100s remaining\\): 0 commits exist on HEAD in this autonomous session\\. Resolve any active build, test, or gate blockers and commit your verified changes before finishing\\.`,
+				),
+			);
 		}
 		assert.equal(await onSessionStop({}, headlessCtx), undefined);
 
