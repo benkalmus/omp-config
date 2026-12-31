@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -468,8 +469,15 @@ export function adjudicatorUnavailableReason(cfg: AdjudicatorConfig): string | n
 	return null;
 }
 
+export function resolveAdjudicatorConfigRoot(targetDir: string): string {
+	const abs = resolve(targetDir);
+	const res = spawnSync("git", ["-C", abs, "rev-parse", "--show-toplevel"], { encoding: "utf8" });
+	if (res.status === 0 && res.stdout.trim()) return resolve(res.stdout.trim());
+	return abs;
+}
+
 export function writeAdjudicatorModeConfig(repoDir: string, mode: AdjudicatorMode): string {
-	const cfgPath = join(resolve(repoDir), ".omp-quality.json");
+	const cfgPath = join(resolveAdjudicatorConfigRoot(repoDir), ".omp-quality.json");
 	let existing: Record<string, unknown> = {};
 	if (existsSync(cfgPath)) {
 		const parsed = JSON.parse(readFileSync(cfgPath, "utf8")) as unknown;
