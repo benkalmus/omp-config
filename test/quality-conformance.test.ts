@@ -1550,3 +1550,371 @@ test("iter8 conformance #27: 1-method >=4-field parameter-bag struct/class fires
 		}
 	}
 });
+
+test("iter14-cross-language-conformance-unpack-only-return-bag-and-sibling-shared-helper-matrix", async () => {
+	const bagLangs = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			badFiles: {
+				"go.mod": "module example.com/iter14bag\n\ngo 1.24\n",
+				"bag.go": [
+					"package p",
+					"type resolvedTarget struct {",
+					"\ttenant string",
+					"\tregion string",
+					"\tbucket string",
+					"\tprefix string",
+					"}",
+					"func resolveTarget(id string) resolvedTarget {",
+					"\treturn resolvedTarget{tenant: id, region: \"us\", bucket: \"b\", prefix: \"p\"}",
+					"}",
+					"func ReadTarget(id string) string {",
+					"\tt := resolveTarget(id)",
+					"\treturn t.tenant + \"/\" + t.region + \"/\" + t.bucket + \"/\" + t.prefix",
+					"}",
+					"func WriteTarget(id string) string {",
+					"\tt := resolveTarget(id)",
+					"\treturn t.bucket + \":\" + t.prefix",
+					"}",
+				].join("\n"),
+			},
+			goodFiles: {
+				"go.mod": "module example.com/iter14bagok\n\ngo 1.24\n",
+				"bag.go": [
+					"package p",
+					"type item struct {",
+					"\ttenant string",
+					"\tregion string",
+					"\tbucket string",
+					"\tprefix string",
+					"}",
+					"func listItems(id string) []item {",
+					"\treturn []item{{tenant: id, region: \"us\", bucket: \"b\", prefix: \"p\"}}",
+					"}",
+					"func CountItems(id string) int {",
+					"\treturn len(listItems(id))",
+					"}",
+				].join("\n"),
+			},
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			badFiles: {
+				"bag.py": [
+					"class _ResolvedTarget:",
+					"    tenant: str",
+					"    region: str",
+					"    bucket: str",
+					"    prefix: str",
+					"    def __init__(self, tenant: str, region: str, bucket: str, prefix: str) -> None:",
+					"        self.tenant = tenant",
+					"        self.region = region",
+					"        self.bucket = bucket",
+					"        self.prefix = prefix",
+					"def _resolve_target(item_id: str) -> _ResolvedTarget:",
+					"    return _ResolvedTarget(item_id, 'us', 'b', 'p')",
+					"def read_target(item_id: str) -> str:",
+					"    t = _resolve_target(item_id)",
+					"    return f'{t.tenant}/{t.region}/{t.bucket}/{t.prefix}'",
+					"def write_target(item_id: str) -> str:",
+					"    t = _resolve_target(item_id)",
+					"    return f'{t.bucket}:{t.prefix}'",
+				].join("\n"),
+			},
+			goodFiles: {
+				"bag.py": [
+					"class _Item:",
+					"    tenant: str",
+					"    region: str",
+					"    bucket: str",
+					"    prefix: str",
+					"    def __init__(self, tenant: str, region: str, bucket: str, prefix: str) -> None:",
+					"        self.tenant = tenant",
+					"        self.region = region",
+					"        self.bucket = bucket",
+					"        self.prefix = prefix",
+					"def _list_items(item_id: str) -> list[_Item]:",
+					"    return [_Item(item_id, 'us', 'b', 'p')]",
+					"def count_items(item_id: str) -> int:",
+					"    return len(_list_items(item_id))",
+				].join("\n"),
+			},
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			badFiles: {
+				"bag.ts": [
+					"class ResolvedTarget {",
+					"\ttenant: string;",
+					"\tregion: string;",
+					"\tbucket: string;",
+					"\tprefix: string;",
+					"\tconstructor(tenant: string, region: string, bucket: string, prefix: string) {",
+					"\t\tthis.tenant = tenant;",
+					"\t\tthis.region = region;",
+					"\t\tthis.bucket = bucket;",
+					"\t\tthis.prefix = prefix;",
+					"\t}",
+					"}",
+					"function resolveTarget(id: string): ResolvedTarget {",
+					"\treturn new ResolvedTarget(id, \"us\", \"b\", \"p\");",
+					"}",
+					"export function readTarget(id: string): string {",
+					"\tconst t = resolveTarget(id);",
+					"\treturn `${t.tenant}/${t.region}/${t.bucket}/${t.prefix}`;",
+					"}",
+					"export function writeTarget(id: string): string {",
+					"\tconst t = resolveTarget(id);",
+					"\treturn `${t.bucket}:${t.prefix}`;",
+					"}",
+				].join("\n"),
+			},
+			goodFiles: {
+				"bag.ts": [
+					"class Item {",
+					"\ttenant: string;",
+					"\tregion: string;",
+					"\tbucket: string;",
+					"\tprefix: string;",
+					"\tconstructor(tenant: string, region: string, bucket: string, prefix: string) {",
+					"\t\tthis.tenant = tenant;",
+					"\t\tthis.region = region;",
+					"\t\tthis.bucket = bucket;",
+					"\t\tthis.prefix = prefix;",
+					"\t}",
+					"}",
+					"function listItems(id: string): Item[] {",
+					"\treturn [new Item(id, \"us\", \"b\", \"p\")];",
+					"}",
+					"interface ExecResult { code: number; stdout: string; stderr: string }",
+					"function execCmd(id: string): ExecResult { return { code: 0, stdout: id, stderr: \"\" }; }",
+					"export function countItems(id: string): number {",
+					"\tconst r = execCmd(id);",
+					"\treturn listItems(r.stdout).length + r.code;",
+					"}",
+				].join("\n"),
+			},
+		},
+	];
+
+	for (const lang of bagLangs) {
+		const dirBad = mkdtempSync(join(tmpdir(), `iter14-bag-bad-${lang.id}-`));
+		const dirGood = mkdtempSync(join(tmpdir(), `iter14-bag-good-${lang.id}-`));
+		try {
+			for (const [name, content] of Object.entries(lang.badFiles)) writeFileSync(join(dirBad, name), content, "utf8");
+			for (const [name, content] of Object.entries(lang.goodFiles)) writeFileSync(join(dirGood, name), content, "utf8");
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dirBad, "astcheck", args) });
+			const repBad = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirBad, cwd: dirBad, shallow: true });
+			const hitBad = repBad.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "error");
+			assert.ok(hitBad, `${lang.id}: expected unpack-only return-bag type-lifetime error, got ${JSON.stringify(repBad.ruleFindings)}`);
+
+			const repGood = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dirGood, cwd: dirGood, shallow: true });
+			const hitGood = repGood.ruleFindings.find(f => f.rule === "type-lifetime" && f.severity === "error");
+			assert.equal(hitGood, undefined, `${lang.id}: slice/list/array return must NOT fire type-lifetime error, got ${JSON.stringify(hitGood)}`);
+		} finally {
+			rmSync(dirBad, { recursive: true, force: true });
+			rmSync(dirGood, { recursive: true, force: true });
+		}
+	}
+
+	const matrixLangs = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			siblingSubstr: "TestDeleteItem|store_test.go:TestGetItem",
+			files: {
+				"go.mod": "module example.com/iter14sib\n\ngo 1.24\n",
+				"store.go": [
+					"package p",
+					"import \"errors\"",
+					"func buildKey(ns, id string) (string, error) {",
+					"\tif ns == \"\" { return \"\", errors.New(\"empty ns\") }",
+					"\tif id == \"\" { return \"\", errors.New(\"empty id\") }",
+					"\treturn ns + \":\" + id, nil",
+					"}",
+					"func GetItem(ns, id string) (string, error) {",
+					"\tk, err := buildKey(ns, id)",
+					"\tif err != nil { return \"\", err }",
+					"\treturn \"get:\" + k, nil",
+					"}",
+					"func DeleteItem(ns, id string) (string, error) {",
+					"\tk, err := buildKey(ns, id)",
+					"\tif err != nil { return \"\", err }",
+					"\treturn \"del:\" + k, nil",
+					"}",
+				].join("\n"),
+				"store_test.go": [
+					"package p",
+					"import \"testing\"",
+					"func TestBuildKey(t *testing.T) {",
+					"\tcases := []struct{ name, ns, id string; wantErr bool }{",
+					"\t\t{\"empty-ns\", \"\", \"1\", true},",
+					"\t\t{\"empty-id\", \"a\", \"\", true},",
+					"\t\t{\"valid\", \"a\", \"1\", false},",
+					"\t}",
+					"\tfor _, tc := range cases {",
+					"\t\tt.Run(tc.name, func(t *testing.T) {",
+					"\t\t\tgot, err := buildKey(tc.ns, tc.id)",
+					"\t\t\tif (err != nil) != tc.wantErr { t.Fatalf(\"err=%v\", err) }",
+					"\t\t\tif !tc.wantErr && got == \"\" { t.Fatalf(\"empty\") }",
+					"\t\t})",
+					"\t}",
+					"}",
+					"func TestGetItem(t *testing.T) {",
+					"\tcases := []struct{ name, ns, id string; wantErr bool }{",
+					"\t\t{\"empty-ns\", \"\", \"1\", true},",
+					"\t\t{\"empty-id\", \"a\", \"\", true},",
+					"\t\t{\"valid\", \"a\", \"1\", false},",
+					"\t}",
+					"\tfor _, tc := range cases {",
+					"\t\tt.Run(tc.name, func(t *testing.T) {",
+					"\t\t\tgot, err := GetItem(tc.ns, tc.id)",
+					"\t\t\tif (err != nil) != tc.wantErr { t.Fatalf(\"err=%v\", err) }",
+					"\t\t\tif !tc.wantErr && got == \"\" { t.Fatalf(\"empty\") }",
+					"\t\t})",
+					"\t}",
+					"}",
+					"func TestDeleteItem(t *testing.T) {",
+					"\tcases := []struct{ name, ns, id string; wantErr bool }{",
+					"\t\t{\"empty-ns\", \"\", \"1\", true},",
+					"\t\t{\"empty-id\", \"a\", \"\", true},",
+					"\t\t{\"valid\", \"a\", \"1\", false},",
+					"\t}",
+					"\tfor _, tc := range cases {",
+					"\t\tt.Run(tc.name, func(t *testing.T) {",
+					"\t\t\tgot, err := DeleteItem(tc.ns, tc.id)",
+					"\t\t\tif (err != nil) != tc.wantErr { t.Fatalf(\"err=%v\", err) }",
+					"\t\t\tif !tc.wantErr && got == \"\" { t.Fatalf(\"empty\") }",
+					"\t\t})",
+					"\t}",
+					"}",
+				].join("\n"),
+			},
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			siblingSubstr: "test_delete_item|test_store.py:test_get_item",
+			files: {
+				"store.py": [
+					"def _build_key(ns: str, item_id: str) -> str:",
+					"    if not ns:",
+					"        raise ValueError('empty ns')",
+					"    if not item_id:",
+					"        raise ValueError('empty id')",
+					"    return f'{ns}:{item_id}'",
+					"def get_item(ns: str, item_id: str) -> str:",
+					"    k = _build_key(ns, item_id)",
+					"    return f'get:{k}'",
+					"def delete_item(ns: str, item_id: str) -> str:",
+					"    k = _build_key(ns, item_id)",
+					"    return f'del:{k}'",
+				].join("\n"),
+				"test_store.py": [
+					"import pytest",
+					"from store import _build_key, get_item, delete_item",
+					"@pytest.mark.parametrize('ns,item_id,want_err', [('', '1', True), ('a', '', True), ('a', '1', False)])",
+					"def test_build_key(ns: str, item_id: str, want_err: bool) -> None:",
+					"    if want_err:",
+					"        with pytest.raises(ValueError):",
+					"            _build_key(ns, item_id)",
+					"    else:",
+					"        got = _build_key(ns, item_id)",
+					"        assert got != ''",
+					"@pytest.mark.parametrize('ns,item_id,want_err', [('', '1', True), ('a', '', True), ('a', '1', False)])",
+					"def test_get_item(ns: str, item_id: str, want_err: bool) -> None:",
+					"    if want_err:",
+					"        with pytest.raises(ValueError):",
+					"            get_item(ns, item_id)",
+					"    else:",
+					"        got = get_item(ns, item_id)",
+					"        assert got != ''",
+					"@pytest.mark.parametrize('ns,item_id,want_err', [('', '1', True), ('a', '', True), ('a', '1', False)])",
+					"def test_delete_item(ns: str, item_id: str, want_err: bool) -> None:",
+					"    if want_err:",
+					"        with pytest.raises(ValueError):",
+					"            delete_item(ns, item_id)",
+					"    else:",
+					"        got = delete_item(ns, item_id)",
+					"        assert got != ''",
+				].join("\n"),
+			},
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			siblingSubstr: "TestDeleteItem|store.test.ts:TestGetItem",
+			files: {
+				"store.ts": [
+					"export function _buildKey(ns: string, id: string): string {",
+					"\tif (!ns) throw new Error(\"empty ns\");",
+					"\tif (!id) throw new Error(\"empty id\");",
+					"\treturn `${ns}:${id}`;",
+					"}",
+					"export function getItem(ns: string, id: string): string {",
+					"\tconst k = _buildKey(ns, id);",
+					"\treturn `get:${k}`;",
+					"}",
+					"export function deleteItem(ns: string, id: string): string {",
+					"\tconst k = _buildKey(ns, id);",
+					"\treturn `del:${k}`;",
+					"}",
+				].join("\n"),
+				"store.test.ts": [
+					"import { _buildKey, getItem, deleteItem } from \"./store\";",
+					"function TestBuildKey(): void {",
+					"\tconst cases = [{ ns: \"\", id: \"1\", wantErr: true }, { ns: \"a\", id: \"\", wantErr: true }, { ns: \"a\", id: \"1\", wantErr: false }];",
+					"\tfor (const tc of cases) {",
+					"\t\tif (tc.wantErr) {",
+					"\t\t\ttry { _buildKey(tc.ns, tc.id); } catch (e) { if (!e) throw new Error(\"err\"); }",
+					"\t\t} else {",
+					"\t\t\tconst got = _buildKey(tc.ns, tc.id);",
+					"\t\t\tif (!got) throw new Error(\"empty\");",
+					"\t\t}",
+					"\t}",
+					"}",
+					"function TestGetItem(): void {",
+					"\tconst cases = [{ ns: \"\", id: \"1\", wantErr: true }, { ns: \"a\", id: \"\", wantErr: true }, { ns: \"a\", id: \"1\", wantErr: false }];",
+					"\tfor (const tc of cases) {",
+					"\t\tif (tc.wantErr) {",
+					"\t\t\ttry { getItem(tc.ns, tc.id); } catch (e) { if (!e) throw new Error(\"err\"); }",
+					"\t\t} else {",
+					"\t\t\tconst got = getItem(tc.ns, tc.id);",
+					"\t\t\tif (!got) throw new Error(\"empty\");",
+					"\t\t}",
+					"\t}",
+					"}",
+					"function TestDeleteItem(): void {",
+					"\tconst cases = [{ ns: \"\", id: \"1\", wantErr: true }, { ns: \"a\", id: \"\", wantErr: true }, { ns: \"a\", id: \"1\", wantErr: false }];",
+					"\tfor (const tc of cases) {",
+					"\t\tif (tc.wantErr) {",
+					"\t\t\ttry { deleteItem(tc.ns, tc.id); } catch (e) { if (!e) throw new Error(\"err\"); }",
+					"\t\t} else {",
+					"\t\t\tconst got = deleteItem(tc.ns, tc.id);",
+					"\t\t\tif (!got) throw new Error(\"empty\");",
+					"\t\t}",
+					"\t}",
+					"}",
+				].join("\n"),
+			},
+		},
+	];
+
+	for (const lang of matrixLangs) {
+		const dir = mkdtempSync(join(tmpdir(), `iter14-sib-${lang.id}-`));
+		try {
+			for (const [name, content] of Object.entries(lang.files)) writeFileSync(join(dir, name), content, "utf8");
+			const { pi } = makePi({ astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args) });
+			const rep = await lang.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir, shallow: true });
+			const hits = rep.ruleFindings.filter(f => f.rule === "duplicate-test-matrix" && f.severity === "advisory");
+			assert.equal(hits.length, 3, `${lang.id}: expected 3 duplicate-test-matrix advisories (including sibling pair), got ${JSON.stringify(hits)}`);
+			const sibling = hits.find(h => (h.symbol || "").includes(lang.siblingSubstr));
+			assert.ok(sibling, `${lang.id}: expected sibling pair containing ${lang.siblingSubstr}, got ${JSON.stringify(hits.map(h => h.symbol))}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});

@@ -5,7 +5,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { collectCoverageGateFindings } from "../omp/.omp/agent/hooks/lib/coverage-gate.ts";
 import { defaultReferenceConfig } from "../omp/.omp/agent/hooks/lib/reference.ts";
 import type { QualityDelta } from "../omp/.omp/agent/hooks/lib/quality.ts";
-import { initRepo } from "./quality-test-support.ts";
+import { initRepo, runCommand, writeRepoFile } from "./quality-test-support.ts";
 
 interface ExecCall {
 	cmd: string;
@@ -214,6 +214,530 @@ test("caps subsumed subtest leaves at 4 and runs leaf tests in parallel with <=5
 		for (const t of leafTimeouts) assert.ok(t >= 1_000 && t <= 5_000);
 		assert.equal(res.advisoryRules.length, 1);
 		assert.equal(res.advisoryRules[0]?.rule, "subsumed-subtest-row");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+function makeRealPi(): ExtensionAPI {
+	return {
+		async exec(cmd: string, args: string[], opts?: { cwd?: string }) {
+			return runCommand(opts?.cwd ?? "", cmd, args);
+		},
+	} as unknown as ExtensionAPI;
+}
+
+function makeDeltaWithFns(
+	added: Array<{ file: string; name: string; line: number; cognitive: number; exported: boolean }>,
+): QualityDelta {
+	return {
+		functions: {
+			added: added.map(fn => ({
+				file: fn.file,
+				name: fn.name,
+				line: fn.line,
+				cyclomatic: fn.cognitive + 1,
+				cognitive: fn.cognitive,
+				maxDepth: 1,
+				paramCount: 2,
+				closures: 0,
+				exported: fn.exported,
+				passThrough: false,
+				callDepth: 0,
+				callees: 0,
+			})),
+			removed: [],
+			changed: [],
+		},
+	} as unknown as QualityDelta;
+}
+
+const SHARED_KEY_GO = [
+	"package store",
+	"",
+	'import (',
+	'\t"errors"',
+	'\t"strings"',
+	")",
+	"",
+	'var ErrNotFound = errors.New("not found")',
+	"",
+	"func buildSharedKey(tenant, raw string) (string, error) {",
+	'\tif tenant == "" {',
+	'\t\treturn "", errors.New("empty tenant")',
+	"\t}",
+	'\tif raw == "" {',
+	'\t\treturn "", errors.New("empty raw")',
+	"\t}",
+	'\tif strings.Contains(raw, ":") {',
+	'\t\treturn "", errors.New("colon in raw")',
+	"\t}",
+	'\treturn tenant + ":" + raw, nil',
+	"}",
+	"",
+	"func GetItem(m map[string]string, tenant, raw string) (string, error) {",
+	"\tk, err := buildSharedKey(tenant, raw)",
+	"\tif err != nil {",
+	'\t\treturn "", err',
+	"\t}",
+	"\tv, ok := m[k]",
+	"\tif !ok {",
+	'\t\treturn "", ErrNotFound',
+	"\t}",
+	"\treturn v, nil",
+	"}",
+	"",
+	"func DeleteItem(m map[string]string, tenant, raw string) error {",
+	"\tk, err := buildSharedKey(tenant, raw)",
+	"\tif err != nil {",
+	"\t\treturn err",
+	"\t}",
+	"\tif _, ok := m[k]; !ok {",
+	"\t\treturn ErrNotFound",
+	"\t}",
+	"\tdelete(m, k)",
+	"\treturn nil",
+	"}",
+	"",
+].join("\n");
+
+const SHARED_KEY_TESTS_REPLAY = [
+	"package store",
+	"",
+	'import "testing"',
+	"",
+	"func TestBuildSharedKey(t *testing.T) {",
+	'\tt.Run("happy-path", func(t *testing.T) {',
+	'\t\tgot, err := buildSharedKey("t1", "k1")',
+	'\t\tif err != nil || got != "t1:k1" { t.Fatalf("got=%q err=%v", got, err) }',
+	"\t})",
+	'\tt.Run("empty-tenant", func(t *testing.T) {',
+	'\t\tif _, err := buildSharedKey("", "k1"); err == nil { t.Fatal("want err") }',
+	"\t})",
+	'\tt.Run("empty-raw", func(t *testing.T) {',
+	'\t\tif _, err := buildSharedKey("t1", ""); err == nil { t.Fatal("want err") }',
+	"\t})",
+	'\tt.Run("colon-in-raw", func(t *testing.T) {',
+	'\t\tif _, err := buildSharedKey("t1", "a:b"); err == nil { t.Fatal("want err") }',
+	"\t})",
+	"}",
+	"",
+	"func TestGetItem(t *testing.T) {",
+	'\tm := map[string]string{"t1:k1": "v1"}',
+	'\tt.Run("happy-path", func(t *testing.T) {',
+	'\t\tgot, err := GetItem(m, "t1", "k1")',
+	'\t\tif err != nil || got != "v1" { t.Fatalf("got=%q err=%v", got, err) }',
+	"\t})",
+	'\tt.Run("empty-tenant", func(t *testing.T) {',
+	'\t\tif _, err := GetItem(m, "", "k1"); err == nil { t.Fatal("want err") }',
+	"\t})",
+	'\tt.Run("empty-raw", func(t *testing.T) {',
+	'\t\tif _, err := GetItem(m, "t1", ""); err == nil { t.Fatal("want err") }',
+	"\t})",
+	'\tt.Run("colon-in-raw", func(t *testing.T) {',
+	'\t\tif _, err := GetItem(m, "t1", "a:b"); err == nil { t.Fatal("want err") }',
+	"\t})",
+	"}",
+	"",
+	"func TestDeleteItem(t *testing.T) {",
+	'\tt.Run("happy-path", func(t *testing.T) {',
+	'\t\tm := map[string]string{"t1:k1": "v1"}',
+	'\t\tif err := DeleteItem(m, "t1", "k1"); err != nil { t.Fatalf("err=%v", err) }',
+	"\t})",
+	'\tt.Run("empty-tenant", func(t *testing.T) {',
+	'\t\tif err := DeleteItem(map[string]string{}, "", "k1"); err == nil { t.Fatal("want err") }',
+	"\t})",
+	'\tt.Run("empty-raw", func(t *testing.T) {',
+	'\t\tif err := DeleteItem(map[string]string{}, "t1", ""); err == nil { t.Fatal("want err") }',
+	"\t})",
+	'\tt.Run("colon-in-raw", func(t *testing.T) {',
+	'\t\tif err := DeleteItem(map[string]string{}, "t1", "a:b"); err == nil { t.Fatal("want err") }',
+	"\t})",
+	"}",
+	"",
+].join("\n");
+
+const SHARED_KEY_TESTS_LEAN = [
+	"package store",
+	"",
+	'import "testing"',
+	"",
+	"func TestBuildSharedKey(t *testing.T) {",
+	'\tt.Run("happy-path", func(t *testing.T) {',
+	'\t\tgot, err := buildSharedKey("t1", "k1")',
+	'\t\tif err != nil || got != "t1:k1" { t.Fatalf("got=%q err=%v", got, err) }',
+	"\t})",
+	'\tt.Run("empty-tenant", func(t *testing.T) {',
+	'\t\tif _, err := buildSharedKey("", "k1"); err == nil { t.Fatal("want err") }',
+	"\t})",
+	'\tt.Run("empty-raw", func(t *testing.T) {',
+	'\t\tif _, err := buildSharedKey("t1", ""); err == nil { t.Fatal("want err") }',
+	"\t})",
+	'\tt.Run("colon-in-raw", func(t *testing.T) {',
+	'\t\tif _, err := buildSharedKey("t1", "a:b"); err == nil { t.Fatal("want err") }',
+	"\t})",
+	"}",
+	"",
+	"func TestGetItem(t *testing.T) {",
+	'\tm := map[string]string{"t1:k1": "v1"}',
+	'\tt.Run("happy-path", func(t *testing.T) {',
+	'\t\tgot, err := GetItem(m, "t1", "k1")',
+	'\t\tif err != nil || got != "v1" { t.Fatalf("got=%q err=%v", got, err) }',
+	"\t})",
+	'\tt.Run("empty-store-error", func(t *testing.T) {',
+	'\t\tif _, err := GetItem(map[string]string{}, "t1", "k1"); err == nil { t.Fatal("want err") }',
+	"\t})",
+	"}",
+	"",
+].join("\n");
+
+test("iter14-shared-key-helper-3-test-replay-blocks-while-lean-caller-wiring-passes", async () => {
+	const cfg = { ...defaultReferenceConfig(), coverageGate: "strict" as const };
+	const delta = makeDeltaWithFns([
+		{ file: "store.go", name: "buildSharedKey", line: 10, cognitive: 4, exported: false },
+		{ file: "store.go", name: "GetItem", line: 23, cognitive: 2, exported: true },
+		{ file: "store.go", name: "DeleteItem", line: 35, cognitive: 2, exported: true },
+	]);
+
+	// Case A: 3-test replay must hard-block in strict mode naming buildSharedKey and TestBuildSharedKey.
+	const repoA = initRepo({ "go.mod": "module example.com/fanin\n\ngo 1.22\n" });
+	try {
+		writeRepoFile(repoA, "store/store.go", SHARED_KEY_GO);
+		writeRepoFile(repoA, "store/store_test.go", SHARED_KEY_TESTS_REPLAY);
+		const resA = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repoA, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["store"],
+			["store/store.go", "store/store_test.go"],
+			[{ pkg: "store", diff: delta }],
+			cfg,
+		);
+		const faninA = resA.findings.filter(f => f.severity === "universal" && f.message.includes("buildSharedKey"));
+		assert.equal(faninA.length, 2, `expected 2 fanin blocks (TestGetItem + TestDeleteItem), got ${JSON.stringify(resA.findings)}`);
+		for (const f of faninA) {
+			assert.match(f.message, /buildSharedKey/);
+			assert.match(f.message, /TestBuildSharedKey/);
+		}
+	} finally {
+		rmSync(repoA, { recursive: true, force: true });
+	}
+
+	// Case B: lean caller wiring (happy-path + empty-store-error) must pass with 0 fanin findings.
+	const repoB = initRepo({ "go.mod": "module example.com/fanin\n\ngo 1.22\n" });
+	try {
+		writeRepoFile(repoB, "store/store.go", SHARED_KEY_GO);
+		writeRepoFile(repoB, "store/store_test.go", SHARED_KEY_TESTS_LEAN);
+		const resB = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repoB, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["store"],
+			["store/store.go", "store/store_test.go"],
+			[{ pkg: "store", diff: delta }],
+			cfg,
+		);
+		const faninB = resB.findings.filter(f => f.message.includes("buildSharedKey") && f.message.includes("replays"));
+		assert.equal(faninB.length, 0, `unexpected fanin findings: ${JSON.stringify(faninB)}`);
+	} finally {
+		rmSync(repoB, { recursive: true, force: true });
+	}
+
+	// Case C: pre-existing subtests in HEAD must NEVER be counted as replayLeaves when 1 new subtest is added.
+	const repoC = initRepo({
+		"go.mod": "module example.com/fanin\n\ngo 1.22\n",
+		"store/store.go": SHARED_KEY_GO,
+		"store/store_test.go": SHARED_KEY_TESTS_REPLAY,
+	});
+	try {
+		const updatedStore = SHARED_KEY_GO.replace('"colon in raw"', '"colon not allowed"');
+		const updatedTest = SHARED_KEY_TESTS_REPLAY.replace(
+			'\t\tif _, err := GetItem(m, "t1", "a:b"); err == nil { t.Fatal("want err") }\n\t})\n}',
+			'\t\tif _, err := GetItem(m, "t1", "a:b"); err == nil { t.Fatal("want err") }\n\t})\n\tt.Run("not-found-new", func(t *testing.T) {\n\t\tif _, err := GetItem(map[string]string{}, "t1", "k1"); err == nil { t.Fatal("want err") }\n\t})\n}',
+		);
+		writeRepoFile(repoC, "store/store.go", updatedStore);
+		writeRepoFile(repoC, "store/store_test.go", updatedTest);
+		const resC = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repoC, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["store"],
+			["store/store.go", "store/store_test.go"],
+			[{ pkg: "store", diff: delta }],
+			cfg,
+		);
+		const faninC = resC.findings.filter(f => f.message.includes("replays") && f.message.includes("buildSharedKey"));
+		assert.equal(faninC.length, 0, `pre-existing HEAD subtests must not trigger fanin: ${JSON.stringify(faninC)}`);
+	} finally {
+		rmSync(repoC, { recursive: true, force: true });
+	}
+});
+
+test("iter14-failing-go-test-blocks-universal-even-when-covered", async () => {
+	const repo = initRepo({ "go.mod": "module example.com/faildemo\n\ngo 1.22\n" });
+	try {
+		writeRepoFile(
+			repo,
+			"pkg/calc.go",
+			"package pkg\nfunc Work(x int) int {\n\tif x > 0 { return 1 }\n\treturn 0\n}\n",
+		);
+		writeRepoFile(
+			repo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestWork(t *testing.T) {\n\tif Work(1) != 999 { t.Fatal("intentional failure") }\n}\n',
+		);
+		const cfg = { ...defaultReferenceConfig(), coverageGate: "strict" as const };
+		const res = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repo, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["pkg"],
+			["pkg/calc.go", "pkg/calc_test.go"],
+			[{ pkg: "pkg", diff: makeDelta("calc.go", 2, 2) }],
+			cfg,
+		);
+		assert.equal(res.findings.length, 1);
+		assert.equal(res.findings[0]?.severity, "universal");
+		assert.equal(res.findings[0]?.category, "test-failure");
+		assert.match(res.findings[0]?.message ?? "", /go test failed in touched package\(s\):.*--- FAIL: TestWork/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter14-two-tier-diff-coverage-blocks-below-70-and-advises-70-to-85", async () => {
+	const calcGo = [
+		"package tier",
+		"",
+		"func Score(x int) int {",
+		"\tif x == 1 {",
+		"\t\treturn 10",
+		"\t}",
+		"\tif x == 2 {",
+		"\t\treturn 20",
+		"\t}",
+		"\tif x == 3 {",
+		"\t\treturn 30",
+		"\t}",
+		"\tif x == 4 {",
+		"\t\treturn 40",
+		"\t}",
+		"\tif x == 5 {",
+		"\t\treturn 50",
+		"\t}",
+		"\treturn 0",
+		"}",
+		"",
+	].join("\n");
+	const cfg = { ...defaultReferenceConfig(), coverageGate: "strict" as const };
+	const delta = makeDeltaWithFns([{ file: "tier.go", name: "Score", line: 3, cognitive: 5, exported: true }]);
+
+	// Subcase 1: <70% covered -> universal hard block in strict mode (< 70.0%).
+	const repoLow = initRepo({ "go.mod": "module example.com/tier\n\ngo 1.22\n" });
+	try {
+		writeRepoFile(repoLow, "tier/tier.go", calcGo);
+		writeRepoFile(
+			repoLow,
+			"tier/tier_test.go",
+			'package tier\nimport "testing"\nfunc TestScore(t *testing.T) {\n\tif Score(1) != 10 { t.Fatal("bad") }\n}\n',
+		);
+		const resLow = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repoLow, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["tier"],
+			["tier/tier.go", "tier/tier_test.go"],
+			[{ pkg: "tier", diff: delta }],
+			cfg,
+		);
+		const block = resLow.findings.find(f => f.severity === "universal" && f.category === "rule");
+		assert.ok(block, `expected universal block <70%, got ${JSON.stringify(resLow.findings)}`);
+		assert.match(block.message, /covered=\d+\.\d+% < 70\.0%/);
+		assert.match(block.message, /\(Score\)/);
+		assert.equal(resLow.advisoryRules.filter(r => r.rule === "uncovered-diff-blocks").length, 0);
+	} finally {
+		rmSync(repoLow, { recursive: true, force: true });
+	}
+
+	// Subcase 2: 70%-85% covered (81.8% = 9/11 blocks) -> 1-shot [83%] advisory in strict mode with 1-decimal %.
+	const repoMid = initRepo({ "go.mod": "module example.com/tier\n\ngo 1.22\n" });
+	try {
+		writeRepoFile(repoMid, "tier/tier.go", calcGo);
+		writeRepoFile(
+			repoMid,
+			"tier/tier_test.go",
+			[
+				"package tier",
+				'import "testing"',
+				"func TestScore(t *testing.T) {",
+				'\tif Score(1) != 10 { t.Fatal("1") }',
+				'\tif Score(2) != 20 { t.Fatal("2") }',
+				'\tif Score(3) != 30 { t.Fatal("3") }',
+				'\tif Score(0) != 0 { t.Fatal("0") }',
+				"}",
+				"",
+			].join("\n"),
+		);
+		const resMid = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repoMid, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["tier"],
+			["tier/tier.go", "tier/tier_test.go"],
+			[{ pkg: "tier", diff: delta }],
+			cfg,
+		);
+		assert.equal(resMid.findings.filter(f => f.severity === "universal").length, 0);
+		const adv = resMid.findings.find(f => f.severity === "advisory" && f.category === "rule-advisory");
+		assert.ok(adv, `expected advisory finding in 70-85% band, got ${JSON.stringify(resMid.findings)}`);
+		assert.match(adv.message, /\[83%\] uncovered-diff-blocks:.*covered=\d+\.\d+% < 85\.0%/);
+		assert.equal(resMid.advisoryRules.filter(r => r.rule === "uncovered-diff-blocks").length, 1);
+	} finally {
+		rmSync(repoMid, { recursive: true, force: true });
+	}
+});
+
+test("iter14-timeout-emits-coverage-skipped-and-low-yield-test-bloat-advises-above-10-tloc-per-block", async () => {
+	// Timeout skip advisory
+	const repoTimeout = initRepo({
+		"go.mod": "module example.com/tout\n\ngo 1.22\n",
+		"pkg/a.go": "package pkg\nfunc Work(x int) int {\n\tif x > 0 { return 1 }\n\treturn 0\n}\n",
+	});
+	try {
+		const { pi } = makeExecPi((cmd) => {
+			if (cmd === "go") return { code: -1, stdout: "", stderr: "command timed out (SIGTERM)" };
+			return { code: 0, stdout: "", stderr: "" };
+		});
+		const cfg = { ...defaultReferenceConfig(), coverageGate: "strict" as const };
+		const res = await collectCoverageGateFindings(
+			pi,
+			{ repoRoot: repoTimeout, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["pkg"],
+			["pkg/a.go"],
+			[{ pkg: "pkg", diff: makeDelta("a.go", 2, 2) }],
+			cfg,
+		);
+		assert.equal(res.findings.length, 1);
+		assert.equal(res.findings[0]?.severity, "advisory");
+		assert.equal(res.findings[0]?.category, "coverage-skipped");
+		assert.match(res.findings[0]?.message ?? "", /coverage check skipped \(go test timed out\)/);
+	} finally {
+		rmSync(repoTimeout, { recursive: true, force: true });
+	}
+
+	// Low-yield test bloat: >= 80 added test lines for 3 covered diff blocks (> 10.0 TLOC/Blk).
+	const repoBloat = initRepo({ "go.mod": "module example.com/bloat\n\ngo 1.22\n" });
+	try {
+		writeRepoFile(
+			repoBloat,
+			"pkg/a.go",
+			"package pkg\nfunc Work(x int) int {\n\tif x > 0 { return 1 }\n\treturn 0\n}\n",
+		);
+		const filler = Array.from({ length: 85 }, (_, i) => `\tif Work(${i + 1}) != 1 { t.Fatal("bad") }`).join("\n");
+		writeRepoFile(
+			repoBloat,
+			"pkg/a_test.go",
+			`package pkg\nimport "testing"\nfunc TestWork(t *testing.T) {\n\tif Work(0) != 0 { t.Fatal("zero") }\n${filler}\n}\n`,
+		);
+		const cfg = { ...defaultReferenceConfig(), coverageGate: "advisory" as const };
+		const res = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repoBloat, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["pkg"],
+			["pkg/a.go", "pkg/a_test.go"],
+			[{ pkg: "pkg", diff: makeDelta("a.go", 2, 2) }],
+			cfg,
+		);
+		const bloat = res.advisoryRules.find(r => r.rule === "low-yield-test-bloat");
+		assert.ok(bloat, `expected low-yield-test-bloat advisory, got ${JSON.stringify(res.advisoryRules)}`);
+		assert.match(bloat.message, /TLOC\/Blk > 10\.0/);
+		assert.ok(res.findings.some(f => f.message.includes("[84%] low-yield-test-bloat:")));
+	} finally {
+		rmSync(repoBloat, { recursive: true, force: true });
+	}
+});
+
+test("iter14-redundant-helper-test-flags-zero-unique-block-internal-test-and-allows-unique-branch-test", async () => {
+	const repo = initRepo({ "go.mod": "module example.com/helpertest\n\ngo 1.22\n" });
+	try {
+		const scopeGo = [
+			"package scope",
+			"",
+			"func newScope(x int) int {",
+			"\tif x == 0 {",
+			"\t\treturn 1",
+			"\t}",
+			"\treturn x * 2",
+			"}",
+			"",
+			"func formatEdge(x int) string {",
+			"\tif x == -999 {",
+			'\t\treturn "sentinel"',
+			"\t}",
+			"\tif x > 0 {",
+			'\t\treturn "pos"',
+			"\t}",
+			'\treturn "zero"',
+			"}",
+			"",
+			"func ExportedRun(x int) string {",
+			"\tif x < 0 {",
+			"\t\tx = 0",
+			"\t}",
+			"\tv := newScope(x)",
+			"\treturn formatEdge(v)",
+			"}",
+			"",
+		].join("\n");
+		const scopeTestGo = [
+			"package scope",
+			"",
+			'import "testing"',
+			"",
+			"func TestExportedRun(t *testing.T) {",
+			'\tif got := ExportedRun(0); got != "pos" {',
+			'\t\tt.Fatalf("got %q", got)',
+			"\t}",
+			'\tif got := ExportedRun(5); got != "pos" {',
+			'\t\tt.Fatalf("got %q", got)',
+			"\t}",
+			"}",
+			"",
+			"func TestNewScope(t *testing.T) {",
+			"\tif got := newScope(0); got != 1 {",
+			'\t\tt.Fatalf("got %d", got)',
+			"\t}",
+			"\tif got := newScope(5); got != 10 {",
+			'\t\tt.Fatalf("got %d", got)',
+			"\t}",
+			"}",
+			"",
+			"func TestFormatEdgeNegative(t *testing.T) {",
+			'\tif got := formatEdge(-999); got != "sentinel" {',
+			'\t\tt.Fatalf("got %q", got)',
+			"\t}",
+			"}",
+			"",
+		].join("\n");
+		writeRepoFile(repo, "scope/scope.go", scopeGo);
+		writeRepoFile(repo, "scope/scope_test.go", scopeTestGo);
+		const delta = makeDeltaWithFns([
+			{ file: "scope.go", name: "newScope", line: 3, cognitive: 1, exported: false },
+			{ file: "scope.go", name: "formatEdge", line: 10, cognitive: 2, exported: false },
+			{ file: "scope.go", name: "ExportedRun", line: 20, cognitive: 1, exported: true },
+		]);
+		const cfg = { ...defaultReferenceConfig(), coverageGate: "strict" as const };
+		const res = await collectCoverageGateFindings(
+			makeRealPi(),
+			{ repoRoot: repo, baseRev: "HEAD", source: "worktree", startedAtMs: Date.now() },
+			["scope"],
+			["scope/scope.go", "scope/scope_test.go"],
+			[{ pkg: "scope", diff: delta }],
+			cfg,
+		);
+		const helperRules = res.advisoryRules.filter(r => r.rule === "redundant-helper-test");
+		assert.equal(helperRules.length, 1, `expected 1 redundant-helper-test advisory, got ${JSON.stringify(helperRules)}`);
+		assert.match(helperRules[0]?.message ?? "", /TestNewScope/);
+		assert.doesNotMatch(helperRules[0]?.message ?? "", /TestFormatEdgeNegative/);
+		const helperFindings = res.findings.filter(f => f.message.includes("[87%] redundant-helper-test:"));
+		assert.equal(helperFindings.length, 1, `expected 1 [87%] redundant-helper-test finding, got ${JSON.stringify(res.findings)}`);
+		assert.equal(helperFindings[0]?.severity, "advisory");
+		assert.match(helperFindings[0]?.message ?? "", /TestNewScope/);
+		assert.doesNotMatch(helperFindings[0]?.message ?? "", /TestFormatEdgeNegative/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

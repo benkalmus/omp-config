@@ -3,7 +3,20 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { buildUnitFileStats, executableDetail, normalizePath, type AnalyzeRequest, type LanguageAdapter, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
+import {
+	boundedDeadlineTimeout,
+	buildUnitFileStats,
+	execExternalTool,
+	executableDetail,
+	isDeadlineBelow,
+	normalizePath,
+	shouldRunExternalSource,
+	type AnalyzeRequest,
+	type LanguageAdapter,
+	type RawFuncMetric,
+	type SnapshotSettings,
+} from "../adapters.ts";
+import { isExecTimeout } from "../index-compile.ts";
 import {
 	AnalysisError,
 	emptyQualityReport,
@@ -115,7 +128,8 @@ const tsAdapter: LanguageAdapter = {
 		const configRoot = req.referenceRoot ?? req.repoRoot ?? req.cwd;
 		const declaredTs = typescriptDeclared(configRoot, req.unitDir);
 		const projectRoot = findTsProjectRoot(configRoot, req.unitDir);
-		if (declaredTs && !findLocalBinary(projectRoot, "tsc")) {
+		const tscBin = declaredTs ? findLocalBinary(projectRoot, "tsc") : null;
+		if (declaredTs && !tscBin) {
 			throw new AnalysisError(
 				"typescript",
 				`missing compiler for declared TypeScript project at ${projectRoot}; install project dependencies and rerun make install-tools`,
@@ -127,6 +141,7 @@ const tsAdapter: LanguageAdapter = {
 		const referenceRoot = req.referenceRoot ?? req.unitDir;
 		const unit = relative(referenceRoot, req.unitDir).replace(/\\/g, "/") || ".";
 		const config = req.referenceConfig ?? loadReferenceConfig(req.cwd);
+		const analyzerTimeout = boundedDeadlineTimeout(req.deadlineMs, config.analysisTimeoutMs);
 		const analyzerPath = findTscheck();
 		const args = [
 			"-dir",
@@ -138,7 +153,7 @@ const tsAdapter: LanguageAdapter = {
 		];
 		if (config.privateUnderscore) args.push("-underscore-private");
 		if (config.testSkipWrappers.length > 0) args.push("-test-skip-wrappers", ...config.testSkipWrappers);
-		args.push("-timeout-ms", String(config.analysisTimeoutMs));
+		args.push("-timeout-ms", String(analyzerTimeout));
 		args.push(`-dup-interfaces=${config.dupInterfaces}`);
 		args.push(`-dup-configs=${config.dupConfigs}`);
 		args.push(`-min-file-cog=${config.minNewFileCognitive}`);
@@ -152,7 +167,7 @@ const tsAdapter: LanguageAdapter = {
 		if (req.fileFilter) args.push("-file", req.fileFilter);
 		let res;
 		try {
-			res = await pi.exec("node", [analyzerPath, ...args], { cwd: req.cwd });
+			res = await pi.exec("node", [analyzerPath, ...args], { cwd: req.cwd, timeout: analyzerTimeout + 1_000 });
 		} catch (err) {
 			throw new AnalysisError("tscheck", err instanceof Error ? err.message : String(err), "tscheck analyze");
 		}
@@ -166,15 +181,12 @@ const tsAdapter: LanguageAdapter = {
 			throw new AnalysisError("tscheck", "returned invalid JSON", "tscheck analyze", res.code);
 		}
 		const report = mapReport(parsed);
-		let tscFindings: RuleFinding[] = [];
-		let tscStatus = "not-declared";
-		if (declaredTs) {
-			const result = await runLocalTsc(pi, req, unitFiles, projectRoot);
-			tscFindings = result.findings;
-			tscStatus = result.status;
-		}
-		const lintFindings = await runLocalEslint(pi, req, unitFiles, projectRoot);
-		const configNote = `tsc:${tscStatus};eslint:${lintFindings.status};underscore-private:${config.privateUnderscore}`;
+		const skippedChecks: string[] = [];
+		const tscResult = tscBin
+			? await runLocalTsc(pi, req, unitFiles, projectRoot, tscBin, skippedChecks)
+			: { findings: [] as RuleFinding[], status: "not-declared" };
+		const lintFindings = await runLocalEslint(pi, req, unitFiles, projectRoot, skippedChecks);
+		const configNote = `tsc:${tscResult.status};eslint:${lintFindings.status};underscore-private:${config.privateUnderscore}`;
 		const rawSummary = parsed.summary as (QualitySummary & { elapsedMs?: number }) | undefined;
 		return {
 			...report,
@@ -188,8 +200,9 @@ const tsAdapter: LanguageAdapter = {
 				diagnosticProfile: configNote,
 				durationMs: rawSummary?.elapsedMs,
 				filesLoaded: (parsed.summary as QualitySummary & { filesLoaded?: number }).filesLoaded,
+				...(skippedChecks.length > 0 ? { skippedChecks } : {}),
 			},
-			ruleFindings: [...report.ruleFindings, ...tscFindings, ...lintFindings.findings],
+			ruleFindings: [...report.ruleFindings, ...tscResult.findings, ...lintFindings.findings],
 		};
 	},
 };
@@ -304,21 +317,6 @@ function parseTscFindings(text: string, unitDir: string, outputRoot: string): Ru
 	return findings;
 }
 
-async function execTsc(
-	pi: ExtensionAPI,
-	tsc: string,
-	args: string[],
-	outputRoot: string,
-	generated: GeneratedTsconfig | null,
-): Promise<{ code: number; stdout: string; stderr?: string }> {
-	try {
-		return await pi.exec(tsc, args, { cwd: outputRoot });
-	} catch (err) {
-		if (generated) generated.cleanup();
-		throw new AnalysisError("typescript", err instanceof Error ? err.message : String(err), "node_modules/.bin/tsc --noEmit");
-	}
-}
-
 function prepareTscInvocation(
 	req: AnalyzeRequest,
 	unitFiles: string[],
@@ -346,22 +344,29 @@ async function runLocalTsc(
 	req: AnalyzeRequest,
 	unitFiles: string[],
 	projectRoot: string,
+	tsc: string,
+	skippedChecks: string[],
 ): Promise<{ findings: RuleFinding[]; status: string }> {
-	const tsc = findLocalBinary(projectRoot, "tsc");
-	if (!tsc) {
-		throw new AnalysisError(
-			"typescript",
-			`missing compiler for declared TypeScript project at ${projectRoot}; install project dependencies and rerun make install-tools`,
-			"node_modules/.bin/tsc --noEmit",
-			undefined,
-		);
+	if (!shouldRunExternalSource(req, "ts:tsc")) {
+		return { findings: [], status: "clean-current-skip" };
+	}
+	if (isDeadlineBelow(req.deadlineMs, 1_500)) {
+		skippedChecks.push("ts:tsc");
+		return { findings: [], status: "deadline-skipped" };
 	}
 	const { args, outputRoot, generated } = prepareTscInvocation(req, unitFiles, projectRoot);
-	const res = await execTsc(pi, tsc, args, outputRoot, generated);
+	const timeout = boundedDeadlineTimeout(req.deadlineMs, 15_000);
+	const startedAt = Date.now();
+	const res = await execExternalTool(pi, tsc, args, outputRoot, timeout);
 	generated?.cleanup();
 	const text = `${res.stdout}\n${res.stderr ?? ""}`;
-	if (res.code !== 0 && !/error TS\d+/.test(text)) {
-		throw new AnalysisError("typescript", executableDetail(res), "node_modules/.bin/tsc --noEmit", res.code);
+	if (res.threw || (res.code !== 0 && !/error TS\d+/.test(text))) {
+		const detail = executableDetail(res);
+		if (isExecTimeout(res.code, detail, Date.now() - startedAt, timeout)) {
+			skippedChecks.push("ts:tsc");
+			return { findings: [], status: "timeout-skipped" };
+		}
+		throw new AnalysisError("typescript", detail, "node_modules/.bin/tsc --noEmit", res.threw ? undefined : res.code);
 	}
 	return { findings: parseTscFindings(text, req.unitDir, outputRoot), status: "checked" };
 }
@@ -459,18 +464,25 @@ async function runLocalEslint(
 	req: AnalyzeRequest,
 	unitFiles: string[],
 	projectRoot: string,
+	skippedChecks: string[],
 ): Promise<{ findings: RuleFinding[]; status: string }> {
 	const eslint = findLocalBinary(projectRoot, "eslint");
-	if (!eslint || !eslintConfigPresent(projectRoot)) {
-		return { findings: [], status: "not-configured" };
+	if (!eslint || !eslintConfigPresent(projectRoot)) return { findings: [], status: "not-configured" };
+	if (!shouldRunExternalSource(req, "ts:eslint")) return { findings: [], status: "clean-current-skip" };
+	if (isDeadlineBelow(req.deadlineMs, 1_500)) {
+		skippedChecks.push("ts:eslint");
+		return { findings: [], status: "deadline-skipped" };
 	}
-	let res;
-	try {
-		res = await pi.exec(eslint, ["--format", "json", ...unitFiles], { cwd: projectRoot });
-	} catch {
-		return { findings: [], status: "failed-to-run" };
+	const timeout = boundedDeadlineTimeout(req.deadlineMs, 10_000);
+	const startedAt = Date.now();
+	const res = await execExternalTool(pi, eslint, ["--format", "json", ...unitFiles], projectRoot, timeout);
+	if (res.code !== 0 && res.code !== 1) {
+		if (isExecTimeout(res.code, executableDetail(res), Date.now() - startedAt, timeout)) {
+			skippedChecks.push("ts:eslint");
+			return { findings: [], status: "timeout-skipped" };
+		}
+		return { findings: [], status: res.threw ? "failed-to-run" : "failed" };
 	}
-	if (res.code !== 0 && res.code !== 1) return { findings: [], status: "failed" };
 	const parsed = parseEslintOutput(res.stdout);
 	if (parsed === null) return { findings: [], status: "failed" };
 	return { findings: collectEslintFindings(parsed, req.unitDir, projectRoot), status: "checked" };

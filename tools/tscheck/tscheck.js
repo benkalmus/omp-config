@@ -1849,7 +1849,104 @@ function evalTsInterfaceNode(n, sf, file, implMethodSets) {
   return evalTsPropCap(file, line, name, exported, props);
 }
 
+function evalTsTypeAliasNode(n, sf, file) {
+  if (!ts.isTypeLiteralNode(n.type) || /(?:Options|Config|Props|State)$/.test(n.name.text)) return null;
+  const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const props = n.type.members.filter((m) => ts.isPropertySignature(m)).length;
+  const exported = tsHasExportModifier(n);
+  return evalTsPropCap(file, line, n.name.text, exported, props);
+}
+
 const TS_PARAM_BAG_MIN_FIELDS = 4;
+const TS_UNPACK_BAG_MIN_FIELDS = 3;
+const TS_CONTAINER_TYPES = new Set([
+  "Array", "ReadonlyArray", "Set", "ReadonlySet", "Map", "ReadonlyMap",
+  "Record", "WeakMap", "WeakSet", "Iterable", "Iterator", "AsyncIterable", "AsyncIterator",
+]);
+
+function scanTsTypeRef(typeNode, inContainer, scalarOut, containerOut) {
+  const tname = typeNode.typeName.text;
+  const nextContainer = inContainer || TS_CONTAINER_TYPES.has(tname);
+  if (!TS_CONTAINER_TYPES.has(tname) && tname !== "Promise") {
+    (inContainer ? containerOut : scalarOut).add(tname);
+  }
+  for (const arg of typeNode.typeArguments || []) {
+    scanTsReturnTypeNode(arg, nextContainer, scalarOut, containerOut);
+  }
+}
+
+function scanTsReturnTypeNode(typeNode, inContainer, scalarOut, containerOut) {
+  if (!typeNode) return;
+  if (ts.isArrayTypeNode(typeNode)) {
+    scanTsReturnTypeNode(typeNode.elementType, true, scalarOut, containerOut);
+    return;
+  }
+  if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName)) {
+    scanTsTypeRef(typeNode, inContainer, scalarOut, containerOut);
+    return;
+  }
+  ts.forEachChild(typeNode, (c) => scanTsReturnTypeNode(c, inContainer, scalarOut, containerOut));
+}
+
+function isTsUnpackClassCandidate(n, fields) {
+  if (!n.name || tsHasExportModifier(n) || (n.heritageClauses && n.heritageClauses.length > 0)) return false;
+  if (/(?:Options|Config|Props|State|Error)$/.test(n.name.text)) return false;
+  return fields >= TS_UNPACK_BAG_MIN_FIELDS && !n.members.some((m) => ts.isMethodDeclaration(m));
+}
+
+class TsReturnBagIndex {
+  constructor(prodMods, stripUnit) {
+    this.ctorFns = new Map();
+    this.scalarRetFns = new Map();
+    this.disqualified = new Set();
+    this.refFiles = new Map();
+    for (const mod of prodMods) this.scanMod(mod, stripUnit(mod.relFile));
+  }
+
+  scanMod(mod, file) {
+    const sf = mod.sourceFile;
+    const walk = (n, fnKey) => {
+      if (ts.isIdentifier(n)) addCallGraphEdge(this.refFiles, n.text, file);
+      let nextFn = fnKey;
+      if (ts.isFunctionLike(n)) {
+        nextFn = `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
+        this.recordFunc(n, nextFn);
+      } else if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && fnKey) {
+        addCallGraphEdge(this.ctorFns, n.expression.text, fnKey);
+      } else if (ts.isPropertyDeclaration(n) || ts.isPropertySignature(n) || ts.isVariableDeclaration(n)) {
+        collectTypeRefNamesInNode(n.type, this.disqualified);
+      }
+      ts.forEachChild(n, (c) => walk(c, nextFn));
+    };
+    walk(sf, "");
+  }
+
+  recordFunc(fn, fnKey) {
+    for (const p of fn.parameters) collectTypeRefNamesInNode(p.type, this.disqualified);
+    if (!fn.type) return;
+    const scalar = new Set();
+    const container = new Set();
+    scanTsReturnTypeNode(fn.type, false, scalar, container);
+    for (const name of container) this.disqualified.add(name);
+    for (const name of scalar) addCallGraphEdge(this.scalarRetFns, name, fnKey);
+  }
+
+  evalClass(n, sf, file) {
+    const fields = collectClassFieldNames(n).size;
+    if (!isTsUnpackClassCandidate(n, fields)) return null;
+    const name = n.name.text;
+    if (this.disqualified.has(name)) return null;
+    if ((this.ctorFns.get(name)?.size ?? 0) !== 1 || (this.scalarRetFns.get(name)?.size ?? 0) !== 1) return null;
+    const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+    const breadth = Math.max(1, this.refFiles.get(name)?.size ?? 0);
+    return {
+      file, line, rule: "type-lifetime",
+      message: `unexported 0-method class ${name} (${fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); return a tuple/object directly or put cohesive methods on a shared class`,
+      source: "tscheck:type-lifetime", severity: "error", symbol: name, value: breadth,
+    };
+  }
+
+}
 
 function collectTypeRefNamesInNode(typeNode, out) {
   if (!typeNode) return;
@@ -1953,23 +2050,18 @@ function collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit
   const implMethodSets = collectTsImplMethodSets(modules);
   const sigRefs = collectTsSigTypeRefs(prodMods);
   const extCalls = collectTsExtMethodCalls(prodMods, collectTsClassMethodMap(prodMods));
+  const bagIndex = new TsReturnBagIndex(prodMods, stripUnit);
   const findings = [];
   for (const mod of prodMods) {
     const file = stripUnit(mod.relFile);
     if (!reportedSet.has(file)) continue;
     const sf = mod.sourceFile;
     const walk = (n) => {
-      if (ts.isInterfaceDeclaration(n)) {
-        const hit = evalTsInterfaceNode(n, sf, file, implMethodSets);
-        if (hit) findings.push(hit);
-      } else if (ts.isClassDeclaration(n)) {
-        const hit = evalTsClassParamBag(n, sf, file, sigRefs, extCalls);
-        if (hit) findings.push(hit);
-      } else if (ts.isTypeAliasDeclaration(n) && ts.isTypeLiteralNode(n.type) && !/(?:Options|Config|Props|State)$/.test(n.name.text)) {
-        const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
-        const hit = evalTsPropCap(file, line, n.name.text, tsHasExportModifier(n), n.type.members.filter((m) => ts.isPropertySignature(m)).length);
-        if (hit) findings.push(hit);
-      }
+      let hit = null;
+      if (ts.isInterfaceDeclaration(n)) hit = evalTsInterfaceNode(n, sf, file, implMethodSets);
+      else if (ts.isClassDeclaration(n)) hit = evalTsClassParamBag(n, sf, file, sigRefs, extCalls) || bagIndex.evalClass(n, sf, file);
+      else if (ts.isTypeAliasDeclaration(n)) hit = evalTsTypeAliasNode(n, sf, file);
+      if (hit) findings.push(hit);
       ts.forEachChild(n, walk);
     };
     walk(sf);
@@ -3119,6 +3211,33 @@ function matchTsMatrixPair(fId, gId, graph) {
   return null;
 }
 
+function findTsCalleeReaching(callees, targetId, excludeId, prodCallees) {
+  for (const cid of callees) {
+    if (cid === excludeId) continue;
+    if (cid === targetId || tsProdReaches(cid, targetId, prodCallees)) return cid;
+  }
+  return "";
+}
+
+function isTsSharedPrivateHelper(h) {
+  return isTsPrivateProdFunc(h) && h.cognitive >= 2 && !isTsFactoryHelper(h);
+}
+
+function findTsSharedPrivateCallee(calleesA, calleesB, graph) {
+  for (const [hId, h] of graph.prodById) {
+    if (!isTsSharedPrivateHelper(h)) continue;
+    let aId = findTsCalleeReaching(calleesA, hId, "", graph.prodCallees);
+    if (!aId) continue;
+    let bId = findTsCalleeReaching(calleesB, hId, aId, graph.prodCallees);
+    if (!bId) {
+      aId = findTsCalleeReaching(calleesA, hId, aId, graph.prodCallees);
+      bId = aId ? findTsCalleeReaching(calleesB, hId, aId, graph.prodCallees) : "";
+    }
+    if (aId && bId) return [`${graph.prodById.get(aId).name}/${graph.prodById.get(bId).name}`, h.name];
+  }
+  return null;
+}
+
 function findTsMatrixCallEdge(t1, t2, graph) {
   for (const fId of t1.prodCallees) {
     for (const gId of t2.prodCallees) {
@@ -3126,7 +3245,7 @@ function findTsMatrixCallEdge(t1, t2, graph) {
       if (edge) return edge;
     }
   }
-  return null;
+  return findTsSharedPrivateCallee(t1.prodCallees, t2.prodCallees, graph);
 }
 
 function tsMatrixGramStats(ga, gb) {

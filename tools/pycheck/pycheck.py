@@ -975,6 +975,16 @@ def _py_ann_assign_fields(node: ast.ClassDef) -> list[tuple[str, ast.expr]]:
 
 
 _PY_PARAM_BAG_MIN_FIELDS = 4
+_PY_UNPACK_BAG_MIN_FIELDS = 3
+_PY_CONTAINER_TYPES = frozenset({
+    "list", "List", "set", "Set", "frozenset", "FrozenSet",
+    "dict", "Dict", "Sequence", "MutableSequence", "Mapping", "MutableMapping",
+    "Iterable", "Iterator", "Collection", "AbstractSet", "Generator",
+    "AsyncGenerator", "AsyncIterator", "AsyncIterable", "deque", "Deque",
+})
+_PY_EXEMPT_BAG_BASES = frozenset({
+    "Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "Protocol", "Exception", "BaseException",
+})
 
 
 def _py_init_self_fields(fn: ast.FunctionDef) -> set[str]:
@@ -1072,6 +1082,99 @@ def _py_collect_ext_method_calls(
     return out
 
 
+def _py_scan_return_ann(
+    ann: ast.AST, in_container: bool, scalar_out: set[str], container_out: set[str]
+) -> None:
+    if isinstance(ann, ast.Name):
+        (container_out if in_container else scalar_out).add(ann.id)
+        return
+    if isinstance(ann, ast.Attribute):
+        (container_out if in_container else scalar_out).add(ann.attr)
+        return
+    if isinstance(ann, ast.Subscript):
+        nested = in_container or _py_base_name(ann.value) in _PY_CONTAINER_TYPES
+        _py_scan_return_ann(ann.slice, nested, scalar_out, container_out)
+        return
+    for child in ast.iter_child_nodes(ann):
+        _py_scan_return_ann(child, in_container, scalar_out, container_out)
+
+
+def _py_is_unpack_bag_class(node: ast.ClassDef, fields: int) -> bool:
+    if not _py_is_private_name(node.name) or node.name.endswith(("Options", "Config")):
+        return False
+    if fields < _PY_UNPACK_BAG_MIN_FIELDS or _py_class_non_dunder_methods(node):
+        return False
+    return not any(
+        _py_base_name(b) in _PY_EXEMPT_BAG_BASES or _py_base_name(b).endswith(("Enum", "Error", "Exception", "Protocol"))
+        for b in node.bases
+    )
+
+
+class _PyReturnBagIndex:
+    def __init__(self, prod_trees: list[tuple[str, ast.AST]]) -> None:
+        self.ctor_fns: dict[str, set[str]] = {}
+        self.scalar_ret_fns: dict[str, set[str]] = {}
+        self.disqualified: set[str] = set()
+        self.ref_files: dict[str, set[str]] = {}
+        for rel, tree in prod_trees:
+            self._scan_tree(rel, tree)
+
+    def _scan_tree(self, rel: str, tree: ast.AST) -> None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                self.ref_files.setdefault(node.id, set()).add(rel)
+            elif isinstance(node, ast.Attribute):
+                self.ref_files.setdefault(node.attr, set()).add(rel)
+            elif isinstance(node, ast.ClassDef):
+                self.ref_files.setdefault(node.name, set()).add(rel)
+            elif isinstance(node, ast.AnnAssign):
+                names: set[str] = set()
+                collect_annotation_names(node.annotation, names)
+                self.disqualified.update(names)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self._scan_func(rel, node)
+
+    def _scan_func(self, rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        fn_key = f"{rel}:{node.name}:{node.lineno}"
+        args = node.args
+        all_args = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+        for extra in (args.vararg, args.kwarg):
+            if extra is not None:
+                all_args.append(extra)
+        for arg in all_args:
+            if arg.annotation is not None:
+                collect_annotation_names(arg.annotation, self.disqualified)
+        if node.returns is not None:
+            scalar: set[str] = set()
+            container: set[str] = set()
+            _py_scan_return_ann(node.returns, False, scalar, container)
+            self.disqualified.update(container)
+            for name in scalar:
+                self.scalar_ret_fns.setdefault(name, set()).add(fn_key)
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call):
+                cname = _py_base_name(sub.func)
+                if cname:
+                    self.ctor_fns.setdefault(cname, set()).add(fn_key)
+
+    def eval_unpack_only(self, rel: str, node: ast.ClassDef, fields: int) -> dict[str, object] | None:
+        if not _py_is_unpack_bag_class(node, fields) or node.name in self.disqualified:
+            return None
+        if len(self.ctor_fns.get(node.name, ())) != 1 or len(self.scalar_ret_fns.get(node.name, ())) != 1:
+            return None
+        breadth = max(1, len(self.ref_files.get(node.name, ())))
+        return {
+            "file": rel,
+            "line": node.lineno,
+            "rule": "type-lifetime",
+            "message": f"private 0-method class {node.name} ({fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); return a tuple directly or put cohesive methods on a shared class",
+            "source": "pycheck:type-lifetime",
+            "severity": "error",
+            "symbol": node.name,
+            "value": breadth,
+        }
+
+
 def _py_is_one_method_param_bag(
     node: ast.ClassDef,
     field_count: int,
@@ -1094,10 +1197,13 @@ def _py_eval_class_lifetime(
     methods_by_class: dict[str, set[str]],
     sig_refs: dict[str, set[str]],
     ext_calls: dict[str, set[str]],
+    bag_index: _PyReturnBagIndex,
 ) -> dict[str, object] | None:
     all_fields = len(_py_class_all_fields(node))
     if _py_is_one_method_param_bag(node, all_fields, sig_refs, ext_calls):
         return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"private class {node.name} has {all_fields} fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope class (>= 3 methods) or direct parameters", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": 1}
+    if hit := bag_index.eval_unpack_only(rel, node, all_fields):
+        return hit
     if node.name.endswith(("Options", "Config")):
         return None
     is_private = _py_is_private_name(node.name)
@@ -1134,12 +1240,13 @@ def _py_collect_type_lifetime(
     prod_methods = _py_index_class_methods(prod_trees)
     sig_refs = _py_collect_sig_type_refs(prod_trees)
     ext_calls = _py_collect_ext_method_calls(prod_trees, prod_methods)
+    bag_index = _PyReturnBagIndex(prod_trees)
     findings: list[dict[str, object]] = []
     for rel, tree in prod_trees:
         if rel not in selected_rels:
             continue
         for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef) and (hit := _py_eval_class_lifetime(rel, node, methods_by_class, sig_refs, ext_calls)):
+            if isinstance(node, ast.ClassDef) and (hit := _py_eval_class_lifetime(rel, node, methods_by_class, sig_refs, ext_calls, bag_index)):
                 findings.append(hit)
     return findings
 
@@ -2233,16 +2340,54 @@ def _py_match_matrix_edge(
     return None
 
 
+def _py_find_callee_reaching(
+    callees: list[int], target: int, exclude: int, prod_callees: dict[int, set[int]]
+) -> int:
+    for c in callees:
+        if c == exclude:
+            continue
+        if c == target or _py_reaches(c, target, prod_callees):
+            return c
+    return -1
+
+
+def _py_is_shared_private_helper(corpus: Corpus, info: FunctionInfo) -> bool:
+    if is_test_file(info.path) or not info.rel_unit:
+        return False
+    if _is_exported(info.bare, corpus.all_markers.get(info.path)):
+        return False
+    cog = cognitive_of(info.node)
+    return cog >= 2 and not _py_is_factory_helper(info, cog)
+
+
+def _py_find_shared_private_callee(
+    corpus: Corpus, callees_a: list[int], callees_b: list[int], prod_callees: dict[int, set[int]]
+) -> tuple[str, str] | None:
+    for h, info in enumerate(corpus.functions):
+        if not _py_is_shared_private_helper(corpus, info):
+            continue
+        a = _py_find_callee_reaching(callees_a, h, -1, prod_callees)
+        if a < 0:
+            continue
+        b = _py_find_callee_reaching(callees_b, h, a, prod_callees)
+        if b < 0:
+            a = _py_find_callee_reaching(callees_a, h, a, prod_callees)
+            b = _py_find_callee_reaching(callees_b, h, a, prod_callees) if a >= 0 else -1
+        if a >= 0 and b >= 0:
+            return (f"{corpus.functions[a].qualified}/{corpus.functions[b].qualified}", info.qualified)
+    return None
+
+
 def _py_find_reachable_pair(
     corpus: Corpus, callees_a: list[int], callees_b: list[int], prod_callees: dict[int, set[int]]
-) -> tuple[int, int] | None:
+) -> tuple[str, str] | None:
     for f in callees_a:
         for g in callees_b:
             if f == g:
                 continue
             if edge := _py_match_matrix_edge(corpus, f, g, prod_callees):
-                return edge
-    return None
+                return (corpus.functions[edge[0]].qualified, corpus.functions[edge[1]].qualified)
+    return _py_find_shared_private_callee(corpus, callees_a, callees_b, prod_callees)
 
 
 class _PyMatrixTest(NamedTuple):
@@ -2261,14 +2406,12 @@ def _py_eval_matrix_pair(
     edge = _py_find_reachable_pair(corpus, a.prod_callees, b.prod_callees, prod_callees)
     if edge is None:
         return None
-    caller_fn = corpus.functions[edge[0]]
-    callee_fn = corpus.functions[edge[1]]
     pair = sorted([f"{a.info.rel_unit}:{a.info.qualified}", f"{b.info.rel_unit}:{b.info.qualified}"])
     return {
         "file": a.info.rel_unit,
         "line": a.info.node.lineno,
         "rule": "duplicate-test-matrix",
-        "message": f"duplicate test matrix: {a.info.qualified} ({a.info.rel_unit}) and {b.info.qualified} ({b.info.rel_unit}) (jaccard={jf:.2f}, overlap={ov:.2f}); double-check whether {a.info.qualified} and {b.info.qualified} replay the same table assertions across {caller_fn.qualified} -> {callee_fn.qualified}",
+        "message": f"duplicate test matrix: {a.info.qualified} ({a.info.rel_unit}) and {b.info.qualified} ({b.info.rel_unit}) (jaccard={jf:.2f}, overlap={ov:.2f}); double-check whether {a.info.qualified} and {b.info.qualified} replay the same table assertions across {edge[0]} -> {edge[1]}",
         "source": "pycheck:duplicate-test-matrix",
         "severity": "advisory",
         "symbol": f"test-matrix:{pair[0]}|{pair[1]}",

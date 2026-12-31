@@ -1634,7 +1634,7 @@ test("coverageGate advisory and strict detect uncovered-diff-blocks and subsumed
 		stageRepoFile(repo, "pkg/calc.go", updatedCalc);
 		stageRepoFile(repo, "pkg/calc_test.go", updatedTestSubsumed);
 
-		// Advisory mode pauses once on both [83%] uncovered-diff-blocks and [82%] subsumed-subtest-row.
+		// Advisory mode pauses once on [83%] uncovered-diff-blocks; subsumed-subtest-row (68%) is informational (<80%).
 		const advPause = (await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'feat: classify negatives'" } },
 			ctx,
@@ -1642,8 +1642,7 @@ test("coverageGate advisory and strict detect uncovered-diff-blocks and subsumed
 		assert.equal(advPause?.block, true);
 		assert.match(advPause?.reason ?? "", /Advisory review/);
 		assert.match(advPause?.reason ?? "", /\[83%\] uncovered-diff-blocks/);
-		assert.match(advPause?.reason ?? "", /\[82%\] subsumed-subtest-row/);
-		assert.match(advPause?.reason ?? "", /TestClassify\/case-dup is subsumed by sibling TestClassify\/case-pos/);
+		assert.doesNotMatch(advPause?.reason ?? "", /\[82%\] subsumed-subtest-row/);
 
 		const advRetry = await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'feat: classify negatives'" } },
@@ -2139,6 +2138,73 @@ test("iter12-exempts-returned-exported-type-and-shared-leaf-new-package", async 
 		assert.doesNotMatch(flagged?.reason ?? "", /leaf\.Resolved/);
 		assert.doesNotMatch(flagged?.reason ?? "", /Thin new package check/);
 	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter14-coverage-gate-skipped-on-static-block-or-exhausted-deadline", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/covskip\n\ngo 1.22\n",
+		".omp-quality.json": JSON.stringify({ coverageGate: "strict" }),
+		"pkg/calc.go": "package pkg\nfunc Add(a, b int) int { return a + b }\n",
+		"pkg/calc_test.go": 'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal("bad") } }\n',
+	});
+	const prevTimeout = process.env.OMP_COMMIT_GATE_TIMEOUT_MS;
+	try {
+		stageRepoFile(repo, "pkg/calc.go", "package pkg\nfunc Add(a, b int) int { return b + a }\n");
+		stageRepoFile(
+			repo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal("bad") } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal("bad") } }\n',
+		);
+		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+		const event = { toolName: "bash", input: { command: "git commit -m 'update Add'" } };
+
+		// Static blocking finding in strict mode skips coverage-gate (no `go test -coverprofile`).
+		const blockingPi = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (!dir.includes("quality-rev-")) {
+					return {
+						code: 0,
+						stdout: JSON.stringify(astReport({
+							functions: [{ name: "Add", file: "calc.go", line: 2, cyclomatic: 14, cognitive: 18, exported: true, param_count: 2 }],
+						})),
+						stderr: "",
+					};
+				}
+				return { code: 0, stdout: JSON.stringify(astReport()), stderr: "" };
+			},
+		});
+		qualityGate(blockingPi.pi as never);
+		const blocked = (await blockingPi.handlers.get("tool_call")!(event, ctx)) as { block?: boolean; reason?: string };
+		assert.equal(blocked?.block, true);
+		assert.equal(
+			blockingPi.calls.some(c => c.cmd === "go" && c.args.some(a => a.startsWith("-coverprofile"))),
+			false,
+			"expected static blocking finding to skip go test -coverprofile",
+		);
+
+		// Exhausted OMP_COMMIT_GATE_TIMEOUT_MS (< 4000ms remaining) skips coverage-gate with advisory.
+		process.env.OMP_COMMIT_GATE_TIMEOUT_MS = "3000";
+		const deadlinePi = makePi({
+			astcheck() {
+				return { code: 0, stdout: JSON.stringify(astReport()), stderr: "" };
+			},
+		});
+		qualityGate(deadlinePi.pi as never);
+		const pre = (await deadlinePi.handlers.get("tool_call")!(event, ctx)) as { block?: boolean; reason?: string } | undefined;
+		const post = (await deadlinePi.handlers.get("tool_result")!(event, ctx)) as { additionalContext?: string } | undefined;
+		assert.notEqual(pre?.block, true, `expected deadline skip not to block, got=${JSON.stringify(pre)}`);
+		assert.equal(
+			deadlinePi.calls.some(c => c.cmd === "go" && c.args.some(a => a.startsWith("-coverprofile"))),
+			false,
+			"expected exhausted deadline to skip go test -coverprofile",
+		);
+		assert.match(post?.additionalContext ?? "", /skipped coverage-gate \(commit gate deadline reached\)/);
+	} finally {
+		if (prevTimeout === undefined) delete process.env.OMP_COMMIT_GATE_TIMEOUT_MS;
+		else process.env.OMP_COMMIT_GATE_TIMEOUT_MS = prevTimeout;
 		rmSync(repo, { recursive: true, force: true });
 	}
 });

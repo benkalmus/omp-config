@@ -703,6 +703,43 @@ func (c structLifetimeChecker) isBreadthOneZeroMethod(name string) bool {
 	return isBreadthOneChain(name, c.pkg, c.constructions, c.callers)
 }
 
+func funcReturnsScalarType(results *ast.FieldList, name string) bool {
+	if results == nil {
+		return false
+	}
+	matched := false
+	for _, f := range results.List {
+		expr := f.Type
+		if star, ok := expr.(*ast.StarExpr); ok {
+			expr = star.X
+		}
+		if id, ok := expr.(*ast.Ident); ok && id.Name == name {
+			matched = true
+			continue
+		}
+		if nodeMentionsIdent(f.Type, name) {
+			return false
+		}
+	}
+	return matched
+}
+
+func (c structLifetimeChecker) isUnpackOnlyReturnBag(name string, fields int, st *ast.StructType) (string, bool) {
+	if ast.IsExported(name) || fields < 3 || c.singleUseSet[name] || hasConcurrencyField(st) {
+		return "", false
+	}
+	nonResultRefs := c.pkg.methodReceivers[name] + c.pkg.paramTypeRefs[name] + c.pkg.fieldTypeRefs[name] + c.pkg.varTypeRefs[name]
+	if nonResultRefs != 0 || c.pkg.resultTypeRefs[name] != 1 || len(c.constructions[name]) != 1 {
+		return "", false
+	}
+	for _, item := range prodFuncDecls(c.pkg) {
+		if funcReturnsScalarType(item.fn.Type.Results, name) {
+			return item.fn.Name.Name, true
+		}
+	}
+	return "", false
+}
+
 func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (RuleFinding, bool) {
 	name := item.spec.Name.Name
 	fields, hasTag := countStructFields(st)
@@ -732,6 +769,10 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 	if c.isBreadthOneZeroMethod(name) {
 		msg := fmt.Sprintf("unexported 0-method struct %s has breadth-1 lifetime (constructed in 1 func and only forwarded down a single-caller chain); pass values directly or add cohesive methods", name)
 		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name)), true
+	}
+	if ctorName, ok := c.isUnpackOnlyReturnBag(name, fields, st); ok {
+		msg := fmt.Sprintf("unexported 0-method struct %s (%d fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); return multiple values directly or put cohesive methods on a shared receiver", name, fields)
+		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name, ctorName)), true
 	}
 	return RuleFinding{}, false
 }
@@ -962,11 +1003,17 @@ func countFuncsReferencingIdent(pkg *packageData, name string) int {
 	return count
 }
 
-func typeFileBreadth(pkg *packageData, name string) int {
+func typeFileBreadth(pkg *packageData, names ...string) int {
 	files := 0
 	for _, pf := range pkg.prodFiles {
-		if !ast.IsGenerated(pf.file) && nodeMentionsIdent(pf.file, name) {
-			files++
+		if ast.IsGenerated(pf.file) {
+			continue
+		}
+		for _, name := range names {
+			if name != "" && nodeMentionsIdent(pf.file, name) {
+				files++
+				break
+			}
 		}
 	}
 	return max(1, files)

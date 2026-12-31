@@ -1,7 +1,20 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import { buildUnitFileStats, executableDetail, normalizePath, resolveExecutable, type AnalyzeRequest, type LanguageAdapter, type SnapshotSettings } from "../adapters.ts";
+import {
+	boundedDeadlineTimeout,
+	buildUnitFileStats,
+	execExternalTool,
+	executableDetail,
+	isDeadlineBelow,
+	normalizePath,
+	resolveExecutable,
+	shouldRunExternalSource,
+	type AnalyzeRequest,
+	type LanguageAdapter,
+	type SnapshotSettings,
+} from "../adapters.ts";
+import { isExecTimeout } from "../index-compile.ts";
 import {
 	AnalysisError,
 	emptyQualityReport,
@@ -117,7 +130,13 @@ async function runRuff(
 	req: AnalyzeRequest,
 	files: string[],
 	config: QualityReferenceConfig,
+	skippedChecks: string[],
 ): Promise<RuleFinding[]> {
+	if (!shouldRunExternalSource(req, "python:ruff")) return [];
+	if (isDeadlineBelow(req.deadlineMs, 1_500)) {
+		skippedChecks.push("python:ruff");
+		return [];
+	}
 	const cwd = req.cwd;
 	const ruffRules = config.ruffProfile === "strict" ? STRICT_RUFF_RULES : DEFAULT_RUFF_RULES;
 	const args = [
@@ -129,13 +148,21 @@ async function runRuff(
 		ruffRules.join(","),
 		...files,
 	];
-	let res;
-	try {
-		res = await pi.exec("ruff", args, { cwd });
-	} catch (err) {
-		throw new AnalysisError("ruff", `missing executable; install ruff and ensure it is on PATH (omp-config docs mention python -m pip install ruff or your package manager). ${err instanceof Error ? err.message : String(err)}`, "ruff check");
+	const timeout = boundedDeadlineTimeout(req.deadlineMs, 12_000);
+	const startedAt = Date.now();
+	const res = await execExternalTool(pi, "ruff", args, cwd, timeout);
+	if (res.code !== 0 && res.code !== 1) {
+		const detail = executableDetail(res);
+		if (isExecTimeout(res.code, detail, Date.now() - startedAt, timeout)) {
+			skippedChecks.push("python:ruff");
+			return [];
+		}
+		if (res.threw) {
+			throw new AnalysisError("ruff", `missing executable; install ruff and ensure it is on PATH (omp-config docs mention python -m pip install ruff or your package manager). ${detail}`, "ruff check");
+		}
+		throw new AnalysisError("ruff", detail, `ruff check --select ${ruffRules.join(",")}`, res.code);
 	}
-	if ((res.code !== 0 && res.code !== 1) || !res.stdout.trim()) {
+	if (!res.stdout.trim()) {
 		throw new AnalysisError("ruff", executableDetail(res), `ruff check --select ${ruffRules.join(",")}`, res.code);
 	}
 	return parseRuffFindings(res.stdout, req, cwd);
@@ -198,7 +225,13 @@ async function runPyright(
 	req: AnalyzeRequest,
 	files: string[],
 	config: QualityReferenceConfig,
+	skippedChecks: string[],
 ): Promise<RuleFinding[]> {
+	if (!shouldRunExternalSource(req, "python:pyright")) return [];
+	if (isDeadlineBelow(req.deadlineMs, 1_500)) {
+		skippedChecks.push("python:pyright");
+		return [];
+	}
 	const cwd = req.cwd;
 	const args = ["--outputjson"];
 	if (req.repoRoot) {
@@ -207,14 +240,19 @@ async function runPyright(
 		if (pythonPath) args.push("--pythonpath", pythonPath);
 	}
 	args.push(...files);
-	let res;
-	try {
-		res = await pi.exec("pyright", args, { cwd });
-	} catch (err) {
-		throw new AnalysisError("pyright", `missing executable; install pyright and ensure it is on PATH (omp-config docs mention npm install -g pyright or your package manager). ${err instanceof Error ? err.message : String(err)}`, "pyright --outputjson");
-	}
+	const timeout = boundedDeadlineTimeout(req.deadlineMs, 15_000);
+	const startedAt = Date.now();
+	const res = await execExternalTool(pi, "pyright", args, cwd, timeout);
 	if (res.code !== 0 && res.code !== 1) {
-		throw new AnalysisError("pyright", executableDetail(res), "pyright --outputjson", res.code);
+		const detail = executableDetail(res);
+		if (isExecTimeout(res.code, detail, Date.now() - startedAt, timeout)) {
+			skippedChecks.push("python:pyright");
+			return [];
+		}
+		if (res.threw) {
+			throw new AnalysisError("pyright", `missing executable; install pyright and ensure it is on PATH (omp-config docs mention npm install -g pyright or your package manager). ${detail}`, "pyright --outputjson");
+		}
+		throw new AnalysisError("pyright", detail, "pyright --outputjson", res.code);
 	}
 	return parsePyrightFindings(res.stdout, req, cwd, config.pyrightProfile);
 }
@@ -293,10 +331,11 @@ async function runPycheck(
 ): Promise<QualityReport> {
 	const referenceRoot = req.referenceRoot ?? req.unitDir;
 	const unit = relative(referenceRoot, req.unitDir).replace(/\\/g, "/") || ".";
-	const args = pycheckArgs(referenceRoot, unit, req.fileFilter, config);
+	const analyzerTimeout = boundedDeadlineTimeout(req.deadlineMs, config.analysisTimeoutMs);
+	const args = pycheckArgs(referenceRoot, unit, req.fileFilter, { ...config, analysisTimeoutMs: analyzerTimeout });
 	let res;
 	try {
-		res = await pi.exec(resolveExecutable("pycheck") ?? "pycheck", args, { cwd: req.cwd });
+		res = await pi.exec(resolveExecutable("pycheck") ?? "pycheck", args, { cwd: req.cwd, timeout: analyzerTimeout + 1_000 });
 	} catch (err) {
 		throw new AnalysisError("pycheck", `missing executable; install or refresh pycheck with make install-tools in omp-config, or put $(go env GOPATH)/bin on PATH. ${err instanceof Error ? err.message : String(err)}`, "pycheck analyze");
 	}
@@ -353,9 +392,10 @@ export const pythonAdapter: LanguageAdapter = {
 		const unitFiles = listPythonFiles(req.unitDir, req.fileFilter);
 		if (unitFiles.length === 0) return emptyQualityReport();
 		const config = req.referenceConfig ?? loadReferenceConfig(req.cwd);
+		const skippedChecks: string[] = [];
 		const report = await runPycheck(pi, req, config);
-		const ruffFindings = await runRuff(pi, req, unitFiles, config);
-		const pyrightFindings = await runPyright(pi, req, unitFiles, config);
+		const ruffFindings = await runRuff(pi, req, unitFiles, config, skippedChecks);
+		const pyrightFindings = await runPyright(pi, req, unitFiles, config, skippedChecks);
 		const mappedFns = report.functions.map(fn => ({ ...fn, maxNestingDepth: fn.maxDepth ?? 0 }));
 		return {
 			...report,
@@ -370,6 +410,7 @@ export const pythonAdapter: LanguageAdapter = {
 				diagnosticProfile: `pyright-${config.pyrightProfile}+ruff-${config.ruffProfile}`,
 				durationMs: (report.summary as QualitySummary & { elapsedMs?: number }).elapsedMs,
 				filesLoaded: (report.summary as QualitySummary & { filesLoaded?: number }).filesLoaded,
+				...(skippedChecks.length > 0 ? { skippedChecks } : {}),
 			},
 			ruleFindings: [...report.ruleFindings, ...ruffFindings, ...pyrightFindings],
 		};

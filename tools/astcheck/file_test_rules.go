@@ -627,14 +627,35 @@ func funcConstructsInstance(fd *ast.FuncDecl) bool {
 	return found
 }
 
-func isConstructorHelper(info *funcInfo, decls map[string]*ast.FuncDecl) bool {
+func (g *pkgRuleGraph) returnsUnexportedZeroMethodStruct(fd *ast.FuncDecl) bool {
+	if fd == nil || fd.Type.Results == nil {
+		return false
+	}
+	for _, f := range fd.Type.Results.List {
+		retName := receiverBaseName(f.Type)
+		if retName == "" || ast.IsExported(retName) || g.pkg.methodReceivers[retName] != 0 {
+			continue
+		}
+		for _, s := range g.pkg.structs {
+			if s.name == retName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (g *pkgRuleGraph) isConstructorHelper(info *funcInfo, decls map[string]*ast.FuncDecl) bool {
+	fd := decls[funcDeclKey(info.metric.File, info.metric.Line)]
+	if g.returnsUnexportedZeroMethodStruct(fd) {
+		return false
+	}
 	if isConstructorName(info.bareName) {
 		return true
 	}
 	if info.metric.Cognitive != 0 {
 		return false
 	}
-	fd := decls[funcDeclKey(info.metric.File, info.metric.Line)]
 	return funcConstructsInstance(fd)
 }
 
@@ -700,7 +721,7 @@ func (g *pkgRuleGraph) findRedundantLayerTests(tests []testFuncInfo) []RuleFindi
 		if info.metric.Exported || info.metric.Cognitive > layerTestMaxCog || len(g.prodCallers[gi]) != 1 {
 			continue
 		}
-		if isConstructorHelper(info, decls) || len(testsByCallee[gi]) == 0 {
+		if g.isConstructorHelper(info, decls) || len(testsByCallee[gi]) == 0 {
 			continue
 		}
 		ancestors := g.singleCallerAncestors(gi)
@@ -785,7 +806,41 @@ func (g *pkgRuleGraph) isWrapperReachableEdge(callerIdx, calleeIdx int) bool {
 	return caller.Cognitive <= 1 && caller.Cyclomatic <= 2
 }
 
-func (g *pkgRuleGraph) findReachableCalleePair(calleesA, calleesB []int) (string, string, bool) {
+func (g *pkgRuleGraph) findCalleeReaching(callees []int, target, exclude int) (int, bool) {
+	for _, c := range callees {
+		if c == exclude {
+			continue
+		}
+		if c == target || g.reaches(c, target) {
+			return c, true
+		}
+	}
+	return -1, false
+}
+
+func (g *pkgRuleGraph) findSharedPrivateCallee(calleesA, calleesB []int, decls map[string]*ast.FuncDecl) (string, string, bool) {
+	for h, info := range g.pkg.funcs {
+		if info.metric.Exported || info.metric.Cognitive < 2 || g.isConstructorHelper(info, decls) {
+			continue
+		}
+		a, okA := g.findCalleeReaching(calleesA, h, -1)
+		if !okA {
+			continue
+		}
+		b, okB := g.findCalleeReaching(calleesB, h, a)
+		if !okB {
+			a, okA = g.findCalleeReaching(calleesA, h, a)
+			b, okB = g.findCalleeReaching(calleesB, h, a)
+		}
+		if !okA || !okB {
+			continue
+		}
+		return g.pkg.funcs[a].metric.Name + "/" + g.pkg.funcs[b].metric.Name, info.metric.Name, true
+	}
+	return "", "", false
+}
+
+func (g *pkgRuleGraph) findReachableCalleePair(calleesA, calleesB []int, decls map[string]*ast.FuncDecl) (string, string, bool) {
 	for _, f := range calleesA {
 		for _, target := range calleesB {
 			if f == target {
@@ -799,16 +854,16 @@ func (g *pkgRuleGraph) findReachableCalleePair(calleesA, calleesB []int) (string
 			}
 		}
 	}
-	return "", "", false
+	return g.findSharedPrivateCallee(calleesA, calleesB, decls)
 }
 
-func (g *pkgRuleGraph) evalMatrixPair(t1, t2 testFuncInfo) (RuleFinding, bool) {
+func (g *pkgRuleGraph) evalMatrixPair(t1, t2 testFuncInfo, decls map[string]*ast.FuncDecl) (RuleFinding, bool) {
 	ov, inter := dupOverlap(t1.ngrams, t2.ngrams)
 	jc := dupJaccard(t1.ngrams, t2.ngrams)
 	if jc < matrixMinJaccard && !(ov >= matrixMinOverlap && inter >= matrixMinSharedGrams) {
 		return RuleFinding{}, false
 	}
-	callerName, calleeName, ok := g.findReachableCalleePair(t1.callees, t2.callees)
+	callerName, calleeName, ok := g.findReachableCalleePair(t1.callees, t2.callees, decls)
 	if !ok {
 		return RuleFinding{}, false
 	}
@@ -839,10 +894,14 @@ func (g *pkgRuleGraph) findDuplicateTestMatrices(tests []testFuncInfo) []RuleFin
 			matrices = append(matrices, tf)
 		}
 	}
+	if len(matrices) < 2 {
+		return nil
+	}
+	decls := g.indexProdFuncDecls()
 	var out []RuleFinding
 	for i := range matrices {
 		for j := i + 1; j < len(matrices); j++ {
-			if f, ok := g.evalMatrixPair(matrices[i], matrices[j]); ok {
+			if f, ok := g.evalMatrixPair(matrices[i], matrices[j], decls); ok {
 				out = append(out, f)
 			}
 		}
