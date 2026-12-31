@@ -46,6 +46,7 @@ import {
 import {
 	adjudicateNewFindings,
 	adjudicatorUnavailableReason,
+	resolveAdjudicatorConfigRoot,
 	writeAdjudicatorModeConfig,
 	type AdjudicatorMode,
 } from "../lib/adjudicator.ts";
@@ -1817,11 +1818,12 @@ function handleAdjudicatorCommand(
 	ctx: { cwd: string; ui: { notify(msg: string, level?: "info" | "warning" | "error"): void } },
 ): void {
 	const trimmed = rawArgs.trim().toLowerCase();
-	const ref = loadReferenceConfig(ctx.cwd);
+	const configRoot = resolveAdjudicatorConfigRoot(ctx.cwd);
+	const ref = loadReferenceConfig(configRoot);
 	if (!trimmed || trimmed === "status") {
 		const unavailable = adjudicatorUnavailableReason(ref.adjudicator);
 		const ready = unavailable ? `unavailable (${unavailable})` : "ready";
-		ctx.ui.notify(`${GATE_TAG} adjudicator mode=${ref.adjudicator.mode}, status=${ready}`, "info");
+		ctx.ui.notify(`${GATE_TAG} adjudicator mode=${ref.adjudicator.mode}, root=${configRoot}, status=${ready}`, "info");
 		return;
 	}
 	if (trimmed !== "off" && trimmed !== "shadow" && trimmed !== "suppress") {
@@ -1830,7 +1832,7 @@ function handleAdjudicatorCommand(
 	}
 	const nextMode = trimmed as AdjudicatorMode;
 	process.env.OMP_ADJUDICATOR_MODE = nextMode;
-	const cfgPath = writeAdjudicatorModeConfig(ctx.cwd, nextMode);
+	const cfgPath = writeAdjudicatorModeConfig(configRoot, nextMode);
 	const unavailable = adjudicatorUnavailableReason({ ...ref.adjudicator, mode: nextMode });
 	if (nextMode !== "off" && unavailable) {
 		ctx.ui.notify(`${GATE_TAG} saved adjudicator.mode="${nextMode}" in ${cfgPath}, but ${unavailable}`, "warning");

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -384,6 +385,7 @@ test("adjudicator-broken-worker-exit-2-preserves-finding-and-logs-failure-withou
 });
 
 const liveSkipReason = adjudicatorUnavailableReason(defaultAdjudicatorConfig()) ?? false;
+
 test("adjudicator-live-int8-onnx-worker-roundtrip", { skip: liveSkipReason }, async () => {
 	const modelDir = resolveDefaultModelDir();
 	const client = new OnnxWorkerDecisionClient({ modelDir });
@@ -516,14 +518,19 @@ test("adjudicator-bundled-model-matches-manifest-sha256-and-config-helper-merges
 	assert.equal(sha256Of("calibration.json"), manifest.calibration_sha256);
 	assert.equal(existsSync(join(bundledDir, "eval_summary.json")), false);
 
-	const repoDir = mkdtempSync(join(tmpdir(), "adj-cfg-"));
+	const repoDir = realpathSync(mkdtempSync(join(tmpdir(), "adj-cfg-")));
 	try {
+		execFileSync("git", ["init", "-q"], { cwd: repoDir });
+		const nestedDir = join(repoDir, "services", "api");
+		mkdirSync(nestedDir, { recursive: true });
 		writeFileSync(join(repoDir, ".omp-quality.json"), JSON.stringify({ dupInterfaces: false }, null, 2), "utf8");
-		const cfgPath = writeAdjudicatorModeConfig(repoDir, "suppress");
+		const cfgPath = writeAdjudicatorModeConfig(nestedDir, "suppress");
+		assert.equal(cfgPath, join(repoDir, ".omp-quality.json"));
+		assert.equal(existsSync(join(nestedDir, ".omp-quality.json")), false);
 		const merged = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
 		assert.equal(merged.dupInterfaces, false);
 		assert.deepEqual(merged.adjudicator, { mode: "suppress" });
-		writeAdjudicatorModeConfig(repoDir, "off");
+		writeAdjudicatorModeConfig(nestedDir, "off");
 		const disabled = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
 		assert.deepEqual(disabled.adjudicator, { mode: "off" });
 	} finally {
