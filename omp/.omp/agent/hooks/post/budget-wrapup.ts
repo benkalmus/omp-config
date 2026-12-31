@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 const WRAPUP_TAG = "[budget-wrapup]";
 const CHECKPOINTS = [25, 50, 75, 90] as const;
-const TIME_CHECKPOINTS = [40, 62, 76] as const;
+export const TIME_CHECKPOINTS = [85] as const;
 export const LATE_COMMIT_FREEZE_PCT = 82;
 export const MAX_PREMATURE_STOP_CONTINUATIONS = 6;
 export const STOP_CONTINUE_MAX_PCT = 88;
@@ -90,11 +90,8 @@ function checkpointGuidance(pct: number): string {
 	return "Finalize now: finish verification, commit/amend cleanly, and deliver.";
 }
 
-function timeCheckpointGuidance(pct: number): string {
-	if (pct === 40) return "Finish your current slice and run a fast scoped compile/test check soon.";
-	if (pct === 62) return "Stop expanding scope: compile, run fast scoped tests on touched packages only (skip full-repo wrapper scripts or version-mismatched linters), and commit your working change now ([quality-gate] evaluates diff vs HEAD and allows reduced legacy functions).";
-	return "Urgent: run fast scoped package tests only and run git commit / commit.draft() immediately ([quality-gate] evaluates diff vs HEAD — NEVER exit with uncommitted passing changes).";
-}
+const TIME_CHECKPOINT_GUIDANCE =
+	"Final wrap-up window: finish verification on your current slice and commit your verified changes cleanly before the deadline.";
 
 function checkTokenMilestone(state: WrapupState, nowMs: number): string | null {
 	if (state.budgetTokens <= 0) return null;
@@ -125,7 +122,7 @@ function checkTimeMilestone(state: WrapupState, nowMs: number): string | null {
 		}
 	}
 	if (highestNew === null) return null;
-	return `${WRAPUP_TAG} ${highestNew}% time checkpoint (${Math.round(elapsedSec)}s/${budgetTimeSec}s elapsed). ${timeCheckpointGuidance(highestNew)}`;
+	return `${WRAPUP_TAG} ${highestNew}% time checkpoint (${Math.round(elapsedSec)}s/${budgetTimeSec}s elapsed). ${TIME_CHECKPOINT_GUIDANCE}`;
 }
 
 export function checkMilestones(state: WrapupState, nowMs: number): string | null {
@@ -197,7 +194,7 @@ function buildPrematureStopNotice(
 		state.stopContinuations = nextCount;
 		return {
 			continue: true,
-			additionalContext: `${prefix} 0 commits exist on HEAD yet (headless autonomous session — no human user is present to reply, choose options, or approve, and scoped package tests take <5s). Do NOT stop with narration, do NOT ask the user to choose, and NEVER re-run git commit unchanged after a [quality-gate] block: if you have not tried committing yet, run fast scoped tests and git commit / commit.draft() now ([quality-gate] evaluates diff vs HEAD and allows reduced legacy functions); if [quality-gate] blocked your commit, invoke edit/write immediately to fix every blocker (inlining N small cyc=1..3 single-caller helpers cuts -N from total_cyclomatic; pass/embed the existing receiver instead of >10-field structs; add focused boundary test rows), re-test the touched package only, and commit.`,
+			additionalContext: `${prefix} 0 commits exist on HEAD in this autonomous session. Resolve any active build, test, or gate blockers and commit your verified changes before finishing.`,
 		};
 	}
 	if (dirty !== "" && timePct < LATE_COMMIT_FREEZE_PCT) {

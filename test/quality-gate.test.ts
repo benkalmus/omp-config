@@ -2023,6 +2023,65 @@ test("iter12-index-commit-blocks-when-unstaged-test-file-breaks-go-compile", asy
 	}
 });
 
+test("iter13-index-compile-emits-skip-advisory-on-timeout-or-worktree-failure", async () => {
+	// Setup
+	const repo = initRepo({
+		"go.mod": "module example.com/idxskip\n\ngo 1.22\n",
+		"pkg/calc.go": "package pkg\nfunc Add(a, b int) int { return a + b }\n",
+		"pkg/calc_test.go": 'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal("bad") } }\n',
+	});
+	try {
+		stageRepoFile(repo, "pkg/calc.go", "package pkg\nfunc Add(a, b int) int { return b + a }\n");
+		writeRepoFile(
+			repo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(2, 1) != 3 { t.Fatal("bad") } }\n',
+		);
+
+		const cases = [
+			{
+				name: "go-test-compile-timeout",
+				mode: "timeout" as const,
+				wantAdvisory: /\[advisory\] pkg: index Go compile check skipped \(go test -c timed out\)/,
+			},
+			{
+				name: "git-worktree-add-failure",
+				mode: "worktree-fail" as const,
+				wantAdvisory: /\[advisory\] pkg: index Go compile check skipped \(worktree setup failed: fatal: worktree locked\)/,
+			},
+		];
+
+		for (const tc of cases) {
+			const { pi, handlers } = makePi({
+				exec(cmd, args) {
+					if (tc.mode === "timeout" && cmd === "go" && args[0] === "test" && args[1] === "-c") {
+						return { code: -1, stdout: "", stderr: "ETIMEDOUT" };
+					}
+					if (tc.mode === "worktree-fail" && cmd === "git" && args[0] === "worktree" && args[1] === "add") {
+						return { code: 128, stdout: "", stderr: "fatal: worktree locked\nmore details" };
+					}
+					return undefined;
+				},
+			});
+			qualityGate(pi as never);
+			const toolCall = handlers.get("tool_call")!;
+			const toolResult = handlers.get("tool_result")!;
+			const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+			const event = { toolName: "bash", input: { command: "git commit -m 'update Add'" } };
+
+			// Action
+			const pre = (await toolCall(event, ctx)) as { block?: boolean; reason?: string } | undefined;
+			const post = (await toolResult(event, ctx)) as { additionalContext?: string } | undefined;
+
+			// Assert
+			assert.notEqual(pre?.block, true, `${tc.name}: expected commit to be allowed, got=${JSON.stringify(pre)}`);
+			assert.match(post?.additionalContext ?? "", tc.wantAdvisory, tc.name);
+		}
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
 test("iter12-exempts-returned-exported-type-and-shared-leaf-new-package", async () => {
 	const repo = initRepo({
 		"go.mod": "module example.com/leaf\n\ngo 1.22\n",
