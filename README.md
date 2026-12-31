@@ -10,7 +10,7 @@ cd omp-config
 make stow
 ```
 
-`make stow` also runs `make install-tools`, which installs `astcheck` and `pycheck` to `$(go env GOPATH)/bin` or `GOBIN`, and installs the pinned `typescript` dependency for `tscheck`. Keep that directory on `PATH` so the global workflow can run the analyzers in any repository. The Go hooks rebuild `astcheck` when `tools/astcheck` changes, and `pycheck-install` refreshes `pycheck` when `tools/pycheck/pycheck.py` changes. Python repositories need `python3`, `ruff`, and `pyright` on `PATH`. Run `make install-python` to install any missing ones with Homebrew, leaving existing Python, Ruff, and Pyright installs untouched; `pycheck` itself needs only the Python standard library. On other systems, install them with your package manager or `python3 -m pip install ruff pyright`; `npm install --save-dev pyright` also provides a project-local pyright binary if `node_modules/.bin` is on `PATH`. TypeScript repositories need their project dependencies installed at the repository or package root; the adapter invokes `node_modules/.bin/tsc` directly. The harness never downloads dependencies during analysis.
+`make stow` also runs `make install-tools`, which installs `astcheck`, `pycheck`, and `shcheck` to `$(go env GOPATH)/bin` or `GOBIN`, and installs the pinned `typescript` dependency for `tscheck`. Keep that directory on `PATH` so the global workflow can run the analyzers in any repository. The Go hooks rebuild `astcheck` when `tools/astcheck` changes, `shcheck-install` rebuilds `shcheck` when `tools/shcheck` changes, and `pycheck-install` refreshes `pycheck` when `tools/pycheck/pycheck.py` changes. Python repositories need `python3`, `ruff`, and `pyright` on `PATH`. Run `make install-python` to install any missing ones with Homebrew, leaving existing Python, Ruff, and Pyright installs untouched; `pycheck` itself needs only the Python standard library. On other systems, install them with your package manager or `python3 -m pip install ruff pyright`; `npm install --save-dev pyright` also provides a project-local pyright binary if `node_modules/.bin` is on `PATH`. TypeScript repositories need their project dependencies installed at the repository or package root; the adapter invokes `node_modules/.bin/tsc` directly. The harness never downloads dependencies during analysis.
 
 ## Layout
 
@@ -30,11 +30,13 @@ omp/.omp/agent/config.yml
 omp/.omp/agent/hooks/lib/adapters.ts
 omp/.omp/agent/hooks/lib/adapters/go.ts
 omp/.omp/agent/hooks/lib/adapters/python.ts
+omp/.omp/agent/hooks/lib/adapters/sh.ts
 omp/.omp/agent/hooks/lib/quality.ts
 omp/.omp/agent/hooks/lib/snapshot.ts
 omp/.omp/agent/hooks/post/astcheck-guard.ts
 omp/.omp/agent/hooks/post/pycheck-install.ts
 omp/.omp/agent/hooks/post/quality-gate.ts
+omp/.omp/agent/hooks/post/shcheck-install.ts
 omp/.omp/agent/keybindings.yml
 omp/.omp/agent/agents/critic-behavior.md
 omp/.omp/agent/agents/critic-style.md
@@ -44,6 +46,8 @@ tools/astcheck/go.mod
 tools/astcheck/main.go
 tools/astcheck/main_test.go
 tools/pycheck/pycheck.py
+tools/shcheck/go.mod
+tools/shcheck/main.go
 tools/tscheck/package.json
 tools/tscheck/tscheck.js
 tools/tscheck/README.md
