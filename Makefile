@@ -2,8 +2,11 @@ PACKAGES := omp
 
 # onnxruntime 1.32.0 ships wheels for Python <= 3.14; prefer an interpreter it supports.
 ADJUDICATOR_PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3.13 2>/dev/null || command -v python3.12 2>/dev/null || command -v python3)
+ADJUDICATOR_CACHE := $(HOME)/.cache/omp/adjudicator
+TARGET ?= .
+MODE ?= suppress
 
-.PHONY: all stow unstow restow backup install-tools install-adjudicator install-python collab
+.PHONY: all stow unstow restow backup install-tools install-adjudicator enable-adjudicator disable-adjudicator install-python collab
 
 all: stow
 
@@ -50,13 +53,25 @@ install-tools:
 	install -m644 tools/pycheck/_pycheck_test_rules.py "$(TOOLS_BIN)/_pycheck_test_rules.py"
 	npm --prefix tools/tscheck ci --no-audit --no-fund
 
-# Runtime deps for the local int8 ONNX adjudicator the quality gate can use when
-# .omp-quality.json sets adjudicator.mode. Runtime only; the trained model is
-# not in git. Training deps live in tools/adjudicator/requirements-train.txt.
+# Install the bundled int8 ONNX dup-code adjudicator and its Python <= 3.14 runtime venv,
+# then verify inference end-to-end. Enable per-repo with `make enable-adjudicator TARGET=/path/to/repo`.
 install-adjudicator:
-	$(ADJUDICATOR_PYTHON) -m venv --clear "$(HOME)/.cache/omp/adjudicator/venv"
-	"$(HOME)/.cache/omp/adjudicator/venv/bin/python" -m pip install --quiet --upgrade pip
-	"$(HOME)/.cache/omp/adjudicator/venv/bin/python" -m pip install --quiet -r tools/adjudicator/requirements.txt
+	mkdir -p "$(ADJUDICATOR_CACHE)"
+	$(ADJUDICATOR_PYTHON) -m venv --clear "$(ADJUDICATOR_CACHE)/venv"
+	"$(ADJUDICATOR_CACHE)/venv/bin/python" -m pip install --quiet --upgrade pip
+	"$(ADJUDICATOR_CACHE)/venv/bin/python" -m pip install --quiet -r tools/adjudicator/requirements.txt
+	install -m755 tools/adjudicator/adjudicator_worker.py "$(ADJUDICATOR_CACHE)/adjudicator_worker.py"
+	install -m644 tools/adjudicator/model/adjudicator_int8.onnx "$(ADJUDICATOR_CACHE)/adjudicator_int8.onnx"
+	install -m644 tools/adjudicator/model/tokenizer.json "$(ADJUDICATOR_CACHE)/tokenizer.json"
+	install -m644 tools/adjudicator/model/calibration.json "$(ADJUDICATOR_CACHE)/calibration.json"
+	node tools/adjudicator/configure.mjs --smoke-test
+	@echo "[adjudicator] Installed. Enable in a repo: make enable-adjudicator TARGET=/path/to/repo (or /adjudicator suppress inside omp)"
+
+enable-adjudicator:
+	node tools/adjudicator/configure.mjs --dir "$(TARGET)" --mode "$(MODE)"
+
+disable-adjudicator:
+	node tools/adjudicator/configure.mjs --dir "$(TARGET)" --mode off
 
 # Python, Ruff, and Pyright are the Python harness dependencies.
 # pycheck uses only the Python standard library and runs via python3.

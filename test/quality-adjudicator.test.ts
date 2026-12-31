@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import {
 	AdjudicatorCache,
 	OnnxWorkerDecisionClient,
 	adjudicateGuardReport,
 	adjudicateNewFindings,
+	adjudicatorUnavailableReason,
 	defaultAdjudicatorConfig,
 	parseAdjudicatorConfig,
 	redactCodeSecrets,
+	resolveBundledModelDir,
+	writeAdjudicatorModeConfig,
 	type AdjudicatorConfig,
 	type AdjudicatorProbabilities,
 	type AdjudicatorRequest,
@@ -379,12 +383,7 @@ test("adjudicator-broken-worker-exit-2-preserves-finding-and-logs-failure-withou
 	}
 });
 
-const liveModelDir = resolveDefaultModelDir();
-const liveOnnxFile = join(liveModelDir, "adjudicator_int8.onnx");
-const liveSkipReason = existsSync(liveOnnxFile)
-	? false
-	: `expected quantized ONNX model at ${liveOnnxFile}; run make install-adjudicator and place the trained model, or set OMP_ADJUDICATOR_MODEL_DIR`;
-
+const liveSkipReason = adjudicatorUnavailableReason(defaultAdjudicatorConfig()) ?? false;
 test("adjudicator-live-int8-onnx-worker-roundtrip", { skip: liveSkipReason }, async () => {
 	const modelDir = resolveDefaultModelDir();
 	const client = new OnnxWorkerDecisionClient({ modelDir });
@@ -418,6 +417,7 @@ test("adjudicator-disables-when-artifacts-missing", async () => {
 	const modelDir = mkdtempSync(join(tmpdir(), "adj-model-"));
 	try {
 		const cfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress", modelDir };
+		assert.match(adjudicatorUnavailableReason(cfg) ?? "", /adjudicator model missing/);
 		const finding = makeDupFinding({ severity: "error", source: "astcheck:dup-code:parallel-method" });
 		const downgradeClient: DecisionClient = {
 			async evaluate() {
@@ -497,5 +497,36 @@ test("adjudicator-supports-bash-shcheck-dup-code-spans", async () => {
 		assert.equal(kept.length, 0, "expected low-domain-logic shcheck repeated-guard advisory to be suppressed");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("adjudicator-bundled-model-matches-manifest-sha256-and-config-helper-merges-cleanly", () => {
+	const bundledDir = resolveBundledModelDir();
+	assert.ok(bundledDir, "expected bundled tools/adjudicator/model directory");
+	const manifestPath = resolve(bundledDir, "../model-manifest.json");
+	const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+		onnx_sha256: string;
+		tokenizer_sha256: string;
+		calibration_sha256: string;
+	};
+	const sha256Of = (fileName: string) =>
+		createHash("sha256").update(readFileSync(join(bundledDir, fileName))).digest("hex");
+	assert.equal(sha256Of("adjudicator_int8.onnx"), manifest.onnx_sha256);
+	assert.equal(sha256Of("tokenizer.json"), manifest.tokenizer_sha256);
+	assert.equal(sha256Of("calibration.json"), manifest.calibration_sha256);
+	assert.equal(existsSync(join(bundledDir, "eval_summary.json")), false);
+
+	const repoDir = mkdtempSync(join(tmpdir(), "adj-cfg-"));
+	try {
+		writeFileSync(join(repoDir, ".omp-quality.json"), JSON.stringify({ dupInterfaces: false }, null, 2), "utf8");
+		const cfgPath = writeAdjudicatorModeConfig(repoDir, "suppress");
+		const merged = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
+		assert.equal(merged.dupInterfaces, false);
+		assert.deepEqual(merged.adjudicator, { mode: "suppress" });
+		writeAdjudicatorModeConfig(repoDir, "off");
+		const disabled = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
+		assert.deepEqual(disabled.adjudicator, { mode: "off" });
+	} finally {
+		rmSync(repoDir, { recursive: true, force: true });
 	}
 });

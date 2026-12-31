@@ -4,6 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import {
 	OnnxWorkerDecisionClient,
 	SystemOneHttpDecisionClient,
+	hasAdjudicatorPythonRuntime,
+	resolveBundledModelDir,
 	resolveDefaultModelDir,
 	resolveWorkerScriptPath,
 	type AdjudicatorClientResult,
@@ -13,7 +15,7 @@ import {
 import { partitionBaselineRuleFindings, type CodeSpan, type QualityReport, type RuleFinding } from "./quality.ts";
 
 export type { AdjudicatorClientResult, AdjudicatorProbabilities, DecisionClient };
-export { OnnxWorkerDecisionClient, SystemOneHttpDecisionClient };
+export { OnnxWorkerDecisionClient, SystemOneHttpDecisionClient, resolveBundledModelDir };
 
 export type AdjudicatorMode = "off" | "shadow" | "suppress";
 export type AdjudicatorProvider = "onnx" | "typesafe" | "http";
@@ -461,7 +463,29 @@ export function adjudicatorUnavailableReason(cfg: AdjudicatorConfig): string | n
 	const modelFile = join(resolveDefaultModelDir(cfg.modelDir), "adjudicator_int8.onnx");
 	if (!existsSync(modelFile)) return `adjudicator model missing at ${modelFile}`;
 	if (!resolveWorkerScriptPath()) return "adjudicator_worker.py not found in the repo or cache";
+	if (!hasAdjudicatorPythonRuntime()) {
+		return "adjudicator Python venv not installed (run `make install-adjudicator`)";
+	}
 	return null;
+}
+
+export function writeAdjudicatorModeConfig(repoDir: string, mode: AdjudicatorMode): string {
+	const cfgPath = join(resolve(repoDir), ".omp-quality.json");
+	let existing: Record<string, unknown> = {};
+	if (existsSync(cfgPath)) {
+		const parsed = JSON.parse(readFileSync(cfgPath, "utf8")) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			throw new Error(`${cfgPath} must contain a JSON object`);
+		}
+		existing = parsed as Record<string, unknown>;
+	}
+	const prevAdj =
+		existing.adjudicator && typeof existing.adjudicator === "object" && !Array.isArray(existing.adjudicator)
+			? (existing.adjudicator as Record<string, unknown>)
+			: {};
+	const next = { ...existing, adjudicator: { ...prevAdj, mode } };
+	writeFileSync(cfgPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+	return cfgPath;
 }
 
 const reportedAdjudicatorUnavailable = new Set<string>();

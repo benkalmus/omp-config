@@ -205,7 +205,19 @@ The advisor roster defines two entries. The `Mid-run trajectory advisor` uses `r
 
 `omp/.omp/agent/hooks/post/quality-gate.ts` intercepts main-session commits, maps touched files to adapter units, snapshots `HEAD` and the staged index (or working tree), and diffs normalized reports from `hooks/lib/quality.ts`. It defaults to `strict`, which blocks universal findings such as new hotspots, pass-through wrappers, single-use types, spaced subtests, new suppression directives, test skips, unused private functions, and adapter failures. Refactor-only findings warn in `strict` mode. `/gate <advisory|strict|refactor|off>` or `OMP_GATE_MODE` selects the mode.
 
-Duplicate-code findings can be adjudicated by a local int8 ONNX model before the gate acts on them. The switch is `adjudicator.mode` in `.omp-quality.json`: `off` (default), `shadow` (records verdicts only), or `suppress` (applies them); `OMP_ADJUDICATOR_MODE` overrides it. The worker needs a Python with the wheels from `tools/adjudicator/requirements.txt` (onnxruntime 1.32.0 ships them for Python <= 3.14); `make install-adjudicator` installs them into `~/.cache/omp/adjudicator/venv` with `python3.14` or the newest supported interpreter on `PATH`, and `ADJUDICATOR_PYTHON=...` overrides it. Training deps are separate in `requirements-train.txt`. The trained model is not in git: place `adjudicator_int8.onnx` in `~/.cache/omp/adjudicator/` or point `OMP_ADJUDICATOR_MODEL_DIR` at it. When the model or worker is missing the adjudicator stays disabled and findings pass through unchanged.
+Duplicate-code findings across Go, Python, TypeScript, and Bash (`shcheck`) can be adjudicated by the repo-bundled `int8` ONNX model (`tools/adjudicator/model/`) before the guard or gate acts on them:
+
+```bash
+# 1. One-time machine setup (builds ~/.cache/omp/adjudicator/venv with Python <= 3.14, copies model, runs smoke check):
+make stow install-adjudicator
+
+# 2. Enable in any target repository (writes adjudicator.mode in <repo>/.omp-quality.json; MODE=suppress|shadow|off):
+make enable-adjudicator TARGET=/path/to/repo
+# Or toggle interactively inside omp:
+#   /adjudicator suppress | shadow | off | status
+```
+
+`adjudicator.mode` defaults to `off` (`OMP_ADJUDICATOR_MODE` overrides it per process). When the runtime venv, worker, or model is absent on a machine that has not run `make install-adjudicator`, the adjudicator disables itself cleanly and findings pass through unchanged. Offline training dependencies live separately in `tools/adjudicator/requirements-train.txt`. `ADJUDICATOR_PYTHON=...` overrides the interpreter used for the venv.
 
 Python and TypeScript/JavaScript findings are blocking by default in `strict` mode:
 

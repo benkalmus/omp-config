@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
@@ -52,14 +52,30 @@ export function parseProbabilities(raw: Record<string, unknown>): AdjudicatorPro
 	return { sameDomainLogic: same, mergeNeedsModeFlag: mode, crossesLayerBoundary: layer };
 }
 
+function safeModuleDir(): string {
+	const raw = fileURLToPath(import.meta.url);
+	try {
+		return dirname(realpathSync(raw));
+	} catch {
+		return dirname(raw);
+	}
+}
+
 export function resolveWorkerScriptPath(): string | null {
 	const envWorker = process.env.OMP_ADJUDICATOR_WORKER?.trim();
 	if (envWorker && existsSync(envWorker)) return resolve(envWorker);
-	const here = dirname(fileURLToPath(import.meta.url));
-	const repoCandidate = resolve(here, "../../../../../tools/adjudicator/adjudicator_worker.py");
+	const repoCandidate = resolve(safeModuleDir(), "../../../../../tools/adjudicator/adjudicator_worker.py");
 	if (existsSync(repoCandidate)) return repoCandidate;
 	const cachedWorker = join(homedir(), ".cache", "omp", "adjudicator", "adjudicator_worker.py");
 	return existsSync(cachedWorker) ? cachedWorker : null;
+}
+
+export function hasAdjudicatorPythonRuntime(): boolean {
+	const envPy = process.env.OMP_ADJUDICATOR_PYTHON?.trim();
+	if (envPy && existsSync(envPy)) return true;
+	const cacheVenv = join(homedir(), ".cache", "omp", "adjudicator", "venv", "bin", "python");
+	if (existsSync(cacheVenv)) return true;
+	return existsSync(join(tmpdir(), "omp-adjudicator-venv", "bin", "python"));
 }
 
 function resolvePythonRuntime(): string {
@@ -71,13 +87,21 @@ function resolvePythonRuntime(): string {
 	return existsSync(scratchVenv) ? scratchVenv : "python3";
 }
 
+export function resolveBundledModelDir(): string | null {
+	const bundled = resolve(safeModuleDir(), "../../../../../tools/adjudicator/model");
+	return existsSync(join(bundled, "adjudicator_int8.onnx")) ? bundled : null;
+}
+
 export function resolveDefaultModelDir(configuredDir?: string): string {
 	if (configuredDir?.trim()) return resolve(configuredDir.trim());
 	const envDir = process.env.OMP_ADJUDICATOR_MODEL_DIR?.trim();
 	if (envDir) return resolve(envDir);
+	const cacheDir = join(homedir(), ".cache", "omp", "adjudicator");
+	if (existsSync(join(cacheDir, "adjudicator_int8.onnx"))) return cacheDir;
+	const bundled = resolveBundledModelDir();
+	if (bundled) return bundled;
 	const scratchModel = join(tmpdir(), "omp-adjudicator-model");
-	if (existsSync(join(scratchModel, "adjudicator_int8.onnx"))) return scratchModel;
-	return join(homedir(), ".cache", "omp", "adjudicator");
+	return existsSync(join(scratchModel, "adjudicator_int8.onnx")) ? scratchModel : cacheDir;
 }
 
 export class OnnxWorkerDecisionClient implements DecisionClient {
