@@ -1894,7 +1894,8 @@ const MAX_DIRTY_STOP_CONTINUATIONS = 3;
 const MAX_NO_TOOL_DIRTY_STREAK = 2;
 const EDIT_OPEN_HEADER = "@" + "@:open ";
 
-const FORBID_COMMIT_PROMPT_RE = /\b(?:do\s+not|don't|without|never|no)\s+commit(?:ting)?\b/i;
+const FORBID_COMMIT_PROMPT_RE = /\b(?:do\s+not|don't|without|never|no)\s+(?:run\s+)?(?:git\s+)?commit(?:ting)?\b/i;
+const REQUEST_COMMIT_PROMPT_RE = /\bcommit\b/i;
 
 interface DirtyExitState {
 	initialDirtyByRepo: Map<string, Map<string, string>>;
@@ -1934,6 +1935,7 @@ class PendingCommitCheck {
 	evaluatedCodeFiles: string[];
 	goPkgs: string[];
 	advisoryBody: string;
+	hasSkippedChecks: boolean;
 
 	constructor(
 		scope: CommitScope,
@@ -1941,6 +1943,7 @@ class PendingCommitCheck {
 		evaluatedCodeFiles: string[],
 		goPkgs: string[],
 		advisoryBody: string,
+		hasSkippedChecks = false,
 	) {
 		this.repoRoot = scope.repoRoot;
 		this.preCommitSha = preCommitSha;
@@ -1948,6 +1951,7 @@ class PendingCommitCheck {
 		this.evaluatedCodeFiles = evaluatedCodeFiles;
 		this.goPkgs = goPkgs;
 		this.advisoryBody = advisoryBody;
+		this.hasSkippedChecks = hasSkippedChecks;
 	}
 
 	static async prepare(
@@ -1959,12 +1963,14 @@ class PendingCommitCheck {
 	): Promise<PendingCommitCheck> {
 		const preCommitSha = await execGitTrimmed(pi, scope.repoRoot, ["rev-parse", "--verify", "HEAD"]);
 		const advisoryBody = findings.length > 0 ? `${GATE_TAG} Advisory findings (mode=${mode}):\n${formatFindings(findings)}` : "";
+		const hasSkippedChecks = findings.some(f => Boolean(f.category?.endsWith("-skipped")));
 		return new PendingCommitCheck(
 			scope,
 			preCommitSha,
 			listed.files.filter(f => adapterForPath(f) !== null),
 			listed.units.filter(u => u.adapter.id === "go").map(u => u.relDir),
 			advisoryBody,
+			hasSkippedChecks,
 		);
 	}
 
@@ -2031,6 +2037,11 @@ class PendingCommitCheck {
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
 		dirtyState.cleanCommits += 1;
+		if (this.hasSkippedChecks) {
+			return this.withAdvisory(
+				`Commit recorded on HEAD (${afterSha.slice(0, 10)}) with skipped check(s) listed above — run fast scoped verification on your touched files before finishing if not already verified.`,
+			);
+		}
 		if (!this.advisoryBody) {
 			return !hasUI
 				? `${GATE_TAG} Clean commit verified on HEAD (${afterSha.slice(0, 10)}) — working tree is clean and all quality gates passed. Do NOT run redundant full-repo builds or extra polishing edits; if all requested task slices are complete, deliver your concise summary report now.`
@@ -2115,28 +2126,31 @@ async function recordDirtyToolCall(
 	}
 }
 
-function promptForbidsCommit(ctx: { sessionManager?: { getBranch?: () => readonly unknown[] } }): boolean {
+function collectPromptTexts(ctx: { sessionManager?: { getBranch?: () => readonly unknown[] } }): string[] {
 	let entries: readonly unknown[] = [];
 	try {
 		entries = ctx.sessionManager?.getBranch?.() ?? [];
 	} catch {
-		return false;
+		return [];
 	}
+	const out: string[] = [];
 	for (const raw of entries) {
 		const msg = (raw as { message?: { role?: string; attribution?: string; content?: unknown } } | undefined)?.message;
 		if (msg?.role !== "user" || msg.attribution === "agent") continue;
-		const text = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "");
-		if (FORBID_COMMIT_PROMPT_RE.test(text)) return true;
+		out.push(typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? ""));
 	}
-	return false;
+	return out;
 }
 
 function canContinueUnattemptedDirtyStop(
-	ctx: { sessionManager?: { getBranch?: () => readonly unknown[] } },
+	ctx: { agent?: { kind?: string }; sessionManager?: { getBranch?: () => readonly unknown[] } },
 	dirtyState: DirtyExitState,
 ): boolean {
 	if (!dirtyState.sessionEdited || dirtyState.cleanCommits > 0 || dirtyState.unattemptedDirtyContinued) return false;
-	return !promptForbidsCommit(ctx);
+	const prompts = collectPromptTexts(ctx);
+	if (prompts.some(text => FORBID_COMMIT_PROMPT_RE.test(text))) return false;
+	if (ctx.agent?.kind === "sub") return prompts.some(text => REQUEST_COMMIT_PROMPT_RE.test(text));
+	return true;
 }
 
 function isDirtyStopEligible(
@@ -2144,7 +2158,7 @@ function isDirtyStopEligible(
 	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string }; sessionManager?: { getBranch?: () => readonly unknown[] } },
 	dirtyState: DirtyExitState,
 ): boolean {
-	if (ctx.hasUI || ctx.agent?.kind === "sub" || mode === "off" || !ctx.cwd) return false;
+	if (ctx.hasUI || mode === "off" || !ctx.cwd) return false;
 	if (!dirtyState.commitBlockedOrPaused && !canContinueUnattemptedDirtyStop(ctx, dirtyState)) return false;
 	return (
 		dirtyState.continuations < MAX_DIRTY_STOP_CONTINUATIONS &&
@@ -2258,13 +2272,11 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		dirtyState.sessionEdited = false;
 		dirtyState.cleanCommits = 0;
 		dirtyState.unattemptedDirtyContinued = false;
-		if (ctx?.agent?.kind !== "sub") {
-			await ensureInitialDirtyBaseline(pi, ctx?.cwd, dirtyState);
-		}
+		await ensureInitialDirtyBaseline(pi, ctx?.cwd, dirtyState);
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (ctx.agent?.kind === "sub" || mode === "off") return;
+		if (mode === "off") return;
 		await recordDirtyToolCall(pi, event.toolName, event.input, ctx, dirtyState);
 		if (!isGitCommitCommand(event.toolName, event.input)) return;
 		const startedAtMs = Date.now();

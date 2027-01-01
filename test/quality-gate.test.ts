@@ -3178,3 +3178,101 @@ test("headless-unattempted-dirty-stop-continues-once-unless-prompt-forbids-commi
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("post-commit-evaluate-reports-skipped-checks-without-claiming-all-gates-passed", async () => {
+	// Setup
+	const prevTimeout = process.env.OMP_COMMIT_GATE_TIMEOUT_MS;
+	process.env.OMP_COMMIT_GATE_TIMEOUT_MS = "1";
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const { pi, handlers } = makePi();
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		await onStart({}, headlessCtx);
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		stageRepoFile(
+			repo,
+			"pkg/a_test.go",
+			'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\nfunc TestRunTwo(t *testing.T) { if Run() != 2 { t.Fatal() } }\n',
+		);
+
+		// Action: 1ms deadline skips commit-snapshot; first call pauses for advisory review, retry proceeds and evaluates post-commit.
+		const commitEvt = { toolName: "bash", input: { command: "git commit -m 'feat: return 2'" } };
+		const firstCall = (await onCall(commitEvt, headlessCtx)) as { block?: boolean; reason?: string } | undefined;
+		if (firstCall?.block) {
+			assert.equal(await onCall(commitEvt, headlessCtx), undefined);
+		}
+		gitRun(repo, ["commit", "-m", "feat: return 2"]);
+		const post = (await onResult({ ...commitEvt, isError: false }, headlessCtx)) as { additionalContext?: string };
+
+		// Assert
+		assert.match(post?.additionalContext ?? "", /skipped commit-snapshot/);
+		assert.match(post?.additionalContext ?? "", /with skipped check\(s\) listed above/);
+		assert.doesNotMatch(post?.additionalContext ?? "", /all quality gates passed/);
+	} finally {
+		if (prevTimeout === undefined) delete process.env.OMP_COMMIT_GATE_TIMEOUT_MS;
+		else process.env.OMP_COMMIT_GATE_TIMEOUT_MS = prevTimeout;
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("subagent-commits-enforce-quality-gate-and-respect-slice-commit-instructions", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const baseRep = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 2, cognitive: 2, exported: true }],
+		});
+		const brokenRep = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 14, cognitive: 20, exported: true }],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				return { code: 0, stdout: JSON.stringify(dir.includes("quality-rev-") ? baseRep : brokenRep), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onStop = handlers.get("session_stop")!;
+
+		// Action 1: non-committing slice subagent ("implement helper in pkg/a.go") can return clean slice without unattempted-commit stop.
+		const sliceSubCtx = {
+			cwd: repo,
+			hasUI: false,
+			agent: { kind: "sub" },
+			ui: { notify() {} },
+			sessionManager: { getBranch: () => [{ message: { role: "user", content: "Edit pkg/a.go only; parent owns git." } }] },
+		};
+		await onStart({}, sliceSubCtx);
+		await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, sliceSubCtx);
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		const sliceStop = await onStop({}, sliceSubCtx);
+
+		// Action 2: if a subagent attempts git commit with a complexity hotspot, quality-gate blocks it and arms dirty-stop!
+		const blockedSubCommit = (await onCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: subagent commit'" } },
+			sliceSubCtx,
+		)) as { block?: boolean; reason?: string };
+		const stopAfterBlockedCommit = (await onStop({}, sliceSubCtx)) as { continue?: boolean; additionalContext?: string };
+
+		// Assert
+		assert.equal(sliceStop, undefined);
+		assert.equal(blockedSubCommit?.block, true, "subagent git commit must enforce quality-gate blockers");
+		assert.match(blockedSubCommit?.reason ?? "", /cyclomatic|cognitive/);
+		assert.equal(stopAfterBlockedCommit?.continue, true, "blocked subagent commit arms dirty-stop continuation");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
