@@ -3,7 +3,11 @@ import { createHash } from "node:crypto";
 
 export const IDENTICAL_CALL_LIMIT = 4;
 export const UNCHANGED_RESULT_LIMIT = 6;
-export const MAX_LOOP_RECOVERIES = 10;
+export const QWEN4_IDENTICAL_CALL_LIMIT = 3;
+export const QWEN4_UNCHANGED_RESULT_LIMIT = 5;
+export const ACTION_STREAK_LIMIT = 3;
+export const MAX_LOOP_RECOVERIES = 8;
+export const THINKING_LOOP_REPEAT_LIMIT = 4;
 export const OBSERVATION_WINDOW = 20;
 export const READ_STREAK_DISCOVERY_LIMIT = 18;
 export const READ_LINES_DISCOVERY_LIMIT = 3000;
@@ -49,17 +53,29 @@ interface Observation {
 	callKey: string;
 	shapeKey: string;
 	identicalKey: string;
+	actionKey: string;
 	resultHash: string;
 	familyKey: string;
+	callDescription: string;
 	countsResult: boolean;
 }
 
 interface GuardState {
 	sessionId: string;
+	modelId: string;
+	identicalLimit: number;
+	unchangedLimit: number;
 	window: Observation[];
+	actionStreaks: Map<string, number>;
+	effectStreaks: Map<string, number>;
 	blockedCalls: Set<string>;
 	blockedShapes: Set<string>;
+	blockedActions: Set<string>;
 	recoveries: number;
+	recoveryPending: boolean;
+	lastTripKey: string;
+	repeatTripCount: number;
+	lastRecoveryTemplate: number;
 	pendingRecovery: string | null;
 	readStreak: number;
 	readStreakLines: number;
@@ -81,6 +97,7 @@ interface GuardDecision {
 	stop: boolean;
 	notice?: string;
 	nudge?: string;
+	loopKey?: string;
 }
 
 interface SessionMessageLike {
@@ -94,13 +111,31 @@ interface SessionEntryLike {
 	message?: SessionMessageLike;
 }
 
-export function createGuardState(): GuardState {
+function limitsForModel(modelId: string): { identical: number; unchanged: number } {
+	if (/qwen4/i.test(modelId)) {
+		return { identical: QWEN4_IDENTICAL_CALL_LIMIT, unchanged: QWEN4_UNCHANGED_RESULT_LIMIT };
+	}
+	return { identical: IDENTICAL_CALL_LIMIT, unchanged: UNCHANGED_RESULT_LIMIT };
+}
+
+export function createGuardState(modelId = ""): GuardState {
+	const limits = limitsForModel(modelId);
 	return {
 		sessionId: "",
+		modelId,
+		identicalLimit: limits.identical,
+		unchangedLimit: limits.unchanged,
 		window: [],
+		actionStreaks: new Map(),
+		effectStreaks: new Map(),
 		blockedCalls: new Set(),
 		blockedShapes: new Set(),
+		blockedActions: new Set(),
 		recoveries: 0,
+		recoveryPending: false,
+		lastTripKey: "",
+		repeatTripCount: 0,
+		lastRecoveryTemplate: -1,
 		pendingRecovery: null,
 		readStreak: 0,
 		readStreakLines: 0,
@@ -154,9 +189,16 @@ function getDriftTracker(state: GuardState): DriftTracker {
 
 function resetRunState(state: GuardState): void {
 	state.window = [];
+	state.actionStreaks.clear();
+	state.effectStreaks.clear();
 	state.blockedCalls.clear();
 	state.blockedShapes.clear();
+	state.blockedActions.clear();
 	state.recoveries = 0;
+	state.recoveryPending = false;
+	state.lastTripKey = "";
+	state.repeatTripCount = 0;
+	state.lastRecoveryTemplate = -1;
 	state.pendingRecovery = null;
 	resetReadStreak(state);
 	state.hasEdited = false;
@@ -165,8 +207,80 @@ function resetRunState(state: GuardState): void {
 	driftByState.set(state, newDriftTracker());
 }
 
-export function resetGuardState(state: GuardState, sessionId = ""): void {
+function resetRecoveryBudget(state: GuardState): void {
+	state.recoveries = 0;
+	state.recoveryPending = false;
+	state.lastTripKey = "";
+	state.repeatTripCount = 0;
+	state.lastRecoveryTemplate = -1;
+}
+
+function recoveryActionLine(thinking: boolean): string {
+	if (thinking) return "Do not repeat that thinking line. Close the thinking loop and act on the goal.";
+	return "Do not call that tool or a close variant of it again this turn.";
+}
+
+const RECOVERY_TEMPLATES: Array<(summary: string, actionLine: string, repeatLine: string, goal: string) => string[]> = [
+	(summary, actionLine, repeatLine, goal) => [
+		`${GUARD_TAG} ${RECOVERY_MARKER}.`,
+		`The previous turn was stopped because ${summary}.`,
+		actionLine,
+		...(repeatLine ? [repeatLine] : []),
+		"Next action: state the failed hypothesis in one sentence, then either edit a file, run a different verification command, or ask the user.",
+		`Original user request: ${goal}`,
+	],
+	(summary, actionLine, repeatLine, goal) => [
+		`${GUARD_TAG} ${RECOVERY_MARKER}.`,
+		`Loop stop: ${summary}.`,
+		actionLine,
+		...(repeatLine ? [repeatLine] : []),
+		"Next action: choose one move now. Edit the file with your best hypothesis, run a different check, or state the blocker and ask.",
+		`The task remains: ${goal}`,
+	],
+	(summary, actionLine, repeatLine, goal) => [
+		`${GUARD_TAG} ${RECOVERY_MARKER}.`,
+		`I stopped that turn before it burned more calls. Evidence: ${summary}.`,
+		actionLine,
+		...(repeatLine ? [repeatLine] : []),
+		"Next action: one concrete action from the evidence you already have. No more re-checking.",
+		`Original goal: ${goal}`,
+	],
+	(summary, actionLine, repeatLine, goal) => [
+		`${GUARD_TAG} ${RECOVERY_MARKER}.`,
+		`Same loop, different wording: ${summary}.`,
+		actionLine,
+		...(repeatLine ? [repeatLine] : []),
+		"Next action: act on what you know. Make the edit, run a new verification, or ask the user a direct question.",
+		`Task: ${goal}`,
+	],
+];
+
+function nextRecoveryTemplate(state: GuardState): number {
+	const count = RECOVERY_TEMPLATES.length;
+	let index = Math.floor(Math.random() * count);
+	if (count > 1 && index === state.lastRecoveryTemplate) index = (index + 1) % count;
+	state.lastRecoveryTemplate = index;
+	return index;
+}
+
+function repeatTripLine(state: GuardState, loopKey: string): string {
+	if (loopKey === "") {
+		state.lastTripKey = "";
+		state.repeatTripCount = 0;
+		return "";
+	}
+	state.repeatTripCount = state.lastTripKey === loopKey ? state.repeatTripCount + 1 : 1;
+	state.lastTripKey = loopKey;
+	if (state.repeatTripCount < 2) return "";
+	return "This is the same loop after a recovery. Do not restate the failed hypothesis; take the next action now.";
+}
+
+export function resetGuardState(state: GuardState, sessionId = "", modelId = ""): void {
 	state.sessionId = sessionId;
+	state.modelId = modelId;
+	const limits = limitsForModel(modelId);
+	state.identicalLimit = limits.identical;
+	state.unchangedLimit = limits.unchanged;
 	resetRunState(state);
 }
 
@@ -443,17 +557,86 @@ function bashFamilyKey(input: unknown): string {
 	return "";
 }
 
+const ACTION_CLASS_BY_COMMAND: Record<string, string> = {
+	grep: "search",
+	rg: "search",
+	ag: "search",
+	ack: "search",
+	find: "search",
+	fd: "search",
+	cat: "read",
+	head: "read",
+	tail: "read",
+	sed: "read",
+	bat: "read",
+};
+
+const ACTION_CLASS_BY_TOOL: Record<string, string> = {
+	read: "read",
+	grep: "search",
+	glob: "search",
+	find: "search",
+	lsp: "read",
+	ast_grep: "search",
+};
+
+function bashActionKey(input: unknown): string {
+	const cmd = bashCommandOf(input).replace(HARMLESS_REDIR_RE, " ").trim();
+	if (!cmd) return "";
+	const segments = [...cmd.matchAll(SHELL_SEP_RE)].map(match => match[0].trim()).filter(Boolean);
+	for (const segment of segments) {
+		const tokens = segment.split(/\s+/);
+		const headIndex = tokens.findIndex(token => !SHELL_ASSIGNMENT_RE.test(token));
+		const head = tokens[headIndex];
+		if (head === undefined || head === "cd") continue;
+		const kind = ACTION_CLASS_BY_COMMAND[head];
+		if (kind === undefined) return "";
+		const resources = tokens
+			.slice(headIndex + 1)
+			.filter(token => !token.startsWith("-") && !/^\d+(?:,\d+)?[a-z]?$/i.test(token))
+			.join(" ");
+		return `${kind}|${resources}`;
+	}
+	return "";
+}
+
+function toolActionKey(toolName: string, input: unknown): string {
+	const kind = ACTION_CLASS_BY_TOOL[toolName];
+	if (kind === undefined) return "";
+	if (input !== null && typeof input === "object") {
+		const values = input as Record<string, unknown>;
+		const resources = ["path", "pattern", "query", "glob"]
+			.map(key => values[key])
+			.filter((value): value is string => typeof value === "string" && value.length > 0);
+		if (resources.length > 0) return `${kind}|${resources.join("\n")}`;
+	}
+	return `${kind}|${stableStringify(withoutIntent(input))}`;
+}
+
+function actionKeyFor(toolName: string, input: unknown): string {
+	return toolName === "bash" ? bashActionKey(input) : toolActionKey(toolName, input);
+}
+
+function callDescriptionFor(toolName: string, input: unknown): string {
+	const raw = toolName === "bash" ? bashCommandOf(input) : stableStringify(withoutIntent(input));
+	const clipped = raw.length > 160 ? `${raw.slice(0, 160)}…` : raw;
+	return `${toolName} ${clipped}`;
+}
+
 function pushObservation(state: GuardState, observation: Observation): void {
 	state.window.push(observation);
 	if (state.window.length > OBSERVATION_WINDOW) state.window.shift();
 }
 
-function trip(state: GuardState, repeated: Observation[], notice: string): GuardDecision {
+function trip(state: GuardState, repeated: Observation[], notice: string, loopKey = ""): GuardDecision {
 	for (const entry of repeated) {
 		state.blockedCalls.add(entry.callKey);
+		if (entry.actionKey !== "") state.blockedActions.add(entry.actionKey);
 	}
+	state.actionStreaks.clear();
+	state.effectStreaks.clear();
 	state.window = [];
-	return { stop: true, notice };
+	return { stop: true, notice, loopKey };
 }
 
 // countsTowardResult reports whether an identical result counts toward UNCHANGED_RESULT_LIMIT; a silent bash success counts only when its command head produced that same result more than once in the window.
@@ -463,34 +646,65 @@ function countsTowardResult(entry: Observation, window: Observation[], resultHas
 	return window.filter(other => other.familyKey === entry.familyKey && other.resultHash === resultHash).length >= 2;
 }
 
-function detectLoop(
+function detectActionLoop(
 	state: GuardState,
-	toolName: string,
-	identicalKey: string,
-	resultHash: string,
-): GuardDecision {
-	const sameCall = state.window.filter(entry => entry.identicalKey === identicalKey);
-	if (sameCall.length >= IDENTICAL_CALL_LIMIT) {
+	entry: Observation,
+	sameResult: Observation[],
+): GuardDecision | undefined {
+	if (entry.actionKey === "") return undefined;
+	const recent = state.window.slice(0, -1).some(other => other.actionKey === entry.actionKey);
+	const count = recent ? (state.actionStreaks.get(entry.actionKey) ?? 0) + 1 : 1;
+	state.actionStreaks.set(entry.actionKey, count);
+	// Identical results are handled by the unchanged-result threshold; the action
+	// threshold is for semantic variants such as grep -> rg on the same target.
+	if (count < ACTION_STREAK_LIMIT || sameResult.length >= 2) return undefined;
+	const repeated = state.window.filter(other => other.actionKey === entry.actionKey);
+	return trip(
+		state,
+		repeated,
+		`${entry.toolName} repeated the same action ${count} times: ${entry.actionKey}`,
+		entry.actionKey,
+	);
+}
+
+function detectEffectLoop(state: GuardState, entry: Observation): GuardDecision | undefined {
+	if (!entry.countsResult) return undefined;
+	const recent = state.window.slice(0, -1).some(other => other.resultHash === entry.resultHash);
+	const count = recent ? (state.effectStreaks.get(entry.resultHash) ?? 0) + 1 : 1;
+	state.effectStreaks.set(entry.resultHash, count);
+	if (count < state.unchangedLimit) return undefined;
+	const repeated = state.window.filter(other => other.resultHash === entry.resultHash);
+	return trip(
+		state,
+		repeated,
+		`${entry.toolName} returned the same result ${count} times across the run: ${entry.callDescription}`,
+		entry.resultHash,
+	);
+}
+
+function detectLoop(state: GuardState, entry: Observation): GuardDecision {
+	const sameCall = state.window.filter(other => other.identicalKey === entry.identicalKey);
+	if (sameCall.length >= state.identicalLimit) {
 		return trip(
 			state,
 			sameCall,
-			`${toolName} repeated the same call with the same result ${sameCall.length} times`,
+			`${entry.toolName} repeated the same call with the same result ${sameCall.length} times: ${entry.callDescription}`,
+			entry.actionKey || entry.identicalKey,
 		);
 	}
 	const sameResult = state.window.filter(
-		entry => entry.resultHash === resultHash && countsTowardResult(entry, state.window, resultHash),
+		other => other.resultHash === entry.resultHash && countsTowardResult(other, state.window, entry.resultHash),
 	);
-	if (sameResult.length >= UNCHANGED_RESULT_LIMIT) {
-		for (const entry of sameResult) {
-			state.blockedShapes.add(entry.shapeKey);
-		}
+	if (sameResult.length >= state.unchangedLimit) {
+		for (const other of sameResult) state.blockedShapes.add(other.shapeKey);
 		return trip(
 			state,
 			sameResult,
-			`${toolName} returned the same result ${sameResult.length} times in a row with different arguments`,
+			`${entry.toolName} returned the same result ${sameResult.length} times in a row with different arguments: ${entry.callDescription}`,
+			entry.resultHash,
 		);
 	}
-	return { stop: false };
+	return detectActionLoop(state, entry, sameResult) ?? detectEffectLoop(state, entry) ?? { stop: false };
 }
 
 function resetOnDistinctFileEdit(state: GuardState, observation: ToolObservation, callKey: string): void {
@@ -501,6 +715,7 @@ function resetOnDistinctFileEdit(state: GuardState, observation: ToolObservation
 	if (state.window.some(entry => entry.callKey === callKey)) return;
 	state.blockedCalls.clear();
 	state.blockedShapes.clear();
+	state.blockedActions.clear();
 	state.window = state.window
 		.filter(entry => MUTATING_FILE_TOOLS[entry.toolName])
 		.map(entry => ({ ...entry, countsResult: false }));
@@ -520,10 +735,19 @@ function buildObservation(observation: ToolObservation, callKey: string, normali
 		callKey,
 		shapeKey,
 		identicalKey: `${callKey}\n${resultHash}`,
+		actionKey: actionKeyFor(observation.toolName, observation.input),
 		resultHash,
 		familyKey,
+		callDescription: callDescriptionFor(observation.toolName, observation.input),
 		countsResult,
 	};
+}
+
+function noteRecoveryProgress(state: GuardState, observation: ToolObservation): void {
+	if (!state.recoveryPending) return;
+	if (!observation.isError && (MUTATING_FILE_TOOLS[observation.toolName] || matchesToolCommand(observation.toolName, observation.input, VERIFY_CMD_RE))) {
+		resetRecoveryBudget(state);
+	}
 }
 
 export function observeToolResult(state: GuardState, observation: ToolObservation): GuardDecision {
@@ -535,11 +759,12 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
 	const entry = buildObservation(observation, callKey, normalized);
 	pushObservation(state, entry);
-	const loop = detectLoop(state, observation.toolName, entry.identicalKey, entry.resultHash);
+	const loop = detectLoop(state, entry);
 	if (loop.stop) {
 		resetReadStreak(state);
 		return loop;
 	}
+	noteRecoveryProgress(state, observation);
 	const readNudge = updateReadStreak(state, observation, normalized);
 	const editNudge = updateEditStreak(state, observation);
 	const driftNudge = updateUntestedMultiFileDrift(state, observation, normalized);
@@ -550,13 +775,16 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 function isBlockedCall(state: GuardState, toolName: string, input: unknown): boolean {
 	if (IGNORED_TOOLS.has(toolName)) return false;
 	if (state.blockedCalls.has(callKeyFor(toolName, input))) return true;
-	return state.blockedShapes.has(shapeKeyFor(toolName, input));
+	if (state.blockedShapes.has(shapeKeyFor(toolName, input))) return true;
+	const actionKey = actionKeyFor(toolName, input);
+	return actionKey !== "" && state.blockedActions.has(actionKey);
 }
 
 function syncSession(state: GuardState, ctx: ExtensionContext): void {
 	const sessionId = ctx.sessionManager.getSessionId();
-	if (state.sessionId === sessionId) return;
-	resetGuardState(state, sessionId);
+	const modelId = ctx.model?.id ?? "";
+	if (state.sessionId === sessionId && state.modelId === modelId) return;
+	resetGuardState(state, sessionId, modelId);
 }
 
 function originalRequest(ctx: ExtensionContext): string | undefined {
@@ -578,6 +806,56 @@ function originalRequest(ctx: ExtensionContext): string | undefined {
 		fallback ??= clipped;
 	}
 	return fallback;
+}
+
+function thinkingTexts(content: unknown): string[] {
+	if (!Array.isArray(content)) return [];
+	const texts: string[] = [];
+	for (const block of content) {
+		if (block === null || typeof block !== "object") continue;
+		if (!("type" in block) || block.type !== "thinking") continue;
+		if ("thinking" in block && typeof block.thinking === "string") texts.push(block.thinking);
+	}
+	return texts;
+}
+
+function isToolCallBlock(block: unknown): boolean {
+	if (block === null || typeof block !== "object") return false;
+	return "type" in block && block.type === "toolCall";
+}
+
+function isNonEmptyTextBlock(block: unknown): boolean {
+	if (block === null || typeof block !== "object") return false;
+	if (!("type" in block) || block.type !== "text") return false;
+	return "text" in block && typeof block.text === "string" && block.text.trim() !== "";
+}
+
+function hasFinalText(content: unknown): boolean {
+	if (!Array.isArray(content)) return false;
+	return !content.some(isToolCallBlock) && content.some(isNonEmptyTextBlock);
+}
+
+function isProseThinkingLine(line: string): boolean {
+	if (/[`{}[\]();=<>|\\]/.test(line)) return false;
+	if (line.includes("${")) return false;
+	if (/^(?:\/\/|#|[-*+]|\d+[.)])\s/.test(line)) return false;
+	return true;
+}
+
+function repeatedThinkingLine(content: unknown): { line: string; count: number } | undefined {
+	const counts = new Map<string, number>();
+	for (const text of thinkingTexts(content)) {
+		for (const raw of text.split(/\r?\n/)) {
+			const line = raw.trim();
+			if (line === "" || line.split(/\s+/).length > 8 || !/[A-Za-z]/.test(line)) continue;
+			if (!isProseThinkingLine(line)) continue;
+			const key = line.toLowerCase();
+			const count = (counts.get(key) ?? 0) + 1;
+			counts.set(key, count);
+			if (count >= THINKING_LOOP_REPEAT_LIMIT) return { line, count };
+		}
+	}
+	return undefined;
 }
 
 export default function toolLoopGuard(pi: ExtensionAPI): void {
@@ -633,8 +911,10 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		return "kind" in ctx.agent && ctx.agent.kind === "sub";
 	};
 
-	const stopLoop = (ctx: ExtensionContext, summary: string): string => {
+	const stopLoop = (ctx: ExtensionContext, summary: string, thinking = false, loopKey = ""): string => {
 		const isHeadlessMain = !ctx.hasUI && !isSubagent(ctx);
+		const actionLine = recoveryActionLine(thinking);
+		const repeatLine = repeatTripLine(state, loopKey);
 		if (state.recoveries >= MAX_LOOP_RECOVERIES) {
 			ctx.abort();
 			cancelRecovery();
@@ -648,7 +928,8 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		if (isHeadlessMain) {
 			cancelRecovery();
 			state.recoveries += 1;
-			return `${GUARD_TAG} Loop detected (${summary}; ${state.recoveries}/${MAX_LOOP_RECOVERIES}). Do not repeat that tool call or a close variant of it; choose a different tool or approach and continue the task.`;
+			state.recoveryPending = true;
+			return `${GUARD_TAG} Loop detected (${summary}; ${state.recoveries}/${MAX_LOOP_RECOVERIES}). ${actionLine}${repeatLine ? ` ${repeatLine}` : ""} Next action: state the failed hypothesis in one sentence, then change approach, edit a file, run a different verification, or ask the user.`;
 		}
 		ctx.abort();
 		const goal = originalRequest(ctx);
@@ -659,15 +940,8 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 			return notice;
 		}
 		state.recoveries += 1;
-		scheduleRecovery(
-			ctx,
-			[
-				`${GUARD_TAG} ${RECOVERY_MARKER}.`,
-				`The previous turn was stopped because ${summary}.`,
-				"Do not repeat that tool call or a close variant of it. Choose a different tool or approach and continue the task.",
-				`Original user request: ${goal}`,
-			].join("\n"),
-		);
+		state.recoveryPending = true;
+		scheduleRecovery(ctx, RECOVERY_TEMPLATES[nextRecoveryTemplate(state)]!(summary, actionLine, repeatLine, goal).join("\n"));
 		const notice = `${GUARD_TAG} Loop detected (${summary}); stopping the turn to auto-continue (${state.recoveries}/${MAX_LOOP_RECOVERIES}).`;
 		if (ctx.hasUI) ctx.ui.notify(notice, "warning");
 		return notice;
@@ -697,7 +971,7 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		}
 		if (!isBlockedCall(state, event.toolName, event.input)) return;
 		const summary = `blocked repeat of ${event.toolName}`;
-		return { block: true, reason: stopLoop(ctx, summary) };
+		return { block: true, reason: stopLoop(ctx, summary, false, actionKeyFor(event.toolName, event.input)) };
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
@@ -712,9 +986,19 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 			return decision.nudge ? { additionalContext: decision.nudge } : undefined;
 		}
 		if (!decision.notice) return;
-		const notice = stopLoop(ctx, decision.notice);
+		const notice = stopLoop(ctx, decision.notice, false, decision.loopKey);
 		const noteBlock = { type: "text", text: `\n${notice}` };
 		const content = Array.isArray(event.content) ? [...event.content, noteBlock] : [noteBlock];
 		return { content, isError: true, additionalContext: notice };
+	});
+
+	pi.on("assistant_message", (event, ctx) => {
+		syncSession(state, ctx);
+		const repeated = repeatedThinkingLine(event.message.content);
+		if (repeated === undefined) {
+			if (state.recoveryPending && hasFinalText(event.message.content)) resetRecoveryBudget(state);
+			return;
+		}
+		stopLoop(ctx, `Thinking loop detected: "${repeated.line}" repeated ${repeated.count} times`, true, `thinking:${repeated.line.toLowerCase()}`);
 	});
 }
