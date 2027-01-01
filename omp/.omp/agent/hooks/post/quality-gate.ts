@@ -1894,6 +1894,8 @@ const MAX_DIRTY_STOP_CONTINUATIONS = 3;
 const MAX_NO_TOOL_DIRTY_STREAK = 2;
 const EDIT_OPEN_HEADER = "@" + "@:open ";
 
+const FORBID_COMMIT_PROMPT_RE = /\b(?:do\s+not|don't|without|never|no)\s+commit(?:ting)?\b/i;
+
 interface DirtyExitState {
 	initialDirtyByRepo: Map<string, Map<string, string>>;
 	continuations: number;
@@ -1901,6 +1903,9 @@ interface DirtyExitState {
 	commitBlockedOrPaused: boolean;
 	lastBlockHard: boolean;
 	advisoryPausePending: boolean;
+	sessionEdited: boolean;
+	cleanCommits: number;
+	unattemptedDirtyContinued: boolean;
 }
 
 function hashDirtyFileState(repoRoot: string, rel: string): string {
@@ -2025,7 +2030,12 @@ class PendingCommitCheck {
 		}
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
-		if (!this.advisoryBody) return undefined;
+		dirtyState.cleanCommits += 1;
+		if (!this.advisoryBody) {
+			return !hasUI
+				? `${GATE_TAG} Clean commit verified on HEAD (${afterSha.slice(0, 10)}) — working tree is clean and all quality gates passed. Do NOT run redundant full-repo builds or extra polishing edits; if all requested task slices are complete, deliver your concise summary report now.`
+				: undefined;
+		}
 		return this.withAdvisory(
 			`Commit verified on HEAD (${afterSha.slice(0, 10)}) — all quality gates passed and non-blocking advisories above are already accepted. Do NOT re-edit files just to chase non-blocking advisories; if all requested task slices are complete, check git status --short once and deliver your report now.`,
 		);
@@ -2095,6 +2105,7 @@ async function recordDirtyToolCall(
 ): Promise<void> {
 	dirtyState.noToolStreak = 0;
 	if (toolName === "edit" || toolName === "write") {
+		dirtyState.sessionEdited = true;
 		dirtyState.advisoryPausePending = false;
 		await ensureInitialDirtyBaseline(pi, ctx.cwd, dirtyState);
 		const targetDir = extractEditedDirHint(toolName, input, ctx.cwd);
@@ -2104,13 +2115,37 @@ async function recordDirtyToolCall(
 	}
 }
 
+function promptForbidsCommit(ctx: { sessionManager?: { getBranch?: () => readonly unknown[] } }): boolean {
+	let entries: readonly unknown[] = [];
+	try {
+		entries = ctx.sessionManager?.getBranch?.() ?? [];
+	} catch {
+		return false;
+	}
+	for (const raw of entries) {
+		const msg = (raw as { message?: { role?: string; attribution?: string; content?: unknown } } | undefined)?.message;
+		if (msg?.role !== "user" || msg.attribution === "agent") continue;
+		const text = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "");
+		if (FORBID_COMMIT_PROMPT_RE.test(text)) return true;
+	}
+	return false;
+}
+
+function canContinueUnattemptedDirtyStop(
+	ctx: { sessionManager?: { getBranch?: () => readonly unknown[] } },
+	dirtyState: DirtyExitState,
+): boolean {
+	if (!dirtyState.sessionEdited || dirtyState.cleanCommits > 0 || dirtyState.unattemptedDirtyContinued) return false;
+	return !promptForbidsCommit(ctx);
+}
+
 function isDirtyStopEligible(
 	mode: GateMode,
-	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string } },
+	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string }; sessionManager?: { getBranch?: () => readonly unknown[] } },
 	dirtyState: DirtyExitState,
 ): boolean {
 	if (ctx.hasUI || ctx.agent?.kind === "sub" || mode === "off" || !ctx.cwd) return false;
-	if (!dirtyState.commitBlockedOrPaused) return false;
+	if (!dirtyState.commitBlockedOrPaused && !canContinueUnattemptedDirtyStop(ctx, dirtyState)) return false;
 	return (
 		dirtyState.continuations < MAX_DIRTY_STOP_CONTINUATIONS &&
 		dirtyState.noToolStreak < MAX_NO_TOOL_DIRTY_STREAK
@@ -2131,10 +2166,30 @@ async function listNewlyDirtyCodePaths(
 	return current ? current.filter(rel => !isUnchangedInitialDirty(repoRoot, rel, initial)) : [];
 }
 
+function formatDirtyStopGuidance(dirtyState: DirtyExitState): { summary: string; nextStep: string } {
+	if (!dirtyState.commitBlockedOrPaused) {
+		dirtyState.unattemptedDirtyContinued = true;
+		return {
+			summary: "with 0 commits recorded yet",
+			nextStep: "If the task requires a commit, run your fast scoped verification and commit your changes cleanly now; if the user explicitly asked not to commit, you may stop.",
+		};
+	}
+	if (dirtyState.lastBlockHard) {
+		return {
+			summary: "after an incomplete commit attempt",
+			nextStep: "Your last commit hit HARD BLOCKERS — do NOT re-run git commit or commit.draft() on unchanged files. Edit the production files now to resolve every blocking finding reported above, run fast scoped tests, and commit before ending this headless session.",
+		};
+	}
+	return {
+		summary: "after an incomplete commit attempt",
+		nextStep: "Address any valid pause item above or re-run your commit command now (including any required Allow-*/No-Tests trailer), then verify a clean tree before ending this headless session.",
+	};
+}
+
 async function checkHeadlessDirtyStop(
 	pi: ExtensionAPI,
 	mode: GateMode,
-	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string } },
+	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string }; sessionManager?: { getBranch?: () => readonly unknown[] } },
 	dirtyState: DirtyExitState,
 ): Promise<{ continue: true; additionalContext: string } | undefined> {
 	if (!isDirtyStopEligible(mode, ctx, dirtyState)) return undefined;
@@ -2143,12 +2198,10 @@ async function checkHeadlessDirtyStop(
 	dirtyState.continuations += 1;
 	dirtyState.noToolStreak += 1;
 	const preview = newlyDirty.slice(0, 5).join(", ") + (newlyDirty.length > 5 ? ", ..." : "");
-	const nextStep = dirtyState.lastBlockHard
-		? "Your last commit hit HARD BLOCKERS — do NOT re-run git commit or commit.draft() on unchanged files. Edit the production files now to resolve every blocking finding reported above, run fast scoped tests, and commit before ending this headless session."
-		: "Address any valid pause item above or re-run your commit command now (including any required Allow-*/No-Tests trailer), then verify a clean tree before ending this headless session.";
+	const { summary, nextStep } = formatDirtyStopGuidance(dirtyState);
 	return {
 		continue: true,
-		additionalContext: `${GATE_TAG} Uncommitted session edits remain in ${newlyDirty.length} code file(s) (${preview}) after an incomplete commit attempt. ${nextStep}`,
+		additionalContext: `${GATE_TAG} Uncommitted session edits remain in ${newlyDirty.length} code file(s) (${preview}) ${summary}. ${nextStep}`,
 	};
 }
 
@@ -2164,6 +2217,9 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		commitBlockedOrPaused: false,
 		lastBlockHard: false,
 		advisoryPausePending: false,
+		sessionEdited: false,
+		cleanCommits: 0,
+		unattemptedDirtyContinued: false,
 	};
 
 	pi.registerCommand("gate", {
@@ -2199,6 +2255,9 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
 		dirtyState.advisoryPausePending = false;
+		dirtyState.sessionEdited = false;
+		dirtyState.cleanCommits = 0;
+		dirtyState.unattemptedDirtyContinued = false;
 		if (ctx?.agent?.kind !== "sub") {
 			await ensureInitialDirtyBaseline(pi, ctx?.cwd, dirtyState);
 		}

@@ -14,6 +14,7 @@ export const MULTI_FILE_EDIT_STREAK_LIMIT = 12;
 export const UNTESTED_MULTI_FILE_CALL_LIMIT = 45;
 export const POST_GREEN_COMMIT_MIN_CALLS = 35;
 const POST_GREEN_COOLDOWN_CALLS = 10;
+export const POST_COMMIT_WRAPUP_CALLS = 12;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
@@ -122,6 +123,8 @@ interface DriftTracker {
 	postEditCalls: number;
 	callsSinceTest: number;
 	callsSinceGreenNudge: number;
+	callsAfterCommit: number;
+	postCommitNudged: boolean;
 	editedFiles: Set<string>;
 	hasCommitted: boolean;
 }
@@ -133,6 +136,8 @@ function newDriftTracker(): DriftTracker {
 		postEditCalls: 0,
 		callsSinceTest: 0,
 		callsSinceGreenNudge: POST_GREEN_COOLDOWN_CALLS,
+		callsAfterCommit: 0,
+		postCommitNudged: false,
 		editedFiles: new Set(),
 		hasCommitted: false,
 	};
@@ -321,11 +326,17 @@ function isGreenTestSuiteRun(observation: ToolObservation, normalized: string): 
 
 function recordDriftObservation(state: GuardState, tracker: DriftTracker, observation: ToolObservation): void {
 	if (!observation.isError && MUTATING_FILE_TOOLS[observation.toolName]) {
-		for (const p of editedCodePathsOf(observation.input)) tracker.editedFiles.add(p);
+		const paths = editedCodePathsOf(observation.input);
+		for (const p of paths) tracker.editedFiles.add(p);
+		if (paths.length > 0 && tracker.hasCommitted) {
+			tracker.callsAfterCommit = 0;
+			tracker.postCommitNudged = false;
+		}
 	}
 	if (state.hasEdited) {
 		tracker.postEditCalls += 1;
 		tracker.callsSinceGreenNudge += 1;
+		if (tracker.hasCommitted) tracker.callsAfterCommit += 1;
 	}
 }
 
@@ -345,6 +356,23 @@ function evaluatePostGreenCommitNudge(
 	return `${GUARD_TAG} Test suite passed across ${tracker.editedFiles.size} edited files with 0 commits recorded yet. Once all requested task files/slices are complete and [astcheck-guard] FIX items are clear, create your atomic commit now before optional polishing (if a required task slice is still pending, finish it first; if you refine afterward, re-verify and git commit --amend --no-edit).`;
 }
 
+function recordCommitObservation(tracker: DriftTracker, observation: ToolObservation, normalized: string): void {
+	tracker.callsSinceTest = 0;
+	if (!observation.isError && !normalized.includes("[quality-gate] Blocked")) {
+		tracker.hasCommitted = true;
+		tracker.callsAfterCommit = 0;
+		tracker.postCommitNudged = false;
+	}
+}
+
+function evaluatePostCommitWrapup(tracker: DriftTracker): string | undefined {
+	if (!tracker.hasCommitted || tracker.postCommitNudged || tracker.callsAfterCommit < POST_COMMIT_WRAPUP_CALLS) {
+		return undefined;
+	}
+	tracker.postCommitNudged = true;
+	return `${GUARD_TAG} You have run ${tracker.callsAfterCommit} tool calls since your commit without editing new files. If all requested task slices are committed and git status --short is clean, stop running extra checks and deliver your final report now.`;
+}
+
 function updateUntestedMultiFileDrift(
 	state: GuardState,
 	observation: ToolObservation,
@@ -354,10 +382,11 @@ function updateUntestedMultiFileDrift(
 	recordDriftObservation(state, tracker, observation);
 	if (!state.hasEdited) return undefined;
 	if (matchesToolCommand(observation.toolName, observation.input, COMMIT_CMD_RE)) {
-		tracker.callsSinceTest = 0;
-		if (!observation.isError && !normalized.includes("[quality-gate] Blocked")) tracker.hasCommitted = true;
+		recordCommitObservation(tracker, observation, normalized);
 		return undefined;
 	}
+	const wrapup = evaluatePostCommitWrapup(tracker);
+	if (wrapup) return wrapup;
 	if (matchesToolCommand(observation.toolName, observation.input, TEST_SUITE_CMD_RE)) {
 		return evaluatePostGreenCommitNudge(tracker, observation, normalized);
 	}

@@ -1,6 +1,6 @@
 ---
 description: Use edit or write tools instead of shell commands to modify files
-condition: '\b(sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+(-a\s+)?(?!/dev/null\b)[^\s|]+|cat\s*<<|(cat|echo|printf)\b[^>\n;|]*>>?(?![=&])\s*(?!/dev/null\b)[^\s&|;]+|python3?\b[^\n]*(\.write_(text|bytes)\(|open\([^,)]+,\s*(?:mode\s*=\s*)?[''"][wax]))'
+condition: '\b(sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+(-a\s+)?(?!/dev/null\b)[^\s|]+|cat\s*<<|(cat|echo|printf)\b(?:[^>"''\n;|]|"[^"]*"|''[^'']*'')*(?<![=-])>>?(?![=&])\s*(?!/dev/null\b)[^\s&|;]+|python3?\b[^\n]*(\.write_(text|bytes)\(|open\([^,)]+,\s*(?:mode\s*=\s*)?[''"][wax]))'
 scope: "tool:bash"
 interruptMode: tool-only
 repeatMode: after-gap

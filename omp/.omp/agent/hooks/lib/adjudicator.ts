@@ -372,29 +372,39 @@ function combineDiffStructuralVerdict(
 	};
 }
 
+function isPromotableDiffDuplicateFn(
+	ruleId: string,
+	probs: AdjudicatorProbabilities,
+	t: AdjudicatorThresholds,
+): boolean {
+	if (ruleId !== "dup-code:similar-function") return false;
+	return probs.sameDomainLogic >= Math.max(0.85, t.sameLogicTpMin) && probs.mergeNeedsModeFlag <= 0.20 && probs.crossesLayerBoundary <= 0.20;
+}
+
 function combineDiffMintedVerdict(
 	ruleId: string,
 	rf: RuleFinding,
 	probs: AdjudicatorProbabilities,
 	cfg: AdjudicatorConfig,
 ): VerdictCombination {
-	if (DIFF_STRUCTURAL_RULES.has(ruleId)) {
-		return combineDiffStructuralVerdict(probs, rf.severity, cfg);
-	}
+	if (DIFF_STRUCTURAL_RULES.has(ruleId)) return combineDiffStructuralVerdict(probs, rf.severity, cfg);
 	if (probs.sameDomainLogic <= cfg.thresholds.sameLogicFpMax * 0.6) {
 		return { action: "suppress", tag: `[adjudicator:fp boilerplate p=${probs.sameDomainLogic.toFixed(2)}]` };
 	}
 	if (probs.crossesLayerBoundary >= cfg.thresholds.layerBoundaryFpMin && !isSameDirFinding(rf)) {
-		return {
-			action: tensionAction(rf.severity),
-			tag: `[adjudicator:fp layer-boundary p=${probs.crossesLayerBoundary.toFixed(2)}]`,
-		};
+		return { action: tensionAction(rf.severity), tag: `[adjudicator:fp layer-boundary p=${probs.crossesLayerBoundary.toFixed(2)}]` };
 	}
 	if (probs.mergeNeedsModeFlag >= cfg.thresholds.modeFlagFpMin) {
 		const action: AdjudicatorAction = rf.severity === "error" ? "downgrade" : "keep";
 		return {
 			action,
 			tag: `[adjudicator:extract-shared-steps mode=${probs.mergeNeedsModeFlag.toFixed(2)}: unify shared setup/fallback steps without adding a boolean/string mode flag]`,
+		};
+	}
+	if (isPromotableDiffDuplicateFn(ruleId, probs, cfg.thresholds)) {
+		return {
+			action: rf.severity !== "error" ? "promote" : "keep",
+			tag: `[adjudicator:diff-duplicate-fn logic=${probs.sameDomainLogic.toFixed(2)} mode=${probs.mergeNeedsModeFlag.toFixed(2)} layer=${probs.crossesLayerBoundary.toFixed(2)}: collapse newly added duplicate functions into one shared helper]`,
 		};
 	}
 	return combineAdjudicatorVerdict(probs, rf.severity, cfg);

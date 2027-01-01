@@ -1306,7 +1306,7 @@ test("iter15-new-struct-sprawl-and-cross-file-similar-function-scoring", () => {
 		false,
 	);
 
-	// 4+ new private structs with >=2 single-file during refactor -> [88%] new-struct-sprawl advisory.
+	// 4+ new private structs with >=2 single-file during refactor -> [89%] new-struct-sprawl error.
 	const sprawled = report({
 		functions: [
 			fn({ file: "main.go", name: "BigA", line: 1, cyclomatic: 8, cognitive: 10 }),
@@ -1327,8 +1327,9 @@ test("iter15-new-struct-sprawl-and-cross-file-similar-function-scoring", () => {
 	const delta = diffReports(base, sprawled);
 	const sprawl = delta.added_rule_findings.find(f => f.rule === "new-struct-sprawl");
 	assert.ok(sprawl, "expected new-struct-sprawl finding");
-	assert.equal(scoreRuleFinding(sprawl!), 88);
-	assert.ok(guardAdvisories(base, sprawled).some(l => l.includes("[88%] new-struct-sprawl")));
+	assert.equal(sprawl!.severity, "error");
+	assert.equal(scoreRuleFinding(sprawl!), 89);
+	assert.ok(guardViolations(base, sprawled, false).some(l => l.includes("[89%] new-struct-sprawl")));
 
 	// Same-package cross-file similar-function scores 83%, while same-file and cross-package stay 78%.
 	const crossSim: RuleFinding = {
@@ -1498,5 +1499,100 @@ test("stateful-rule-tension-precedence-resolver-rewrites-conflicting-prescriptio
 	assert.ok(
 		advisories.some(a => a.includes("[74%] residual-touched-hotspot") && a.includes("do NOT extract 1-caller leaf helpers")),
 		`expected tight-budget residual-touched-hotspot rewrite, got ${JSON.stringify(advisories)}`,
+	);
+});
+
+test("parallel-twin-methods-scoped-python-tuple-and-hotspot-dup-hint", () => {
+	// Setup
+	const base = report({
+		prodTypes: [],
+		functions: [fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 20, cognitive: 40, exported: true })],
+	});
+	const twinAfter = report({
+		prodTypes: [
+			{
+				file: "builder.go",
+				line: 10,
+				name: "sourceBuilder",
+				exported: false,
+				fields: 5,
+				methods: [
+					"recommendMain",
+					"recommendInjected",
+					"externalProviderMain",
+					"externalProviderInjected",
+					"searchMain",
+					"searchInjected",
+				],
+			},
+			{
+				file: "codec.go",
+				line: 40,
+				name: "wireCodec",
+				exported: false,
+				fields: 2,
+				methods: ["encodeHeader", "decodeHeader", "encodeBody", "decodeBody"],
+			},
+		],
+		functions: [
+			fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 12, cognitive: 18, exported: true }),
+		],
+		ruleFindings: [
+			{
+				file: "main.go",
+				line: 5,
+				rule: "dup-code",
+				source: "astcheck:dup-code:similar-function",
+				severity: "advisory",
+				symbol: "pair:Run|RunPeer",
+				message: "duplicated logic",
+				spanA: { file: "main.go", startLine: 5, endLine: 20 },
+				spanB: { file: "injected.go", startLine: 14, endLine: 30 },
+			},
+		],
+	});
+
+	// Action
+	const twinDelta = diffReports(base, twinAfter);
+	const twinHits = twinDelta.added_rule_findings.filter(f => f.rule === "parallel-twin-methods");
+	const hotspotAdv = guardAdvisories(base, twinAfter, {
+		topology: {
+			baseHotspots: 2,
+			slicingBudget: { cycDelta: 9, cogDelta: -22, hotspotDelta: 0, hardMax: 10, softMax: 6 },
+		},
+	});
+
+	const pyBase = report({ prodTypes: [], functions: [] });
+	const pyAfter = report({
+		prodTypes: [{ file: "evaluate.py", line: 70, name: "_CoveragePartition", exported: false, fields: 4, methods: ["ratio"] }],
+		functions: [],
+		ruleFindings: [
+			{
+				file: "analyze.py",
+				line: 186,
+				rule: "wide-return-tuple",
+				source: "pycheck:wide-return-tuple",
+				severity: "advisory",
+				symbol: "_derive_coverage_ratios",
+				value: 4,
+				message: "unexported _derive_coverage_ratios returns 4 positional values",
+			},
+		],
+	});
+	const pyAdv = guardAdvisories(pyBase, pyAfter);
+
+	// Assert
+	assert.equal(twinHits.length, 1, "sourceBuilder flags twin *Main/*Injected methods while encode/decode inverse pair is exempt");
+	assert.equal(twinHits[0]!.severity, "error");
+	assert.equal(scoreRuleFinding(twinHits[0]!), 89);
+	assert.match(twinHits[0]!.message, /recommend, search/);
+	assert.ok(
+		hotspotAdv.some(a => a.includes("residual-touched-hotspot") && a.includes("starting with duplicated block at injected.go:14")),
+		`expected hotspot hint to cite paired duplicate span, got ${JSON.stringify(hotspotAdv)}`,
+	);
+	assert.equal(
+		pyAdv.some(a => a.includes("_CoveragePartition")),
+		false,
+		`single-file Python private class in evaluate.py must not leak into analyze.py: ${JSON.stringify(pyAdv)}`,
 	);
 });
