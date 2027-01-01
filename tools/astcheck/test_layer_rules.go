@@ -700,7 +700,6 @@ func isRegexpCompileCall(call *ast.CallExpr) bool {
 	return strings.HasPrefix(sel.Sel.Name, "Compile") || strings.HasPrefix(sel.Sel.Name, "MustCompile")
 }
 
-
 var assertionRecvNames = map[string]bool{
 	"t":       true,
 	"b":       true,
@@ -802,4 +801,3 @@ func (g *pkgRuleGraph) checkBranchingTableTests(rel string, fd *ast.FuncDecl) []
 	})
 	return out
 }
-
