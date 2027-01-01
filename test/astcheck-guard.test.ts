@@ -322,10 +322,18 @@ test("headless-session-stop-continues-on-unresolved-fix-and-clears-once-fixed", 
 		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/svc.go" } }, headlessCtx);
 		const stopAfterClean = await onStop({}, headlessCtx);
 
+		const subCtx = { cwd: repo, hasUI: false, agent: { kind: "sub" } };
+		fixed = false;
+		await handlers.get("session_start")!({}, subCtx);
+		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/svc.go" } }, subCtx);
+		const subStopBroken = (await onStop({}, subCtx)) as { continue?: boolean; additionalContext?: string };
+
 		// Assert
 		assert.equal(stopWhileBroken?.continue, true);
 		assert.match(stopWhileBroken?.additionalContext ?? "", /Unresolved - FIX structural\/complexity violations remain/);
 		assert.equal(stopAfterClean, undefined);
+		assert.equal(subStopBroken?.continue, true, "subagents must also be blocked from stopping with unresolved - FIX violations");
+		assert.match(subStopBroken?.additionalContext ?? "", /before returning/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

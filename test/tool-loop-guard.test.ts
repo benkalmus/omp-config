@@ -1095,3 +1095,42 @@ test("headless-main-blocks-writing-task-subagents-while-allowing-readonly-subage
 	assert.equal(allowedReadonly, undefined);
 	assert.equal(allowedUi, undefined);
 });
+
+test("post-commit-wrapup-nudges-once-after-clean-commit-drift", () => {
+	// Setup
+	const state = createGuardState();
+	observeToolResult(state, {
+		toolName: "write",
+		input: { path: "pkg/a.go" },
+		content: "ok",
+		isError: false,
+	});
+	observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "git commit -m 'feat: clean'" },
+		content: "[main 1234567] feat: clean",
+		isError: false,
+	});
+
+	// Action
+	let nudge: string | undefined;
+	for (let i = 1; i <= 12; i++) {
+		const res = observeToolResult(state, {
+			toolName: "bash",
+			input: { command: `git log -n ${i}` },
+			content: `commit ${i}`,
+			isError: false,
+		});
+		if (res.nudge) nudge = res.nudge;
+	}
+	const afterNudge = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "git status --short" },
+		content: "",
+		isError: false,
+	});
+
+	// Assert
+	assert.match(nudge ?? "", /since your commit without editing new files/);
+	assert.equal(afterNudge.nudge, undefined);
+});

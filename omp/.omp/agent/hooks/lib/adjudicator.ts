@@ -103,7 +103,7 @@ export function defaultAdjudicatorConfig(): AdjudicatorConfig {
 	return {
 		mode: envAdjudicatorMode(),
 		provider: "onnx",
-		model: "distilbert-adjudicator-int8-v1",
+		model: "codeberta-adjudicator-int8-v2",
 		timeoutMs: 2_000,
 		promoteAdvisories: false,
 		rules: [...DEFAULT_ELIGIBLE_RULES],
@@ -341,11 +341,22 @@ function isSymbolInDiffSet(raw: string, addedSymbols: ReadonlySet<string>): bool
 	return addedSymbols.has(recv) || addedSymbols.has(`${recv}.${raw.slice(dot + 1)}`);
 }
 
+function parsePairSymbols(symbol: string | undefined): [string, string] | null {
+	if (!symbol?.startsWith("pair:")) return null;
+	const parts = symbol.slice(5).split("|");
+	return parts.length === 2 && parts[0] && parts[1] ? [parts[0], parts[1]] : null;
+}
+
 function isDiffMintedPair(rf: RuleFinding, addedSymbols?: ReadonlySet<string>): boolean {
-	if (!addedSymbols || addedSymbols.size === 0 || !rf.symbol?.startsWith("pair:")) return false;
-	const parts = rf.symbol.slice(5).split("|");
-	if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
-	return isSymbolInDiffSet(parts[0], addedSymbols) && isSymbolInDiffSet(parts[1], addedSymbols);
+	if (!addedSymbols || addedSymbols.size === 0) return false;
+	const pair = parsePairSymbols(rf.symbol);
+	return pair !== null && isSymbolInDiffSet(pair[0], addedSymbols) && isSymbolInDiffSet(pair[1], addedSymbols);
+}
+
+function hasDiffAddedEndpoint(rf: RuleFinding, addedSymbols?: ReadonlySet<string>): boolean {
+	if (!addedSymbols || addedSymbols.size === 0) return false;
+	const pair = parsePairSymbols(rf.symbol);
+	return pair !== null && (isSymbolInDiffSet(pair[0], addedSymbols) || isSymbolInDiffSet(pair[1], addedSymbols));
 }
 
 function isSameDirFinding(rf: RuleFinding): boolean {
@@ -372,29 +383,39 @@ function combineDiffStructuralVerdict(
 	};
 }
 
+function isPromotableDiffDuplicateFn(
+	ruleId: string,
+	probs: AdjudicatorProbabilities,
+	t: AdjudicatorThresholds,
+): boolean {
+	if (ruleId !== "dup-code:similar-function") return false;
+	return probs.sameDomainLogic >= Math.max(0.85, t.sameLogicTpMin) && probs.mergeNeedsModeFlag <= 0.20 && probs.crossesLayerBoundary <= 0.20;
+}
+
 function combineDiffMintedVerdict(
 	ruleId: string,
 	rf: RuleFinding,
 	probs: AdjudicatorProbabilities,
 	cfg: AdjudicatorConfig,
 ): VerdictCombination {
-	if (DIFF_STRUCTURAL_RULES.has(ruleId)) {
-		return combineDiffStructuralVerdict(probs, rf.severity, cfg);
-	}
+	if (DIFF_STRUCTURAL_RULES.has(ruleId)) return combineDiffStructuralVerdict(probs, rf.severity, cfg);
 	if (probs.sameDomainLogic <= cfg.thresholds.sameLogicFpMax * 0.6) {
 		return { action: "suppress", tag: `[adjudicator:fp boilerplate p=${probs.sameDomainLogic.toFixed(2)}]` };
 	}
 	if (probs.crossesLayerBoundary >= cfg.thresholds.layerBoundaryFpMin && !isSameDirFinding(rf)) {
-		return {
-			action: tensionAction(rf.severity),
-			tag: `[adjudicator:fp layer-boundary p=${probs.crossesLayerBoundary.toFixed(2)}]`,
-		};
+		return { action: tensionAction(rf.severity), tag: `[adjudicator:fp layer-boundary p=${probs.crossesLayerBoundary.toFixed(2)}]` };
 	}
 	if (probs.mergeNeedsModeFlag >= cfg.thresholds.modeFlagFpMin) {
 		const action: AdjudicatorAction = rf.severity === "error" ? "downgrade" : "keep";
 		return {
 			action,
 			tag: `[adjudicator:extract-shared-steps mode=${probs.mergeNeedsModeFlag.toFixed(2)}: unify shared setup/fallback steps without adding a boolean/string mode flag]`,
+		};
+	}
+	if (isPromotableDiffDuplicateFn(ruleId, probs, cfg.thresholds)) {
+		return {
+			action: rf.severity !== "error" && cfg.promoteAdvisories ? "promote" : "keep",
+			tag: `[adjudicator:diff-duplicate-fn logic=${probs.sameDomainLogic.toFixed(2)} mode=${probs.mergeNeedsModeFlag.toFixed(2)} layer=${probs.crossesLayerBoundary.toFixed(2)}: collapse newly added duplicate functions into one shared helper]`,
 		};
 	}
 	return combineAdjudicatorVerdict(probs, rf.severity, cfg);
@@ -495,6 +516,28 @@ async function resolveVerdict(
 	}
 }
 
+function resolvePairVerdict(
+	ruleId: string,
+	rf: RuleFinding,
+	probs: AdjudicatorProbabilities,
+	opts: AdjudicateOptions,
+): VerdictCombination {
+	if (isDiffMintedPair(rf, opts.addedSymbols)) {
+		return combineDiffMintedVerdict(ruleId, rf, probs, opts.config);
+	}
+	if (
+		hasDiffAddedEndpoint(rf, opts.addedSymbols) &&
+		isSameDirFinding(rf) &&
+		isPromotableDiffDuplicateFn(ruleId, probs, opts.config.thresholds)
+	) {
+		return {
+			action: rf.severity !== "error" && opts.config.promoteAdvisories ? "promote" : "keep",
+			tag: `[adjudicator:diff-duplicate-fn logic=${probs.sameDomainLogic.toFixed(2)} mode=${probs.mergeNeedsModeFlag.toFixed(2)} layer=${probs.crossesLayerBoundary.toFixed(2)}: reuse existing sibling helper instead of adding a duplicate function]`,
+		};
+	}
+	return combineAdjudicatorVerdict(probs, rf.severity, opts.config);
+}
+
 async function adjudicateSingleFinding(
 	rf: RuleFinding,
 	opts: AdjudicateOptions,
@@ -519,9 +562,7 @@ async function adjudicateSingleFinding(
 		});
 		return rf;
 	}
-	const verdict = isDiffMintedPair(rf, opts.addedSymbols)
-		? combineDiffMintedVerdict(ruleId, rf, resolved.probs, opts.config)
-		: combineAdjudicatorVerdict(resolved.probs, rf.severity, opts.config);
+	const verdict = resolvePairVerdict(ruleId, rf, resolved.probs, opts);
 	appendShadowTelemetry(opts.config, {
 		key: resolved.key,
 		rule: ruleId,

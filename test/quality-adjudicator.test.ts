@@ -629,6 +629,56 @@ test("diff-provenance-gate-preserves-newly-minted-pairs-while-suppressing-preexi
 		assert.equal(res2.length, 2, "same-dir newly minted pairs with mode tension stay as tension-guided advisories");
 		assert.match(res2[0].message, /\[adjudicator:diff-split-hooks/);
 		assert.match(res2[1].message, /\[adjudicator:extract-shared-steps/);
+
+		const highTpClient: DecisionClient = {
+			async evaluate(_req: ClientRequest) {
+				return {
+					probabilities: { sameDomainLogic: 0.91, mergeNeedsModeFlag: 0.08, crossesLayerBoundary: 0.05 },
+					latencyMs: 2,
+				};
+			},
+		};
+		const bothNewSharedBlock = makeDupFinding({
+			file: "injected.go",
+			source: "astcheck:dup-code:shared-block",
+			severity: "advisory",
+			symbol: "pair:runMain|runInjected",
+			spanA: { file: "main.go", startLine: 4, endLine: 4 },
+			spanB: { file: "injected.go", startLine: 3, endLine: 3 },
+		});
+		const newDupOfExisting = makeDupFinding({
+			file: "injected.go",
+			source: "astcheck:dup-code:similar-function",
+			severity: "advisory",
+			symbol: "pair:existingHelper|runInjected",
+			spanA: { file: "main.go", startLine: 4, endLine: 4 },
+			spanB: { file: "injected.go", startLine: 3, endLine: 3 },
+		});
+		const resDefault = await adjudicateNewFindings([bothNewFuncs, newDupOfExisting, bothNewSharedBlock], {
+			config: cfg,
+			snapshotDir: dir,
+			client: highTpClient,
+			cache: new AdjudicatorCache(),
+			addedSymbols,
+		});
+		assert.equal(resDefault.length, 3);
+		assert.equal(resDefault[0].severity, "advisory", "promoteAdvisories=false keeps diff-minted similar-function advisory");
+		assert.match(resDefault[0].message, /\[adjudicator:diff-duplicate-fn/);
+		assert.equal(resDefault[1].severity, "advisory", "promoteAdvisories=false keeps sibling-dup similar-function advisory");
+		assert.match(resDefault[1].message, /reuse existing sibling helper/);
+		assert.equal(resDefault[2].severity, "advisory");
+
+		const resPromoted = await adjudicateNewFindings([bothNewFuncs, newDupOfExisting, bothNewSharedBlock], {
+			config: { ...cfg, promoteAdvisories: true },
+			snapshotDir: dir,
+			client: highTpClient,
+			cache: new AdjudicatorCache(),
+			addedSymbols,
+		});
+		assert.equal(resPromoted.length, 3);
+		assert.equal(resPromoted[0].severity, "error", "promoteAdvisories=true promotes diff-minted similar-function to error");
+		assert.equal(resPromoted[1].severity, "error", "promoteAdvisories=true promotes sibling-dup similar-function to error");
+		assert.equal(resPromoted[2].severity, "error", "promoteAdvisories=true also promotes high-TP shared-block");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

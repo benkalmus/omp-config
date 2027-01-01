@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import ast
 import builtins
-import json
-import re
+import importlib
 from pathlib import Path
 
 from pycheck import (
@@ -39,15 +38,6 @@ _ERROR_STATUS_NAMES = frozenset({
 })
 _ERR_BOOL_KEYS = frozenset({"wanterr", "expecterr", "expect_err", "want_err"})
 _ERR_STR_KEYS = frozenset({"expectederror", "expected_error", "want_error", "err_msg"})
-_RE_DOTTED_FUNCS = frozenset({
-    "re.compile", "re.match", "re.search", "re.fullmatch",
-    "re.sub", "re.subn", "re.findall", "re.finditer", "re.split",
-})
-
-_UNIX_HOME_RE = re.compile(r"""(?:^|[\s=:"'`])(/(?:Users|home)/([A-Za-z0-9._-]+)/[^\s"'`<>|*?$}{]+)""")
-_WIN_HOME_RE = re.compile(r"""(?i:(?:^|[\s=:"'`])([A-Za-z]:[/\\]Users[/\\][A-Za-z0-9._-]+[/\\][^\s"'`<>|*?$}{]+))""")
-_PRIVATE_TMP_RE = re.compile(r"""(?:^|[\s=:"'`])(/private/(?:var/folders|tmp)/[^\s"'`<>|*?$}{]+)""")
-_TILDE_PATH_RE = re.compile(r"""(?:^|[\s=:"'`])(~/([A-Za-z0-9._][^\s"'`<>|*?${}]*))""")
 
 _StandaloneEntry = tuple[FunctionInfo, set[str], set[str]]
 
@@ -572,104 +562,6 @@ def _collect_e2e_error_matrices(corpus: Corpus, selected_rels: set[str]) -> list
     return out
 
 
-def _record_regex_arg_ids(call: ast.Call, skip: set[int]) -> None:
-    if _dotted(call.func) not in _RE_DOTTED_FUNCS:
-        return
-    if call.args:
-        skip.add(id(call.args[0]))
-    for kw in call.keywords:
-        if kw.arg == "pattern":
-            skip.add(id(kw.value))
-
-
-def _docstring_and_regex_ids(tree: ast.AST) -> set[int]:
-    skip: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
-            first = node.body[0]
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
-                skip.add(id(first.value))
-        elif isinstance(node, ast.Call):
-            _record_regex_arg_ids(node, skip)
-    return skip
-
-
-def _stmt_owner(stmt: ast.stmt, rel: str) -> str:
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return stmt.name
-    if isinstance(stmt, ast.Assign) and stmt.targets and isinstance(stmt.targets[0], ast.Name):
-        return stmt.targets[0].id
-    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-        return stmt.target.id
-    return rel
-
-
-def _is_hardcoded_path(text: str) -> bool:
-    if not text or "://" in text:
-        return False
-    if any(m.group(2) != "linuxbrew" for m in _UNIX_HOME_RE.finditer(text)):
-        return True
-    if _WIN_HOME_RE.search(text) or _PRIVATE_TMP_RE.search(text):
-        return True
-    return any(m.group(2) != "..." for m in _TILDE_PATH_RE.finditer(text))
-
-
-class _PathScanner:
-    def __init__(self, rel: str, skip_ids: set[int]) -> None:
-        self.rel = rel
-        self.skip_ids = skip_ids
-        self.out: list[dict[str, object]] = []
-
-    def _record(self, line: int, text: str, owner: str) -> None:
-        if not _is_hardcoded_path(text):
-            return
-        self.out.append({
-            "file": self.rel,
-            "line": line,
-            "rule": "no-hardcoded-path",
-            "message": f"hardcoded user/home path {json.dumps(text)} in {owner}; use $HOME / os.UserHomeDir / Path.home() / os.homedir(), config/env variables, temp dirs, or relative paths",
-            "source": "pycheck:no-hardcoded-path",
-            "severity": "error",
-            "symbol": owner,
-            "value": 1,
-        })
-
-    def _walk_joined(self, node: ast.JoinedStr, owner: str) -> None:
-        parts = [v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "{}" for v in node.values]
-        self._record(node.lineno, "".join(parts), owner)
-        for v in node.values:
-            if isinstance(v, ast.FormattedValue):
-                self.walk(v.value, owner)
-
-    def walk(self, node: ast.AST, owner: str) -> None:
-        if id(node) in self.skip_ids:
-            return
-        if isinstance(node, ast.JoinedStr):
-            self._walk_joined(node, owner)
-            return
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            self._record(node.lineno, node.value, owner)
-            return
-        next_owner = node.name if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else owner
-        for child in ast.iter_child_nodes(node):
-            self.walk(child, next_owner)
-
-
-def _collect_hardcoded_paths(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
-    out: list[dict[str, object]] = []
-    for path in corpus.unit_files:
-        if path not in selected_set or path not in corpus.trees:
-            continue
-        head = corpus.sources.get(path, "")[:200]
-        if "Code generated" in head and "DO NOT EDIT" in head:
-            continue
-        rel = corpus.rel_to_unit(path)
-        tree = corpus.trees[path]
-        scanner = _PathScanner(rel, _docstring_and_regex_ids(tree))
-        for stmt in tree.body:
-            scanner.walk(stmt, _stmt_owner(stmt, rel))
-        out.extend(scanner.out)
-    return out
 
 
 
@@ -1013,7 +905,9 @@ def collect_iter2_rule_findings(corpus: Corpus, selected_set: set[Path], selecte
         + _collect_weak_test_assertions(corpus, selected_rels)
         + _collect_tautological_mock_matrices(corpus, selected_rels)
         + _collect_e2e_error_matrices(corpus, selected_rels)
-        + _collect_hardcoded_paths(corpus, selected_set)
+        + importlib.import_module("_pycheck_endpoint_rules").collect_endpoint_and_path_findings(
+            corpus, selected_set, is_test_file
+        )
         + _collect_unused_receivers(corpus, selected_set)
         + _collect_error_as_predicate(corpus, selected_set)
         + _collect_ignored_returns(corpus, selected_rels)

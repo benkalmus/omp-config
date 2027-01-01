@@ -1,52 +1,114 @@
 {
-  "model_name": "distilbert/distilbert-base-uncased",
+  "model_name": "huggingface/CodeBERTa-small-v1",
   "quantization": "int8_dynamic",
-  "int8_size_bytes": 67387919,
-  "int8_size_mb": 64.27,
-  "onnx_sha256": "571181bfd241223fc755d90e83e6dd602ff9753ddc8d9ffe9fe814bbf69e6755",
-  "tokenizer_sha256": "50a836aee2232c214d217a5c8d496ce92235978f70f113a1408087f932002c13",
-  "calibration_sha256": "157051fdb3240ead77390e96ab6ce7d37e0fced0186a0ae97f605f1e560ab989",
+  "max_length": 512,
+  "int8_size_bytes": 83891068,
+  "int8_size_mb": 80.0,
+  "onnx_sha256": "cf1b19c3c1368e907ee298760e074f8373d11550054f155f6403b4cf956955b5",
+  "tokenizer_sha256": "ec00901f3ca873eba66800dd0e1af6391558ae3ca959827ddbcc67d97c8bad42",
+  "calibration_sha256": "b606b4ea35e7682700e96295b2d1ed9cfdfc28331ab1a6d59c5d4806c7e8a142",
   "temperatures": [
-    0.75,
-    0.725,
-    0.5
+    1.15,
+    0.3,
+    0.2
   ],
   "provenance": {
-    "weights_source": "ephemeral /tmp/omp-adjudicator-work/train_and_export_onnx.py (train=990, val=96 mixed real+synthetic; local Metis snippets excluded from git)",
-    "temperature_calibration": "post-hoc recalibrated on real_only_val (n=68, 0 synthetic rows; weights unchanged)",
-    "repo_trainer": "tools/adjudicator/train_export.py (enforces real-only val and 0.2..2.5 temperature grid when rebuilding from external --train-jsonl / --val-jsonl)"
+    "weights_source": "tools/adjudicator/train_export.py on zero-Metis external corpus (train_v2=1071 -> 2142 swapped, val_v2=231 real-only, external_holdout_v2=225 real-only; Go stdlib + Python stdlib + omp-config/tools, strictly package-disjoint and 0 Metis rows)",
+    "windowing": "balanced per-side head+tail char/line windowing (44 lines / 1100 chars) + per-side token budgeting in encode_balanced_pair (max_length=512)",
+    "temperature_calibration": "per-head Brier-optimal grid search (0.2..2.5) on real_only_val_v2 (n=231, 0 synthetic rows, 0 Metis rows)",
+    "repo_trainer": "tools/adjudicator/train_export.py"
   },
   "holdout_eval_history": {
-    "note": "testdata/adjudicator/sealed_holdout.jsonl (n=72) was evaluated before and after real-only val temperature recalibration; use a fresh holdout set before promoting suppress mode.",
-    "initial_mixed_val_temps_0.85_0.4_0.4": {
-      "tp_kept": "16/18",
-      "fp_suppressed": "33/54",
-      "balanced_accuracy": 0.75
-    },
-    "recalibrated_real_val_temps_0.75_0.725_0.5": {
-      "tp_kept": "15/18",
-      "fp_suppressed": "33/54",
-      "balanced_accuracy": 0.7222,
-      "by_category": {
-        "true_dup": "15/18",
-        "boilerplate": "7/18",
-        "mode_flag_tension": "13/18",
-        "layer_boundary": "13/18"
+    "v1_distilbert_legacy_trunc_384": {
+      "external_holdout_v2": {
+        "n": 225,
+        "mean_roc_auc": 0.7999,
+        "mean_brier": 0.189,
+        "precision_at_085": "41/111 (0.369)",
+        "tp_kept": "52/65",
+        "fp_suppressed": "63/160",
+        "balanced_accuracy": 0.5969,
+        "latency_p50_ms": 31.01
       },
-      "head_metrics": {
-        "same_domain_logic": {
-          "roc_auc": 0.7245,
-          "brier": 0.2769
+      "sealed_holdout": {
+        "n": 72,
+        "mean_roc_auc": 0.7689,
+        "mean_brier": 0.1962,
+        "precision_at_085": "11/21 (0.524)",
+        "tp_kept": "15/18",
+        "fp_suppressed": "34/54",
+        "balanced_accuracy": 0.7315,
+        "boilerplate_suppressed": "7/18",
+        "latency_p50_ms": 17.24
+      },
+      "opus_iter26_replay_promoted_errors": 0
+    },
+    "v2_codeberta_small_balanced_512": {
+      "external_holdout_v2": {
+        "n": 225,
+        "mean_roc_auc": 0.9942,
+        "mean_brier": 0.009,
+        "precision_at_085": "64/66 (0.970)",
+        "tp_kept": "64/65",
+        "fp_suppressed": "154/160",
+        "balanced_accuracy": 0.9736,
+        "by_category": {
+          "true_dup": "64/65",
+          "boilerplate": "63/65",
+          "mode_flag_tension": "49/53",
+          "layer_boundary": "42/42"
         },
-        "merge_needs_mode_flag": {
-          "roc_auc": 0.7202,
-          "brier": 0.1532
+        "head_metrics": {
+          "same_domain_logic": {
+            "roc_auc": 0.9998,
+            "brier": 0.0062
+          },
+          "merge_needs_mode_flag": {
+            "roc_auc": 0.9828,
+            "brier": 0.0207
+          },
+          "crosses_layer_boundary": {
+            "roc_auc": 1.0,
+            "brier": 0.0
+          }
         },
-        "crosses_layer_boundary": {
-          "roc_auc": 0.8364,
-          "brier": 0.1611
-        }
-      }
+        "latency_p50_ms": 26.09,
+        "latency_p95_ms": 42.59
+      },
+      "sealed_holdout": {
+        "n": 72,
+        "mean_roc_auc": 0.8939,
+        "mean_brier": 0.1348,
+        "precision_at_085": "11/16 (0.688)",
+        "tp_kept": "15/18",
+        "fp_suppressed": "45/54",
+        "balanced_accuracy": 0.8333,
+        "by_category": {
+          "true_dup": "15/18",
+          "boilerplate": "17/18",
+          "mode_flag_tension": "13/18",
+          "layer_boundary": "15/18"
+        },
+        "head_metrics": {
+          "same_domain_logic": {
+            "roc_auc": 0.8966,
+            "brier": 0.141
+          },
+          "merge_needs_mode_flag": {
+            "roc_auc": 0.9023,
+            "brier": 0.1245
+          },
+          "crosses_layer_boundary": {
+            "roc_auc": 0.8827,
+            "brier": 0.1388
+          }
+        },
+        "latency_p50_ms": 14.08,
+        "latency_p95_ms": 25.83
+      },
+      "opus_iter26_replay_promoted_errors": 0,
+      "opus_iter26_replay_promoted_errors_if_promote_advisories": 0,
+      "opus_iter26_replay_suppressed": "17/18"
     }
   }
 }

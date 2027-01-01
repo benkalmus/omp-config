@@ -3112,3 +3112,194 @@ test("headless-partial-commit-omitting-untracked-test-file-flags-incomplete-comm
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("headless-unattempted-dirty-stop-continues-once-unless-prompt-forbids-commit", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const rep = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		const { pi, handlers } = makePi({
+			astcheck: () => ({ code: 0, stdout: JSON.stringify(rep), stderr: "" }),
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const onStop = handlers.get("session_stop")!;
+
+		// Action 1: prompt explicitly says "do not commit" -> never continues on stop.
+		const forbidCtx = {
+			cwd: repo,
+			hasUI: false,
+			ui: { notify() {} },
+			sessionManager: { getBranch: () => [{ message: { role: "user", content: "Edit pkg/a.go; do not commit." } }] },
+		};
+		await onStart({}, forbidCtx);
+		await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, forbidCtx);
+		writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		assert.equal(await onStop({}, forbidCtx), undefined);
+
+		// Action 2: normal headless session edits pkg/a.go and stops with 0 commits -> continues once, then clean commit emits headless confirmation.
+		gitRun(repo, ["checkout", "--", "pkg/a.go"]);
+		const headlessCtx = {
+			cwd: repo,
+			hasUI: false,
+			ui: { notify() {} },
+			sessionManager: { getBranch: () => [{ message: { role: "user", content: "Update Run to return 2 and commit locally." } }] },
+		};
+		await onStart({}, headlessCtx);
+		await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, headlessCtx);
+		writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		writeRepoFile(
+			repo,
+			"pkg/a_test.go",
+			'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\nfunc TestRunTwo(t *testing.T) { if Run() != 2 { t.Fatal() } }\n',
+		);
+
+		const stop1 = (await onStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string };
+		const stop2 = await onStop({}, headlessCtx);
+		const commitEvt = { toolName: "eval", input: { code: 'await d.commit("feat: return 2")' } };
+		assert.equal(await onCall(commitEvt, headlessCtx), undefined);
+		gitRun(repo, ["add", "pkg/a.go", "pkg/a_test.go"]);
+		gitRun(repo, ["commit", "-m", "feat: return 2"]);
+		const cleanPost = (await onResult({ ...commitEvt, isError: false }, headlessCtx)) as { additionalContext?: string };
+
+		// Assert
+		assert.equal(stop1?.continue, true);
+		assert.match(stop1?.additionalContext ?? "", /with 0 commits recorded yet/);
+		assert.equal(stop2, undefined, "unattempted dirty stop must only fire once");
+		assert.match(cleanPost?.additionalContext ?? "", /Clean commit verified on HEAD/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("post-commit-evaluate-reports-skipped-checks-without-claiming-all-gates-passed", async () => {
+	// Setup
+	const prevTimeout = process.env.OMP_COMMIT_GATE_TIMEOUT_MS;
+	process.env.OMP_COMMIT_GATE_TIMEOUT_MS = "1";
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const { pi, handlers } = makePi();
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		await onStart({}, headlessCtx);
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		stageRepoFile(
+			repo,
+			"pkg/a_test.go",
+			'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\nfunc TestRunTwo(t *testing.T) { if Run() != 2 { t.Fatal() } }\n',
+		);
+
+		// Action: 1ms deadline skips commit-snapshot; first call pauses for advisory review, retry proceeds and evaluates post-commit.
+		const commitEvt = { toolName: "bash", input: { command: "git commit -m 'feat: return 2'" } };
+		const firstCall = (await onCall(commitEvt, headlessCtx)) as { block?: boolean; reason?: string } | undefined;
+		if (firstCall?.block) {
+			assert.equal(await onCall(commitEvt, headlessCtx), undefined);
+		}
+		gitRun(repo, ["commit", "-m", "feat: return 2"]);
+		const post = (await onResult({ ...commitEvt, isError: false }, headlessCtx)) as { additionalContext?: string };
+
+		// Assert
+		assert.match(post?.additionalContext ?? "", /skipped commit-snapshot/);
+		assert.match(post?.additionalContext ?? "", /with skipped check\(s\) listed above/);
+		assert.doesNotMatch(post?.additionalContext ?? "", /all quality gates passed/);
+	} finally {
+		if (prevTimeout === undefined) delete process.env.OMP_COMMIT_GATE_TIMEOUT_MS;
+		else process.env.OMP_COMMIT_GATE_TIMEOUT_MS = prevTimeout;
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("subagent-commits-enforce-quality-gate-and-respect-slice-commit-instructions", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const baseRep = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 2, cognitive: 2, exported: true }],
+		});
+		const brokenRep = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 14, cognitive: 20, exported: true }],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				return { code: 0, stdout: JSON.stringify(dir.includes("quality-rev-") ? baseRep : brokenRep), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onStop = handlers.get("session_stop")!;
+
+		const nonCommitPrompts = [
+			"Edit pkg/a.go only; parent owns git.",
+			"Edit pkg/a.go; parent will commit at the join.",
+			"Edit pkg/a.go; leave the commit to the parent.",
+			"Edit pkg/a.go; do not stage or commit.",
+		];
+		for (const prompt of nonCommitPrompts) {
+			gitRun(repo, ["checkout", "--", "pkg/a.go"]);
+			const subCtx = {
+				cwd: repo,
+				hasUI: false,
+				agent: { kind: "sub" },
+				ui: { notify() {} },
+				sessionManager: { getBranch: () => [{ message: { role: "user", attribution: "agent", content: prompt } }] },
+			};
+			await onStart({}, subCtx);
+			await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, subCtx);
+			writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+			assert.equal(await onStop({}, subCtx), undefined, `expected no dirty-stop for prompt: ${prompt}`);
+		}
+
+		// Agent-attributed subagent given an imperative commit instruction continues once when stopping dirty with 0 commits.
+		gitRun(repo, ["checkout", "--", "pkg/a.go"]);
+		const commitSubCtx = {
+			cwd: repo,
+			hasUI: false,
+			agent: { kind: "sub" },
+			ui: { notify() {} },
+			sessionManager: {
+				getBranch: () => [{ message: { role: "user", attribution: "agent", content: "Implement Run and commit locally." } }],
+			},
+		};
+		await onStart({}, commitSubCtx);
+		await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, commitSubCtx);
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		const commitSubStop1 = (await onStop({}, commitSubCtx)) as { continue?: boolean; additionalContext?: string };
+		const commitSubStop2 = await onStop({}, commitSubCtx);
+
+		// If a subagent attempts git commit with a complexity hotspot, quality-gate blocks it and arms dirty-stop!
+		const blockedSubCommit = (await onCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: subagent commit'" } },
+			commitSubCtx,
+		)) as { block?: boolean; reason?: string };
+		const stopAfterBlockedCommit = (await onStop({}, commitSubCtx)) as { continue?: boolean; additionalContext?: string };
+
+		// Assert
+		assert.equal(commitSubStop1?.continue, true, "agent-attributed subagent told to commit must continue once on 0-commit dirty stop");
+		assert.match(commitSubStop1?.additionalContext ?? "", /with 0 commits recorded yet/);
+		assert.equal(commitSubStop2, undefined);
+		assert.equal(blockedSubCommit?.block, true, "subagent git commit must enforce quality-gate blockers");
+		assert.match(blockedSubCommit?.reason ?? "", /cyclomatic|cognitive/);
+		assert.equal(stopAfterBlockedCommit?.continue, true, "blocked subagent commit arms dirty-stop continuation");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

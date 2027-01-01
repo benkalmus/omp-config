@@ -189,3 +189,36 @@ test("deduplicates overlapping specs and aborts when deadline is reached", async
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("snapshots-files-containing-self-timeout-regex-literals-from-rev-and-index", async () => {
+	// Setup
+	const timeoutLiteralSrc = [
+		"package a",
+		"// panic: test timed out after 10s",
+		"// exceeded analysisTimeoutMs 5000",
+		"func Ok() int { return 1 }",
+		"",
+	].join("\n");
+	const repo = initRepo({ "pkg/a/timeout_regex.go": timeoutLiteralSrc });
+	try {
+		stageRepoFile(repo, "pkg/a/timeout_regex.go", `${timeoutLiteralSrc}// staged\n`);
+		const { pi } = makePi();
+
+		// Action
+		const revSnap = await snapshotUnits(pi as never, repo, { kind: "rev", rev: "HEAD" }, [GO_SPEC]);
+		const idxSnap = await snapshotUnits(pi as never, repo, { kind: "index" }, [GO_SPEC]);
+		try {
+			// Assert
+			assert.equal(readFileSync(join(revSnap.root, "pkg/a/timeout_regex.go"), "utf8"), timeoutLiteralSrc);
+			assert.equal(
+				readFileSync(join(idxSnap.root, "pkg/a/timeout_regex.go"), "utf8"),
+				`${timeoutLiteralSrc}// staged\n`,
+			);
+		} finally {
+			revSnap.cleanup();
+			idxSnap.cleanup();
+		}
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

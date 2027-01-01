@@ -10,11 +10,6 @@ import (
 )
 
 var (
-	tildePathRe        = regexp.MustCompile(`~/([^\s"'` + "`" + `]+)`)
-	macHomePathRe      = regexp.MustCompile(`/Users/[A-Za-z0-9._-]+/`)
-	linuxHomePathRe    = regexp.MustCompile(`/home/([A-Za-z0-9._-]+)/`)
-	winHomePathRe      = regexp.MustCompile(`(?i)C:\\Users\\[^\s"']+`)
-	privateTmpRe       = regexp.MustCompile(`/private/(?:var/folders|tmp)/`)
 	fixedTmpPathRe     = regexp.MustCompile(`^/tmp/[A-Za-z0-9._-]+`)
 	inlineInterpreters = map[string]string{
 		"python":  "-c",
@@ -45,7 +40,8 @@ var (
 
 func scanTestDesignRules(sc *parsedScript) []RuleFinding {
 	findings := make([]RuleFinding, 0)
-	findings = append(findings, scanHardcodedPaths(sc)...)
+	findings = append(findings, scanEndpointAndPathRules(sc)...)
+	findings = append(findings, scanTestSleeps(sc)...)
 	findings = append(findings, scanLargeStrings(sc)...)
 	if sc.dialect == syntax.LangBash || sc.dialect == syntax.LangBats {
 		findings = append(findings, scanUnscopedFuncVars(sc)...)
@@ -55,7 +51,7 @@ func scanTestDesignRules(sc *parsedScript) []RuleFinding {
 
 func scanProdDesignRules(sc *parsedScript) []RuleFinding {
 	findings := make([]RuleFinding, 0)
-	findings = append(findings, scanHardcodedPaths(sc)...)
+	findings = append(findings, scanEndpointAndPathRules(sc)...)
 	findings = append(findings, scanLargeStrings(sc)...)
 	findings = append(findings, scanModeParams(sc)...)
 	findings = append(findings, scanWideReturnTuples(sc)...)
@@ -73,76 +69,6 @@ func scanProdDesignRules(sc *parsedScript) []RuleFinding {
 	findings = append(findings, scanUntrackedTempPaths(sc)...)
 	findings = append(findings, scanSwallowedErrors(sc)...)
 	return findings
-}
-
-// --- 1. no-hardcoded-path ---
-
-func scanHardcodedPaths(sc *parsedScript) []RuleFinding {
-	out := make([]RuleFinding, 0)
-	seenPos := make(map[uint]bool)
-	syntax.Walk(sc.file, func(n syntax.Node) bool {
-		line, text, ok := extractPathCandidateText(n)
-		if !ok {
-			return true
-		}
-		pos := n.Pos().Offset()
-		matched, hit := findHardcodedPath(text)
-		if seenPos[pos] || !hit {
-			return true
-		}
-		seenPos[pos] = true
-		out = append(out, RuleFinding{
-			File:     sc.rel,
-			Line:     line,
-			Rule:     "no-hardcoded-path",
-			Severity: "error",
-			Message:  fmt.Sprintf("hardcoded non-portable path %q; use $HOME, config/env vars, or a relative path", matched),
-			Source:   "shcheck:no-hardcoded-path",
-		})
-		return true
-	})
-	return out
-}
-
-func extractPathCandidateText(n syntax.Node) (int, string, bool) {
-	switch x := n.(type) {
-	case *syntax.Word:
-		return int(x.Pos().Line()), wordLiteralText(x), true
-	case *syntax.Redirect:
-		if x.Hdoc != nil {
-			return int(x.Hdoc.Pos().Line()), wordLiteralText(x.Hdoc), true
-		}
-	}
-	return 0, "", false
-}
-
-func findHardcodedPath(text string) (string, bool) {
-	if hit, ok := findHardcodedTildePath(text); ok {
-		return hit, true
-	}
-	for _, re := range []*regexp.Regexp{macHomePathRe, winHomePathRe, privateTmpRe} {
-		if m := re.FindString(text); m != "" {
-			return m, true
-		}
-	}
-	if m := linuxHomePathRe.FindStringSubmatch(text); len(m) >= 2 && m[1] != "linuxbrew" {
-		return m[0], true
-	}
-	return "", false
-}
-
-func findHardcodedTildePath(text string) (string, bool) {
-	for _, m := range tildePathRe.FindAllStringSubmatch(text, -1) {
-		if len(m) < 2 {
-			continue
-		}
-		rest := m[1]
-		if rest == "..." || strings.HasPrefix(rest, "$") || strings.HasPrefix(rest, "<") || strings.HasPrefix(rest, "{") {
-			continue
-		}
-		return m[0], true
-	}
-	return "", false
 }
 
 // --- 2. large-string-literal ---
