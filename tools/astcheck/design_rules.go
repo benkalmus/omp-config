@@ -96,7 +96,7 @@ func collectDesignRuleFindings(fset *token.FileSet, pkg *packageData, singleUse 
 	findings = append(findings, findSingleCallerLeafFindings(fset, pkg)...)
 	findings = append(findings, findSingleUseGlobalFindings(fset, pkg)...)
 	findings = append(findings, findLargeStringLiteralFindings(fset, pkg)...)
-	findings = append(findings, findHardcodedPathFindings(fset, pkg)...)
+	findings = append(findings, findEndpointAndPathFindings(fset, pkg)...)
 	findings = append(findings, findUnusedReceiverFindings(fset, pkg)...)
 	findings = append(findings, findErrorAsPredicateFindings(fset, pkg)...)
 	findings = append(findings, findIgnoredReturnFindings(fset, pkg)...)

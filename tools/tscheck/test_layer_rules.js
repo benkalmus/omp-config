@@ -1,6 +1,7 @@
 "use strict";
 /** Iter2 cross-language test-layer and hardcoded-path rules for tscheck. */
 const ts = require("typescript");
+const { collectEndpointAndPathFindings } = require("./endpoint_rules.js");
 
 const LABEL_FIELDS = new Set(["name", "desc", "description", "id", "label", "title"]);
 const MOCK_METHOD_NAMES = new Set([
@@ -31,10 +32,6 @@ const DUP_NOISE = new Set([
   "includes", "startsWith", "endsWith", "toLowerCase", "toUpperCase", "keys", "values", "entries", "from",
 ]);
 
-const UNIX_HOME_RE = /(?:^|[\s=:"'`])(\/(?:Users|home)\/([A-Za-z0-9._-]+)\/[^\s"'`<>|*?$}{]+)/g;
-const WIN_HOME_RE = /(?:^|[\s=:"'`])([A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+[\\/][^\s"'`<>|*?$}{]+)/i;
-const PRIVATE_TMP_RE = /(?:^|[\s=:"'`])(\/private\/(?:var\/folders|tmp)\/[^\s"'`<>|*?$}{]+)/;
-const TILDE_HOME_RE = /(?:^|[\s=:"'`])(~\/([A-Za-z0-9._][^\s"'`<>|*?${}]*))/g;
 const E2E_PATH_RE = /\.e2e\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)e2e\//i;
 const NON_UNIT_TEST_RE = /(?:^|\/)(?:e2e|integration)\/|(?:^|[._-])(?:e2e|integration)\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 
@@ -475,61 +472,6 @@ function collectE2eErrorMatrices(testFuncs, fileArrayVarsByMod, reportedAll, unw
   return findings;
 }
 
-function hasNonExcludedMatch(re, text, excluded) {
-  for (const m of text.matchAll(re)) {
-    if (m[2] !== excluded) return true;
-  }
-  return false;
-}
-
-function isHardcodedUserPath(text) {
-  if (!text || text.includes("://")) return false;
-  if (hasNonExcludedMatch(UNIX_HOME_RE, text, "linuxbrew")) return true;
-  if (WIN_HOME_RE.test(text) || PRIVATE_TMP_RE.test(text)) return true;
-  return hasNonExcludedMatch(TILDE_HOME_RE, text, "...");
-}
-
-function isModuleSpecifierCall(call) {
-  if (ts.isIdentifier(call.expression) && call.expression.text === "require") return true;
-  return call.expression.kind === ts.SyntaxKind.ImportKeyword;
-}
-
-function collectHardcodedPaths(reportedModules, stripUnit, deps) {
-  const findings = [];
-  for (const mod of reportedModules) {
-    const sf = mod.sourceFile;
-    if (/Code generated[\s\S]*DO NOT EDIT/.test(sf.text.slice(0, 200))) continue;
-    const file = stripUnit(mod.relFile);
-    for (const stmt of sf.statements) {
-      if (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) continue;
-      const rawOwner = deps.tsStmtOwner(stmt);
-      const owner = rawOwner === "module" ? file : rawOwner;
-      const walk = (n) => {
-        if (ts.isCallExpression(n) && isModuleSpecifierCall(n)) return;
-        const isWhole = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n);
-        const isTplPart = ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n);
-        if (isWhole || isTplPart) {
-          if (isHardcodedUserPath(n.text)) {
-            findings.push({
-              file,
-              line: lineOf(n, sf),
-              rule: "no-hardcoded-path",
-              message: `hardcoded user/home path ${JSON.stringify(n.text)} in ${owner}; use $HOME / os.UserHomeDir / Path.home() / os.homedir(), config/env variables, temp dirs, or relative paths`,
-              source: "tscheck:no-hardcoded-path",
-              severity: "error",
-              symbol: owner,
-              value: 1,
-            });
-          }
-          return;
-        }
-        ts.forEachChild(n, walk);
-      };
-      walk(stmt);
-    }
-  }
-  return findings;
-}
 
 function buildProdSymbolSets(modules, prodById, isTestFile) {
   const prodClassIds = new Set();
@@ -893,7 +835,7 @@ function collectIter2RuleFindings(analysis, deps) {
   const reportedAll = new Set(reportedModules.map((m) => stripUnit(m.relFile)));
   const reportedProd = new Set(reportedModules.filter((m) => !deps.isTestFile(m.relFile)).map((m) => stripUnit(m.relFile)));
   const findings = [
-    ...collectHardcodedPaths(reportedModules, stripUnit, deps),
+    ...collectEndpointAndPathFindings(reportedModules, stripUnit, deps),
     ...collectUnusedReceivers(reportedModules, stripUnit, deps.isTestFile),
     ...collectErrorAsPredicate(modules, reportedModules, stripUnit, deps),
     ...collectIgnoredReturns(modules, reportedProd, stripUnit, deps),

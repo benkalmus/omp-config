@@ -187,6 +187,7 @@ def load(path: Path, retries: list[int] | None = None) -> dict[str, object]:
 - Reuse the existing test doubles and fixtures. Extend a shared mock in place when it lacks a field. Do not fork a copy for one test.
 - Prefer a real test store over a hand-rolled stub where one exists. It exercises the query path.
 - Synchronize the phase a concurrent test asserts. Do not assert an exact winner unless the choosing phase is gated.
+- Avoid sleeping in tests (such as time.Sleep or time.sleep). Gate concurrent or async phases on a channel, event, or barrier instead of wall-clock delays.
 - A test expectation field names the value it expects, so the reader knows what is compared.
 
 ```go

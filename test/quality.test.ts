@@ -1106,6 +1106,9 @@ test("parseReferenceConfig parses coverageGate, OMP_COVERAGE_GATE fallback, and 
 test("scoreRuleFinding returns expected scores for iter2/iter3 and coverage-gate rules", () => {
 	const expected: Array<[string, number]> = [
 		["no-hardcoded-path", 90],
+		["no-hardcoded-credential", 92],
+		["no-hardcoded-port", 72],
+		["no-test-sleep", 82],
 		["residual-touched-hotspot", 89],
 		["under-tested-refactor", 88],
 		["unmerged-target-tests", 83],
@@ -1126,6 +1129,14 @@ test("scoreRuleFinding returns expected scores for iter2/iter3 and coverage-gate
 		const score = scoreRuleFinding({ file: "a.go", line: 1, rule, message: "msg", severity: "advisory" });
 		assert.equal(score, wantScore, `rule=${rule}`);
 	}
+	assert.equal(
+		scoreRuleFinding({ file: "a.go", line: 1, rule: "no-hardcoded-endpoint", message: "msg", severity: "error" }),
+		90,
+	);
+	assert.equal(
+		scoreRuleFinding({ file: "a.go", line: 1, rule: "no-hardcoded-endpoint", message: "msg", severity: "advisory" }),
+		74,
+	);
 });
 
 test("coverage-gate helpers parse coverprofile, diff ranges, Go func bounds, and subsumed subtests", () => {

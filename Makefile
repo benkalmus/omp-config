@@ -51,7 +51,7 @@ install-tools:
 	go -C tools/shcheck install .
 	mkdir -p "$(TOOLS_BIN)"
 	install -m755 tools/pycheck/pycheck.py "$(TOOLS_BIN)/pycheck"
-	install -m644 tools/pycheck/_pycheck_test_rules.py "$(TOOLS_BIN)/_pycheck_test_rules.py"
+	for f in tools/pycheck/_pycheck_*.py; do install -m644 "$$f" "$(TOOLS_BIN)/$$(basename "$$f")"; done
 	npm --prefix tools/tscheck ci --no-audit --no-fund
 
 # Install the bundled int8 ONNX dup-code adjudicator and its Python <= 3.14 runtime venv,
