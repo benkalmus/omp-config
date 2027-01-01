@@ -422,6 +422,19 @@ class TestGobenchAnalyzeAndPlots(unittest.TestCase):
                     "judge": {**opus_rec["judge"], "abstraction_restraint": 1.5, "total": j_tot},
                 }
                 _write_run_json(runs_dir / f"iter39/haiku-med/a4/r{rep}/result.json", cand_rec)
+            failed_rec = {
+                **opus_rec,
+                "run_key": "iter39__luna-high__a4__r1",
+                "candidate": "iter39",
+                "arm": "luna-high",
+                "model": "luna",
+                "thinking": "high",
+                "repeat": 1,
+                "wall_s": 900.0,
+                "det": {**opus_rec["det"], "commits": 0, "clean_tree": False, "complete": False, "passed": False, "gates": _base_gates(False)},
+                "judge": {"total": 0, "defect_flags": ["empty_diff"]},
+            }
+            _write_run_json(runs_dir / "iter39/luna-high/a4/r1/result.json", failed_rec)
             _write_run_json(runs_dir / "iter26/opus-high/a4/r1/result.json", opus_rec)
 
             ab_payload = [
