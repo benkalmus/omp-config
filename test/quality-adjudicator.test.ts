@@ -421,6 +421,9 @@ const liveSkipReason = adjudicatorUnavailableReason(defaultAdjudicatorConfig()) 
 
 test("adjudicator-live-int8-onnx-worker-roundtrip", { skip: liveSkipReason }, async () => {
 	const modelDir = resolveDefaultModelDir();
+	const onnxFile = join(modelDir, "adjudicator_int8.onnx");
+	assert.equal(existsSync(onnxFile), true, `expected quantized ONNX model at ${onnxFile}`);
+
 	const client = new OnnxWorkerDecisionClient({ modelDir });
 	try {
 		const tpRes = await client.evaluate({
@@ -441,55 +444,6 @@ test("adjudicator-live-int8-onnx-worker-roundtrip", { skip: liveSkipReason }, as
 		assert.ok(warmRes.latencyMs < 1_000, `expected warm CPU ONNX inference < 1000ms under parallel suite load, got ${warmRes.latencyMs}ms`);
 	} finally {
 		client.close();
-	}
-});
-
-test("adjudicator-disables-when-artifacts-missing", async () => {
-	const dir = makeTempWorkspace({
-		"a.go": "package p\nfunc funcA() int { return 1 }\n",
-		"b.go": "package p\nfunc funcB() int { return 2 }\n",
-	});
-	const modelDir = mkdtempSync(join(tmpdir(), "adj-model-"));
-	try {
-		const cfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress", modelDir };
-		assert.match(adjudicatorUnavailableReason(cfg) ?? "", /adjudicator model missing/);
-		const finding = makeDupFinding({ severity: "error", source: "astcheck:dup-code:parallel-method" });
-		const downgradeClient: DecisionClient = {
-			async evaluate() {
-				return {
-					probabilities: { sameDomainLogic: 0.5, mergeNeedsModeFlag: 0.9, crossesLayerBoundary: 0.1 },
-					latencyMs: 1,
-				};
-			},
-		};
-		const changed = await adjudicateNewFindings([finding], {
-			config: cfg,
-			snapshotDir: dir,
-			client: downgradeClient,
-			cache: new AdjudicatorCache(),
-		});
-		assert.equal(changed[0].severity, "advisory");
-
-		const untouched = await adjudicateNewFindings([finding], {
-			config: cfg,
-			snapshotDir: dir,
-			cache: new AdjudicatorCache(),
-		});
-		assert.equal(untouched.length, 2);
-		assert.deepEqual(untouched[0], finding);
-		assert.equal(untouched[1].severity, "advisory");
-		assert.match(untouched[1].message, /adjudicator disabled: adjudicator model missing at/);
-		assert.ok(untouched[1].message.includes(modelDir), "note names the missing model directory");
-
-		const repeated = await adjudicateNewFindings([finding], {
-			config: cfg,
-			snapshotDir: dir,
-			cache: new AdjudicatorCache(),
-		});
-		assert.deepEqual(repeated, [finding]);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-		rmSync(modelDir, { recursive: true, force: true });
 	}
 });
 
@@ -535,6 +489,39 @@ test("adjudicator-supports-bash-shcheck-dup-code-spans", async () => {
 	}
 });
 
+test("adjudicator-disables-when-artifacts-missing", async () => {
+	const dir = makeTempWorkspace({
+		"a.go": "package p\nfunc funcA() int { return 1 }\n",
+		"b.go": "package p\nfunc funcB() int { return 2 }\n",
+	});
+	const emptyModelDir = mkdtempSync(join(tmpdir(), "adj-empty-model-"));
+	try {
+		const cfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress", modelDir: emptyModelDir };
+		assert.match(adjudicatorUnavailableReason(cfg) ?? "", /adjudicator model missing/);
+		const finding = makeDupFinding({ severity: "error", source: "astcheck:dup-code:parallel-method" });
+		const untouched = await adjudicateNewFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			cache: new AdjudicatorCache(),
+		});
+		assert.equal(untouched.length, 2);
+		assert.deepEqual(untouched[0], finding);
+		assert.equal(untouched[1].severity, "advisory");
+		assert.match(untouched[1].message, /adjudicator disabled: adjudicator model missing at/);
+		assert.ok(untouched[1].message.includes(emptyModelDir), "note names the missing model directory");
+
+		const repeated = await adjudicateNewFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			cache: new AdjudicatorCache(),
+		});
+		assert.deepEqual(repeated, [finding]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(emptyModelDir, { recursive: true, force: true });
+	}
+});
+
 test("adjudicator-bundled-model-matches-manifest-sha256-and-config-helper-merges-cleanly", () => {
 	const bundledDir = resolveBundledModelDir();
 	assert.ok(bundledDir, "expected bundled tools/adjudicator/model directory");
@@ -568,5 +555,81 @@ test("adjudicator-bundled-model-matches-manifest-sha256-and-config-helper-merges
 		assert.deepEqual(disabled.adjudicator, { mode: "off" });
 	} finally {
 		rmSync(repoDir, { recursive: true, force: true });
+	}
+});
+
+test("diff-provenance-gate-preserves-newly-minted-pairs-while-suppressing-preexisting-pairs", async () => {
+	const dir = makeTempWorkspace({
+		"main.go": "package p\ntype MainSearch struct { a, b int }\ntype mainScope struct { a, b int }\nfunc runMain() int { return 1 }\n",
+		"injected.go": "package p\ntype injectedScope struct { a, b int }\nfunc runInjected() int { return 1 }\n",
+	});
+	try {
+		const cfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress" };
+		const boilerplateClient: DecisionClient = {
+			async evaluate(_req: ClientRequest) {
+				return {
+					probabilities: { sameDomainLogic: 0.12, mergeNeedsModeFlag: 0.1, crossesLayerBoundary: 0.1 },
+					latencyMs: 2,
+				};
+			},
+		};
+		const modeTensionClient: DecisionClient = {
+			async evaluate(_req: ClientRequest) {
+				return {
+					probabilities: { sameDomainLogic: 0.72, mergeNeedsModeFlag: 0.88, crossesLayerBoundary: 0.1 },
+					latencyMs: 2,
+				};
+			},
+		};
+
+		const legacyVsNew = makeDupFinding({
+			file: "main.go",
+			source: "astcheck:dup-code:similar-struct",
+			severity: "advisory",
+			symbol: "pair:MainSearch|mainScope",
+			spanA: { file: "main.go", startLine: 2, endLine: 2 },
+			spanB: { file: "main.go", startLine: 3, endLine: 3 },
+		});
+		const bothNewStructs = makeDupFinding({
+			file: "injected.go",
+			source: "astcheck:dup-code:similar-struct",
+			severity: "advisory",
+			symbol: "pair:mainScope|injectedScope",
+			spanA: { file: "main.go", startLine: 3, endLine: 3 },
+			spanB: { file: "injected.go", startLine: 2, endLine: 2 },
+		});
+		const bothNewFuncs = makeDupFinding({
+			file: "injected.go",
+			source: "astcheck:dup-code:similar-function",
+			severity: "advisory",
+			symbol: "pair:runMain|runInjected",
+			spanA: { file: "main.go", startLine: 4, endLine: 4 },
+			spanB: { file: "injected.go", startLine: 3, endLine: 3 },
+		});
+
+		const addedSymbols = new Set(["mainScope", "injectedScope", "runMain", "runInjected"]);
+		const res1 = await adjudicateNewFindings([legacyVsNew, bothNewStructs], {
+			config: cfg,
+			snapshotDir: dir,
+			client: boilerplateClient,
+			cache: new AdjudicatorCache(),
+			addedSymbols,
+		});
+		assert.equal(res1.length, 1, "MainSearch|mainScope should be suppressed while mainScope|injectedScope is preserved");
+		assert.equal(res1[0].symbol, "pair:mainScope|injectedScope");
+		assert.match(res1[0].message, /\[adjudicator:diff-minted-pair/);
+
+		const res2 = await adjudicateNewFindings([bothNewStructs, bothNewFuncs], {
+			config: cfg,
+			snapshotDir: dir,
+			client: modeTensionClient,
+			cache: new AdjudicatorCache(),
+			addedSymbols,
+		});
+		assert.equal(res2.length, 2, "same-dir newly minted pairs with mode tension stay as tension-guided advisories");
+		assert.match(res2[0].message, /\[adjudicator:diff-split-hooks/);
+		assert.match(res2[1].message, /\[adjudicator:extract-shared-steps/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

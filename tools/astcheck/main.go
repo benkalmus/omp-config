@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,6 +64,17 @@ type FileStat struct {
 	Cognitive int `json:"cognitive"`
 }
 
+type ProdType struct {
+	File         string   `json:"file"`
+	Line         int      `json:"line"`
+	Name         string   `json:"name"`
+	Exported     bool     `json:"exported"`
+	Fields       int      `json:"fields"`
+	Methods      []string `json:"methods,omitempty"`
+	StatusFields []string `json:"status_fields,omitempty"`
+	Bases        []string `json:"bases,omitempty"`
+}
+
 type Report struct {
 	RootDir              string              `json:"root_dir"`
 	ProductionFiles      int                 `json:"production_files"`
@@ -96,6 +108,7 @@ type Report struct {
 	RuleFindings         []RuleFinding       `json:"rule_findings,omitempty"`
 	PackageImports       map[string][]string `json:"package_imports,omitempty"`
 	FileStats            map[string]FileStat `json:"file_stats,omitempty"`
+	ProdTypes            []ProdType          `json:"prod_types,omitempty"`
 	Functions            []FuncMetric        `json:"functions"`
 }
 
@@ -233,6 +246,7 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	ruleFindings := make([]RuleFinding, 0)
 	pkgImports := make(map[string][]string)
 	fileStats := make(map[string]FileStat)
+	prodTypes := make([]ProdType, 0)
 	rootMatches := 0
 	for dir, pkg := range st.packages {
 		metrics, dead, depth, matched := analyzePackage(pkg, rootFunc)
@@ -241,6 +255,7 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 		singleUse = append(singleUse, pkgSingleUse...)
 		deadSyms = append(deadSyms, dead...)
 		testFuncs = append(testFuncs, collectPackageTestFunctions(st.fset, pkg)...)
+		prodTypes = append(prodTypes, collectPackageProdTypes(st.fset, pkg)...)
 		recordPackageFileStats(pkg, fileStats)
 		ruleFindings = append(ruleFindings, collectDesignRuleFindings(st.fset, pkg, pkgSingleUse)...)
 		ruleFindings = append(ruleFindings, collectFileAndTestRuleFindings(st.fset, pkg, activeDupOptions)...)
@@ -258,6 +273,10 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	}
 	if len(fileStats) > 0 {
 		st.report.FileStats = fileStats
+	}
+	if len(prodTypes) > 0 {
+		slices.SortFunc(prodTypes, compareProdTypes)
+		st.report.ProdTypes = prodTypes
 	}
 	st.report.TestFunctions = testFuncs
 	return functions, singleUse, deadSyms, ruleFindings, rootMatches

@@ -217,7 +217,7 @@ make enable-adjudicator TARGET=/path/to/repo
 #   /adjudicator suppress | shadow | off | status
 ```
 
-`adjudicator.mode` defaults to `off` (`OMP_ADJUDICATOR_MODE` overrides it per process). When the runtime venv, worker, or model is absent on a machine that has not run `make install-adjudicator`, the adjudicator disables itself cleanly and findings pass through unchanged. Offline training dependencies live separately in `tools/adjudicator/requirements-train.txt`. `ADJUDICATOR_PYTHON=...` overrides the interpreter used for the venv.
+`adjudicator.mode` defaults to `off` (`OMP_ADJUDICATOR_MODE` overrides it per process). When the runtime venv, worker, or model is absent on a machine that has not run `make install-adjudicator`, the adjudicator disables itself and findings pass through unchanged, with one advisory note naming the missing artifact per process. Offline training dependencies live separately in `tools/adjudicator/requirements-train.txt`. `ADJUDICATOR_PYTHON=...` overrides the interpreter used for the venv.
 
 Python and TypeScript/JavaScript findings are blocking by default in `strict` mode:
 

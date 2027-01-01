@@ -1371,3 +1371,132 @@ test("iter15-new-struct-sprawl-and-cross-file-similar-function-scoring", () => {
 	assert.equal(modeDiff.added_rule_findings.find(f => f.symbol === "_run_step")?.severity, "error");
 	assert.equal(scoreRuleFinding(modeDiff.added_rule_findings.find(f => f.rule === "wide-return-tuple")!), 85);
 });
+
+test("parallel-method-structs-and-adaptive-topology-rules", () => {
+	const base = report({
+		prodTypes: [{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] }],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 18, cognitive: 36, exported: true })],
+	});
+	const parallelAfter = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] },
+			{ file: "main.go", line: 30, name: "mainSourceScope", exported: false, fields: 5, methods: ["build", "recommend", "search"] },
+			{ file: "injected.go", line: 25, name: "injectedSourceScope", exported: false, fields: 5, methods: ["build", "recommend", "search"] },
+		],
+		functions: [
+			fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 6, cognitive: 8, exported: true }),
+			fn({ file: "main.go", name: "(*mainSourceScope).build", line: 40, cyclomatic: 3, cognitive: 4 }),
+			fn({ file: "injected.go", name: "(*injectedSourceScope).build", line: 35, cyclomatic: 3, cognitive: 4 }),
+		],
+		ruleFindings: [
+			{
+				file: "injected.go",
+				line: 25,
+				rule: "dup-code",
+				source: "astcheck:dup-code:similar-struct",
+				severity: "advisory",
+				symbol: "pair:mainSourceScope|injectedSourceScope",
+				message: "similar structs mainSourceScope and injectedSourceScope",
+			},
+		],
+	});
+	const delta = diffReports(base, parallelAfter);
+	const par = delta.added_rule_findings.find(f => f.rule === "parallel-method-structs");
+	assert.ok(par, "expected parallel-method-structs error");
+	assert.equal(par!.severity, "error");
+	assert.equal(scoreRuleFinding(par!), 91);
+	assert.equal(
+		delta.added_rule_findings.some(f => f.source?.endsWith(":similar-struct")),
+		false,
+		"parallel-method-structs should supersede redundant similar-struct on same pair",
+	);
+	assert.ok(guardViolations(base, parallelAfter, false).some(v => v.includes("[91%] parallel-method-structs")));
+
+	// Low-hotspot unit (<= 3 hotspots) adding 2 unexported structs + status bool triggers adaptive sprawl and two-phase-slice advisories.
+	const lowHotspotAfter = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] },
+			{ file: "validator.go", line: 20, name: "checkScope", exported: false, fields: 4, methods: ["run"] },
+			{ file: "validator.go", line: 50, name: "matchOutcome", exported: false, fields: 3, methods: [], statusFields: ["Found"] },
+		],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 7, cognitive: 10, exported: true })],
+	});
+	const lowDelta = diffReports(base, lowHotspotAfter);
+	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "new-struct-sprawl" && f.severity === "advisory"));
+	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "two-phase-slice" && f.symbol === "matchOutcome"));
+
+	// Reduced legacy func below 15/15 is silent; struct-field-bloat blocks >=+3 field growth on exported same-file domain structs while skipping unexported/Options/other-file types.
+	const bloatCheckBase = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] },
+			{ file: "main.go", line: 15, name: "SearchOptions", exported: true, fields: 4, methods: [] },
+			{ file: "main.go", line: 25, name: "scopeState", exported: false, fields: 3, methods: ["step"] },
+		],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 18, cognitive: 36, exported: true })],
+	});
+	const bloatCheckAfter = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 9, methods: ["Run"] },
+			{ file: "other.go", line: 5, name: "MainSearch", exported: true, fields: 12, methods: [] },
+			{ file: "main.go", line: 15, name: "SearchOptions", exported: true, fields: 10, methods: [] },
+			{ file: "main.go", line: 25, name: "scopeState", exported: false, fields: 9, methods: ["step"] },
+		],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 12, cognitive: 13, exported: true })],
+	});
+	const bloatDelta = diffReports(bloatCheckBase, bloatCheckAfter);
+	assert.equal(bloatDelta.added_rule_findings.some(f => f.rule === "residual-touched-hotspot"), false);
+	const bloatHits = bloatDelta.added_rule_findings.filter(f => f.rule === "struct-field-bloat");
+	assert.equal(bloatHits.length, 1);
+	assert.equal(bloatHits[0].file, "main.go");
+	assert.equal(bloatHits[0].symbol, "MainSearch");
+	assert.equal(bloatHits[0].severity, "error");
+	assert.equal(scoreRuleFinding(bloatHits[0]), 89);
+});
+
+test("stateful-rule-tension-precedence-resolver-rewrites-conflicting-prescriptions", () => {
+	const base = report({
+		prodTypes: [],
+		functions: [
+			fn({ file: "a.go", name: "BigEntry", line: 1, cyclomatic: 22, cognitive: 42, exported: true }),
+		],
+	});
+	const after = report({
+		prodTypes: [
+			{ file: "setup.go", line: 12, name: "sourceBuilder", exported: false, fields: 6, methods: ["build", "recommend"] },
+		],
+		functions: [
+			fn({ file: "a.go", name: "BigEntry", line: 1, cyclomatic: 12, cognitive: 18, exported: true }),
+			fn({ file: "b.go", name: "wideStep", line: 30, cyclomatic: 4, cognitive: 5, paramCount: 7, exported: false }),
+		],
+		ruleFindings: [
+			{
+				file: "b.go",
+				line: 30,
+				rule: "wide-return-tuple",
+				source: "astcheck:wide-return-tuple",
+				severity: "advisory",
+				symbol: "wideStep",
+				value: 4,
+				message: "unexported wideStep returns 4 positional values (3 non-error); prefer cohesive methods on a shared scope struct",
+			},
+		],
+	});
+	const tightTopology = {
+		baseHotspots: 5,
+		slicingBudget: { cycDelta: 17, cogDelta: -24, hotspotDelta: -1, hardMax: 18, softMax: 10 },
+	};
+	const violations = guardViolations(base, after, false, tightTopology);
+	assert.ok(
+		violations.some(v => v.includes("attach a cohesive method to shared sourceBuilder (setup.go:12)") && v.includes("do NOT mint a parallel per-file struct")),
+		`expected params>6 to point at existing sourceBuilder, got ${JSON.stringify(violations)}`,
+	);
+	const advisories = guardAdvisories(base, after, { topology: tightTopology });
+	assert.ok(
+		advisories.some(a => a.includes("wide-return-tuple") && a.includes("shared sourceBuilder (setup.go:12)")),
+		`expected wide-return-tuple to point at sourceBuilder, got ${JSON.stringify(advisories)}`,
+	);
+	assert.ok(
+		advisories.some(a => a.includes("[74%] residual-touched-hotspot") && a.includes("do NOT extract 1-caller leaf helpers")),
+		`expected tight-budget residual-touched-hotspot rewrite, got ${JSON.stringify(advisories)}`,
+	);
+});

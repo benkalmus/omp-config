@@ -872,7 +872,7 @@ test("nudges on unverified code edit streaks and resets on bash or eval verifica
 	});
 	assert.equal(failedEdit.nudge, undefined);
 
-	// 6 edits across 3 code files triggers MULTI_FILE_EDIT_STREAK_LIMIT.
+	// MULTI_FILE_EDIT_STREAK_LIMIT edits across 3 code files triggers multi-file edit streak nudge.
 	const files = ["pkg/a.go", "pkg/b.go", "pkg/c.go"];
 	for (let i = 1; i < MULTI_FILE_EDIT_STREAK_LIMIT; i += 1) {
 		const res = observeToolResult(state, {
@@ -886,12 +886,12 @@ test("nudges on unverified code edit streaks and resets on bash or eval verifica
 	}
 	const multiNudge = observeToolResult(state, {
 		toolName: "edit",
-		input: { path: "./pkg/c.go", content: "v6" },
-		content: [{ type: "text", text: "ok 6" }],
+		input: { path: "./pkg/c.go", content: `v${MULTI_FILE_EDIT_STREAK_LIMIT}` },
+		content: [{ type: "text", text: `ok ${MULTI_FILE_EDIT_STREAK_LIMIT}` }],
 		isError: false,
 	});
 	assert.equal(multiNudge.stop, false);
-	assert.match(multiNudge.nudge ?? "", /6 code edits across 3 file\(s\) without compiling or running tests/);
+	assert.match(multiNudge.nudge ?? "", /12 code edits across 3 file\(s\) without compiling or running tests/);
 
 	// Verification via bash resets the streak.
 	const verifyBash = observeToolResult(state, {
@@ -902,7 +902,7 @@ test("nudges on unverified code edit streaks and resets on bash or eval verifica
 	});
 	assert.equal(verifyBash.nudge, undefined);
 
-	// 8 edits across 2 code files does not trigger at 6, triggers at UNVERIFIED_EDIT_STREAK_LIMIT (8).
+	// UNVERIFIED_EDIT_STREAK_LIMIT edits across 2 code files does not trigger at 12, triggers at 16.
 	for (let i = 1; i < UNVERIFIED_EDIT_STREAK_LIMIT; i += 1) {
 		const res = observeToolResult(state, {
 			toolName: "edit",
@@ -914,12 +914,12 @@ test("nudges on unverified code edit streaks and resets on bash or eval verifica
 	}
 	const streakNudge = observeToolResult(state, {
 		toolName: "edit",
-		input: { path: "src/a.ts", content: "s8" },
-		content: [{ type: "text", text: "ok 8" }],
+		input: { path: "src/a.ts", content: `s${UNVERIFIED_EDIT_STREAK_LIMIT}` },
+		content: [{ type: "text", text: `ok ${UNVERIFIED_EDIT_STREAK_LIMIT}` }],
 		isError: false,
 	});
 	assert.equal(streakNudge.stop, false);
-	assert.match(streakNudge.nudge ?? "", /8 code edits across 2 file\(s\) without compiling or running tests/);
+	assert.match(streakNudge.nudge ?? "", /16 code edits across 2 file\(s\) without compiling or running tests/);
 
 	// Verification via eval resets the streak as well.
 	observeToolResult(state, {
@@ -954,12 +954,146 @@ test("tracks real edit tool @@open inputs across 3 files and fires multi-file ed
 	}
 	const nudge = observeToolResult(state, {
 		toolName: "edit",
-		input: { input: `${openPrefix}./pkg/c.go\n// edit 6` },
-		content: [{ type: "text", text: "ok 6" }],
+		input: { input: `${openPrefix}./pkg/c.go\n// edit ${MULTI_FILE_EDIT_STREAK_LIMIT}` },
+		content: [{ type: "text", text: `ok ${MULTI_FILE_EDIT_STREAK_LIMIT}` }],
 		isError: false,
 	});
 	assert.equal(nudge.stop, false);
-	assert.match(nudge.nudge ?? "", /6 code edits across 3 file\(s\) without compiling or running tests/);
+	assert.match(nudge.nudge ?? "", /12 code edits across 3 file\(s\) without compiling or running tests/);
+});
+
+test("iter26-readonly-analyzer-and-which-commands-preserve-read-streak", () => {
+	const state = createGuardState();
+	const cmds = [
+		"which go astcheck golangci-lint",
+		"astcheck -dir internal/pkg -shallow | head -60",
+		"pycheck -dir src",
+		"tscheck -dir src | jq .summary",
+		"shcheck -dir scripts",
+	];
+	for (let i = 0; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
+		const cmd = cmds[i % cmds.length];
+		const res = observeToolResult(state, {
+			toolName: "bash",
+			input: { command: cmd },
+			content: [{ type: "text", text: makeLines(170, `out-${i}`) }],
+			isError: false,
+		});
+		if (i < READ_STREAK_DISCOVERY_LIMIT - 1) {
+			assert.equal(res.nudge, undefined);
+		} else {
+			assert.match(res.nudge ?? "", /18 consecutive read-only calls/);
+		}
+	}
+});
+
+test("untested-multi-file-drift-nudges-even-after-go-build-and-resets-on-go-test", () => {
+	const state = createGuardState();
+	for (const rel of ["pkg/a.go", "pkg/b.go", "pkg/c.go"]) {
+		observeToolResult(state, {
+			toolName: "write",
+			input: { path: rel, content: "package pkg\n" },
+			content: [{ type: "text", text: `wrote ${rel}` }],
+			isError: false,
+		});
+	}
+	observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go build ./pkg/..." },
+		content: [{ type: "text", text: "build ok" }],
+		isError: false,
+	});
+	let sawNudge = false;
+	for (let i = 0; i < 52; i += 1) {
+		const isEdit = i % 5 === 4;
+		const res = observeToolResult(
+			state,
+			isEdit
+				? {
+					toolName: "edit",
+					input: { path: "pkg/a.go", input: `// step ${i}` },
+					content: [{ type: "text", text: `edited ${i}` }],
+					isError: false,
+				}
+				: {
+					toolName: "read",
+					input: { path: `pkg/other_${i}.go` },
+					content: [{ type: "text", text: `line ${i}` }],
+					isError: false,
+				},
+		);
+		if (res.nudge?.includes("without running tests or committing")) sawNudge = true;
+	}
+	assert.equal(sawNudge, true, "expected untested multi-file drift nudge across interleaved go build + read + edit");
+
+	const afterFailingTest = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test -race ./pkg/..." },
+		content: [{ type: "text", text: "--- FAIL: TestRun (0.01s)" }],
+		isError: false,
+	});
+	assert.equal(afterFailingTest.nudge, undefined, "failing test output must not fire post-green commit nudge");
+
+	const afterGreenTest = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test -race ./pkg/..." },
+		content: [{ type: "text", text: "ok pkg 0.12s" }],
+		isError: false,
+	});
+	assert.match(afterGreenTest.nudge ?? "", /Test suite passed across 3 edited files with 0 commits recorded yet/);
+
+	const secondGreenTest = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test ./pkg/..." },
+		content: [{ type: "text", text: "ok pkg 0.05s" }],
+		isError: false,
+	});
+	assert.equal(secondGreenTest.nudge, undefined, "post-green commit nudge must fire at most once");
+});
+
+test("headless-main-blocks-writing-task-subagents-while-allowing-readonly-subagents-and-ui-sessions", async () => {
+	// Setup
+	const headless = createHook("refactor injection", "main");
+	headless.ctx.hasUI = false;
+	const onHeadlessCall = headless.handlers.get("tool_call") as Handler;
+
+	const ui = createHook("refactor injection", "main");
+	ui.ctx.hasUI = true;
+	const onUiCall = ui.handlers.get("tool_call") as Handler;
+
+	// Action
+	const blockedDefault = (await onHeadlessCall(
+		{ toolName: "task", input: { context: "g", tasks: [{ task: "edit mainsearch.go", solutionSpace: "s" }] } },
+		headless.ctx,
+	)) as HookResult;
+	const blockedSonic = (await onHeadlessCall(
+		{ toolName: "task", input: { context: "g", tasks: [{ agent: "sonic", task: "edit", solutionSpace: "s" }] } },
+		headless.ctx,
+	)) as HookResult;
+	const allowedReadonly = await onHeadlessCall(
+		{
+			toolName: "task",
+			input: {
+				context: "g",
+				tasks: [
+					{ agent: "scout", task: "inspect", solutionSpace: "s" },
+					{ agent: "architect", task: "blueprint", solutionSpace: "s" },
+				],
+			},
+		},
+		headless.ctx,
+	);
+	const allowedUi = await onUiCall(
+		{ toolName: "task", input: { context: "g", tasks: [{ task: "edit mainsearch.go", solutionSpace: "s" }] } },
+		ui.ctx,
+	);
+
+	// Assert
+	assert.equal(blockedDefault.block, true);
+	assert.match(blockedDefault.reason ?? "", /do not delegate code edits to writing subagents/);
+	assert.equal(blockedSonic.block, true);
+	assert.equal(allowedReadonly, undefined);
+	assert.equal(allowedUi, undefined);
 });
 
 test("iter26-readonly-analyzer-and-which-commands-preserve-read-streak", () => {

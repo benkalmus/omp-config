@@ -111,6 +111,7 @@ export function makePi(
 
 export interface RawAstReportOptions {
 	production_lines?: number;
+	prod_types?: Array<Record<string, unknown>>;
 	functions?: Array<Record<string, unknown>>;
 	single_use_structs?: Array<Record<string, unknown>>;
 	spaced_subtests?: Array<Record<string, unknown>>;
@@ -123,6 +124,7 @@ export interface RawAstReportOptions {
 export function astReport(options: RawAstReportOptions = {}): Record<string, unknown> {
 	return {
 		production_lines: options.production_lines ?? 0,
+		...(options.prod_types ? { prod_types: options.prod_types } : {}),
 		functions: options.functions ?? [],
 		single_use_structs: options.single_use_structs ?? [],
 		spaced_subtests: options.spaced_subtests ?? [],

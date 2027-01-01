@@ -15,6 +15,7 @@ import {
 	softRefactorCyclomaticDelta,
 	type QualityReport,
 	type QualitySummary,
+	type TopologyOptions,
 } from "../lib/quality.ts";
 import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
@@ -36,6 +37,109 @@ interface SlicingDelta {
 	cogDelta: number;
 	funcDelta: number;
 	hotspotDelta: number;
+}
+
+const MAX_FIX_STOP_CONTINUATIONS = 2;
+
+class GuardSession {
+	readonly sessionBaseByRepo = new Map<string, string>();
+	readonly emittedNotes = new Set<string>();
+	readonly emittedAdvisories = new Set<string>();
+	readonly unitLiveFiles = new Map<string, Map<string, FileComplexityTotals>>();
+	readonly activeFixFiles = new Set<string>();
+	stopContinuations = 0;
+
+	reset(): void {
+		this.sessionBaseByRepo.clear();
+		this.emittedNotes.clear();
+		this.emittedAdvisories.clear();
+		this.unitLiveFiles.clear();
+		this.activeFixFiles.clear();
+		this.stopContinuations = 0;
+	}
+
+	recordFixState(rel: string, hasFix: boolean): void {
+		if (hasFix) this.activeFixFiles.add(rel);
+		else this.activeFixFiles.delete(rel);
+	}
+
+	checkHeadlessStop(ctx: { hasUI?: boolean; agent?: { kind?: string } }): { continue: true; additionalContext: string } | undefined {
+		if (ctx.hasUI || ctx.agent?.kind === "sub") return undefined;
+		if (this.activeFixFiles.size === 0 || this.stopContinuations >= MAX_FIX_STOP_CONTINUATIONS) return undefined;
+		this.stopContinuations += 1;
+		const preview = [...this.activeFixFiles].slice(0, 4).join(", ");
+		return {
+			continue: true,
+			additionalContext: `[astcheck-guard] Unresolved - FIX structural/complexity violations remain (${preview}) on uncommitted edits. Do NOT stop uncommitted: consolidate small step-helper pairs into cohesive cyc<=9/cog<=14 helpers and merge parallel per-file structs into ONE shared struct until - FIX clears, run fast scoped tests, and commit.`,
+		};
+	}
+
+	private recordFreshAdvisory(rel: string, line: string): boolean {
+		const stripped = line
+			.replace(/^[^:\s]+:\d+\s+\[\d+%\]\s+/, "")
+			.replace(/\([^()]*\b(?:cyc|cog|single-file)\b[^()]*\)/g, "()")
+			.replace(/:\d+\b/g, "")
+			.replace(/\+\d+/g, "+N")
+			.replace(/\s+/g, " ")
+			.trim();
+		const key = `${rel}|${stripped}`;
+		if (this.emittedAdvisories.has(key)) return false;
+		this.emittedAdvisories.add(key);
+		return true;
+	}
+
+	unseenAdvisoryNote(rel: string, advisories: string[]): string | null {
+		const fresh: string[] = [];
+		for (const line of advisories) {
+			if (line.startsWith("(+")) {
+				if (fresh.length > 0) fresh.push(line);
+				continue;
+			}
+			if (this.recordFreshAdvisory(rel, line)) fresh.push(line);
+		}
+		return fresh.length > 0 ? `NOTE ${rel} (near-limit advisory): ${fresh.join("; ")}` : null;
+	}
+
+	formatTestEdit(
+		rel: string,
+		src: string,
+		baseline: BaselineResult,
+		current: QualityReport,
+		referenceConfig: QualityReferenceConfig | undefined,
+	): string | null {
+		const parts: string[] = [];
+		const violations = collectGuardViolations(baseline.base, current, true, null);
+		this.recordFixState(rel, violations.length > 0);
+		if (violations.length > 0) parts.push(violationNote(rel, current.summary, violations, ""));
+		const advisoryNote = this.unseenAdvisoryNote(rel, guardAdvisories(baseline.base, current, referenceConfig));
+		recordUnseenNotes(parts, [advisoryNote, testCaseNote(rel, baseline.baseSrc, src)], this.emittedNotes);
+		return parts.length > 0 ? parts.join("\n- ") : null;
+	}
+
+	formatProdEdit(
+		rel: string,
+		src: string,
+		targetBase: string,
+		baseline: BaselineResult,
+		current: QualityReport,
+		referenceConfig: QualityReferenceConfig | undefined,
+	): string | null {
+		const parts: string[] = [];
+		const slicingDelta = computeSlicingDelta(baseline, current, targetBase, this.unitLiveFiles);
+		const topology = buildTopologyOptions(baseline, slicingDelta);
+		const violations = collectGuardViolations(baseline.base, current, false, slicingDelta, topology);
+		this.recordFixState(rel, violations.length > 0);
+		if (violations.length > 0) {
+			parts.push(violationNote(rel, current.summary, violations, prodLineInfo(baseline, src)));
+		}
+		const advisoryNote = this.unseenAdvisoryNote(
+			rel,
+			guardAdvisories(baseline.base, current, { ...referenceConfig, topology }),
+		);
+		const extraNotes = prodEditNotes(rel, baseline, current, slicingDelta, src);
+		recordUnseenNotes(parts, [advisoryNote, ...extraNotes], this.emittedNotes);
+		return parts.length > 0 ? parts.join("\n- ") : null;
+	}
 }
 
 interface BaselineResult {
@@ -136,6 +240,7 @@ function scopeBaseReportForFile(unitBase: QualityReport, targetBase: string): Qu
 	const scoped = makeQualityReport({
 		productionLines: unitBase.summary.productionLines,
 		metadata: unitBase.metadata,
+		prodTypes: unitBase.prodTypes,
 		functions: fileFuncs,
 		testFunctions: unitBase.testFunctions,
 		singleUse: unitBase.singleUse.filter(s => matchesTargetFile(s.file, targetBase)),
@@ -403,13 +508,36 @@ function runawaySlicingViolation(slicingDelta: SlicingDelta | null): string | nu
 	return `runaway helper slicing: total_cyclomatic grew +${slicingDelta.cycDelta} (+${slicingDelta.funcDelta} funcs vs commit hard max +${hardMax}); unify shared logic into ONE shared helper/scope across callers and combine small step-helper pairs into cohesive cyc<=9/cog<=14 helpers instead of per-caller helper chains`;
 }
 
+function buildTopologyOptions(
+	baseline: BaselineResult,
+	slicingDelta: SlicingDelta | null,
+): TopologyOptions | undefined {
+	const baseHotspots = baseline.unitReport?.summary.hotspotCount ?? baseline.base?.summary.hotspotCount;
+	if (baseHotspots === undefined && !slicingDelta) return undefined;
+	return {
+		...(baseHotspots !== undefined ? { baseHotspots } : {}),
+		...(slicingDelta
+			? {
+				slicingBudget: {
+					cycDelta: slicingDelta.cycDelta,
+					cogDelta: slicingDelta.cogDelta,
+					hotspotDelta: slicingDelta.hotspotDelta,
+					hardMax: maxRefactorCyclomaticDelta(slicingDelta.cogDelta, slicingDelta.hotspotDelta),
+					softMax: softRefactorCyclomaticDelta(slicingDelta.cogDelta),
+				},
+			}
+			: {}),
+	};
+}
+
 function collectGuardViolations(
 	base: QualityReport | null,
 	current: QualityReport,
 	isTestFile: boolean,
 	slicingDelta: SlicingDelta | null,
+	topology?: TopologyOptions,
 ): string[] {
-	const violations = guardViolations(base, current, isTestFile);
+	const violations = guardViolations(base, current, isTestFile, topology);
 	const runaway = runawaySlicingViolation(slicingDelta);
 	if (runaway) violations.push(runaway);
 	return violations;
@@ -441,10 +569,16 @@ function prodEditNotes(
 		redundantReceivers.length > 0
 			? `NOTE ${rel}: redundant-receiver-param on ${redundantReceivers.join(", ")} — update signature and callers before commit`
 			: null;
+	const fragmentFiles = midEditDeferredRuleNames(baseline.base, current, "fragment-file");
+	const fragmentNote =
+		fragmentFiles.length > 0
+			? `NOTE ${rel}: fragment-file on ${fragmentFiles.join(", ")} (private-only file below min cognitive=12 with 0 types/exports) — merge into an existing shared helper file or inline into caller file(s) before commit`
+			: null;
 	return [
 		cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
 		deadPrivateNote(rel, baseline.base, current),
 		deferredBagNote(rel, baseline.base, current),
+		fragmentNote,
 		receiverNote,
 		...droppedRationaleNotes(rel, baseline.baseSrc, src),
 	];
@@ -454,35 +588,23 @@ async function processEditedPath(
 	pi: ExtensionAPI,
 	cwd: string,
 	rel: string,
-	sessionBaseByRepo: Map<string, string>,
-	emittedNotes: Set<string>,
-	unitLiveFiles: Map<string, Map<string, FileComplexityTotals>>,
+	session: GuardSession,
 ): Promise<string | null> {
 	const absPath = resolve(cwd, rel);
 	if (!existsSync(absPath)) return null;
 	const realAbs = realpathSync(absPath);
 	const adapter = adapterForPath(realAbs);
 	if (!adapter) return null;
-	const loaded = await loadEditReports(pi, adapter, realAbs, rel, sessionBaseByRepo);
+	const loaded = await loadEditReports(pi, adapter, realAbs, rel, session.sessionBaseByRepo);
 	if ("error" in loaded) return loaded.error;
 
-	const { current, baseline, referenceConfig } = loaded;
+	const { current: rawCurrent, baseline, referenceConfig } = loaded;
 	const targetBase = basename(realAbs);
-	const isTestFile = adapter.isTestFile(targetBase);
 	const src = readFileSync(realAbs, "utf8");
-	const parts: string[] = [];
-	const slicingDelta = isTestFile ? null : computeSlicingDelta(baseline, current, targetBase, unitLiveFiles);
-	const violations = collectGuardViolations(baseline.base, current, isTestFile, slicingDelta);
-	if (violations.length > 0) {
-		parts.push(violationNote(rel, current.summary, violations, isTestFile ? "" : prodLineInfo(baseline, src)));
+	if (adapter.isTestFile(targetBase)) {
+		return session.formatTestEdit(rel, src, baseline, rawCurrent, referenceConfig);
 	}
-	const advisories = guardAdvisories(baseline.base, current, referenceConfig);
-	const advisoryNote = advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null;
-	const extraNotes = isTestFile
-		? [testCaseNote(rel, baseline.baseSrc, src)]
-		: prodEditNotes(rel, baseline, current, slicingDelta, src);
-	recordUnseenNotes(parts, [advisoryNote, ...extraNotes], emittedNotes);
-	return parts.length > 0 ? parts.join("\n- ") : null;
+	return session.formatProdEdit(rel, src, targetBase, baseline, rawCurrent, referenceConfig);
 }
 
 function cyclomaticSlicingNote(
@@ -522,38 +644,41 @@ function testCaseNote(rel: string, baseSrc: string | undefined, src: string): st
 	return `NOTE ${rel}: test cases changed vs HEAD (${tcSummary}) — double-check that every removed or edited test case is intentional and behavior is still covered`;
 }
 
+async function handleGuardToolResult(
+	pi: ExtensionAPI,
+	event: { isError?: boolean; toolName: string; input?: unknown },
+	ctx: { cwd: string; hasUI?: boolean },
+	session: GuardSession,
+): Promise<{ additionalContext: string } | undefined> {
+	if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return undefined;
+	const paths = [...new Set(collectEditedPaths(event.toolName, event.input as Record<string, unknown>))].filter(
+		p => adapterForPath(p) !== null,
+	);
+	if (paths.length === 0) return undefined;
+	const notes: string[] = [];
+	for (const rel of paths) {
+		const note = await processEditedPath(pi, ctx.cwd, rel, session);
+		if (note) notes.push(note);
+	}
+	if (notes.length === 0) return undefined;
+	const hasFix = notes.some(n => n.startsWith("FIX ") || n.includes("\n- FIX "));
+	const headlessFooter =
+		!ctx.hasUI && hasFix
+			? "\n(headless mode: do not stop or ask the user; resolve - FIX structural/complexity violations in your production files BEFORE writing new test files or running full test suites, because git commit will hard-block on them; merge parallel structs into ONE shared struct, keep unexported structs <=10 fields by passing per-call args to methods, and unify duplicate branches)"
+			: "";
+	return {
+		additionalContext: `[astcheck-guard]\n${notes.map(n => `- ${n}`).join("\n")}${headlessFooter}`,
+	};
+}
+
 export default function astcheckGuard(pi: ExtensionAPI): void {
-	const sessionBaseByRepo = new Map<string, string>();
-	const emittedNotes = new Set<string>();
-	const unitLiveFiles = new Map<string, Map<string, FileComplexityTotals>>();
+	const session = new GuardSession();
 
 	pi.on("session_start", async () => {
-		sessionBaseByRepo.clear();
-		emittedNotes.clear();
-		unitLiveFiles.clear();
+		session.reset();
 	});
 
-	pi.on("tool_result", async (event, ctx) => {
-		if (event.isError) return;
-		if (event.toolName !== "edit" && event.toolName !== "write") return;
+	pi.on("tool_result", async (event, ctx) => handleGuardToolResult(pi, event, ctx, session));
 
-		const paths = [...new Set(collectEditedPaths(event.toolName, event.input as Record<string, unknown>))].filter(p => adapterForPath(p) !== null);
-		if (paths.length === 0) return;
-
-		const notes: string[] = [];
-		for (const rel of paths) {
-			const note = await processEditedPath(pi, ctx.cwd, rel, sessionBaseByRepo, emittedNotes, unitLiveFiles);
-			if (note) notes.push(note);
-		}
-
-		if (notes.length === 0) return;
-		const hasFix = notes.some(n => n.startsWith("FIX ") || n.includes("\n- FIX "));
-		const headlessFooter =
-			!ctx.hasUI && hasFix
-				? "\n(headless mode: do not stop or ask the user; keep only shared client/config fields on scope structs and pass per-call args to methods, finish refactoring the remaining task files to unify duplicate branches, then re-check package totals and commit)"
-				: "";
-		return {
-			additionalContext: `[astcheck-guard]\n${notes.map(n => `- ${n}`).join("\n")}${headlessFooter}`,
-		};
-	});
+	pi.on("session_stop", async (_event, ctx) => session.checkHeadlessStop(ctx));
 }

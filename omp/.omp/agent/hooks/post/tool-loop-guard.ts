@@ -9,8 +9,11 @@ export const READ_STREAK_DISCOVERY_LIMIT = 18;
 export const READ_LINES_DISCOVERY_LIMIT = 3000;
 export const READ_STREAK_IMPL_LIMIT = 12;
 export const READ_LINES_IMPL_LIMIT = 1800;
-export const UNVERIFIED_EDIT_STREAK_LIMIT = 8;
-export const MULTI_FILE_EDIT_STREAK_LIMIT = 6;
+export const UNVERIFIED_EDIT_STREAK_LIMIT = 16;
+export const MULTI_FILE_EDIT_STREAK_LIMIT = 12;
+export const UNTESTED_MULTI_FILE_CALL_LIMIT = 45;
+export const POST_GREEN_COMMIT_MIN_CALLS = 35;
+const POST_GREEN_COOLDOWN_CALLS = 10;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
@@ -20,6 +23,11 @@ const CODE_FILE_EXT_RE = /\.(?:go|py|tsx?|jsx?|mjs|cjs|rs)$/i;
 const EDIT_OPEN_PREFIX = "@" + "@:open ";
 const VERIFY_CMD_RE =
 	/\b(?:go\s+(?:build|test|vet)|pytest|pyright|ruff|mypy|tsc|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:build|test|check|lint|typecheck))|cargo\s+(?:check|build|test)|make\s+(?:test|check|build|lint))\b/;
+const COMMIT_CMD_RE = /\b(?:git\s+(?:-C\s+\S+\s+)*commit\b|commit\.draft\s*\(|\.\s*commit\s*\()/;
+const TEST_SUITE_CMD_RE =
+	/\b(?:go\s+test|pytest|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+test)|cargo\s+test|make\s+test)\b/;
+const COMPILE_ONLY_TEST_RE = /-run\s+['"]?\^\$['"]?/;
+const TEST_FAIL_OUTPUT_RE = /(?:^|\n)\s*(?:---\s*FAIL:|FAIL\s+\S+|FAILED\b)/;
 const READONLY_TOOLS = new Set(["read", "grep", "glob", "find", "lsp", "ast_grep"]);
 const READONLY_BASH_CMDS = new Set([
 	"find", "fd", "rg", "grep", "ls", "ag", "ack",
@@ -28,6 +36,9 @@ const READONLY_BASH_CMDS = new Set([
 ]);
 const READONLY_GIT_SUBCMDS = new Set([
 	"status", "diff", "log", "show", "blame", "grep", "rev-parse", "ls-files", "ls-tree",
+]);
+const READONLY_SUBAGENTS = new Set([
+	"scout", "architect", "challenger", "reviewer", "security-reviewer", "critic-behavior", "critic-style",
 ]);
 const RECOVERY_POLL_MS = 200;
 const RECOVERY_MAX_POLLS = 75;
@@ -107,6 +118,35 @@ function resetReadStreak(state: GuardState): void {
 	state.readLinesSinceNudge = 0;
 }
 
+interface DriftTracker {
+	postEditCalls: number;
+	callsSinceTest: number;
+	callsSinceGreenNudge: number;
+	editedFiles: Set<string>;
+	hasCommitted: boolean;
+}
+
+const driftByState = new WeakMap<GuardState, DriftTracker>();
+
+function newDriftTracker(): DriftTracker {
+	return {
+		postEditCalls: 0,
+		callsSinceTest: 0,
+		callsSinceGreenNudge: POST_GREEN_COOLDOWN_CALLS,
+		editedFiles: new Set(),
+		hasCommitted: false,
+	};
+}
+
+function getDriftTracker(state: GuardState): DriftTracker {
+	let tracker = driftByState.get(state);
+	if (!tracker) {
+		tracker = newDriftTracker();
+		driftByState.set(state, tracker);
+	}
+	return tracker;
+}
+
 function resetRunState(state: GuardState): void {
 	state.window = [];
 	state.blockedCalls.clear();
@@ -117,6 +157,7 @@ function resetRunState(state: GuardState): void {
 	state.hasEdited = false;
 	state.editStreak = 0;
 	state.editedFiles.clear();
+	driftByState.set(state, newDriftTracker());
 }
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
@@ -267,14 +308,68 @@ function editedCodePathsOf(input: unknown): string[] {
 	return paths;
 }
 
-function isVerificationToolCall(toolName: string, input: unknown): boolean {
-	if (toolName === "bash") return VERIFY_CMD_RE.test(bashCommandOf(input));
+function matchesToolCommand(toolName: string, input: unknown, pattern: RegExp): boolean {
+	if (toolName === "bash") return pattern.test(bashCommandOf(input));
 	if (toolName !== "eval" || !input || typeof input !== "object" || !("code" in input)) return false;
-	return typeof input.code === "string" && VERIFY_CMD_RE.test(input.code);
+	return typeof input.code === "string" && pattern.test(input.code);
+}
+
+function isGreenTestSuiteRun(observation: ToolObservation, normalized: string): boolean {
+	if (observation.isError || TEST_FAIL_OUTPUT_RE.test(normalized)) return false;
+	return !matchesToolCommand(observation.toolName, observation.input, COMPILE_ONLY_TEST_RE);
+}
+
+function recordDriftObservation(state: GuardState, tracker: DriftTracker, observation: ToolObservation): void {
+	if (!observation.isError && MUTATING_FILE_TOOLS[observation.toolName]) {
+		for (const p of editedCodePathsOf(observation.input)) tracker.editedFiles.add(p);
+	}
+	if (state.hasEdited) {
+		tracker.postEditCalls += 1;
+		tracker.callsSinceGreenNudge += 1;
+	}
+}
+
+function evaluatePostGreenCommitNudge(
+	tracker: DriftTracker,
+	observation: ToolObservation,
+	normalized: string,
+): string | undefined {
+	tracker.callsSinceTest = 0;
+	const eligible =
+		!tracker.hasCommitted &&
+		tracker.editedFiles.size >= 3 &&
+		tracker.postEditCalls >= POST_GREEN_COMMIT_MIN_CALLS &&
+		tracker.callsSinceGreenNudge >= POST_GREEN_COOLDOWN_CALLS;
+	if (!eligible || !isGreenTestSuiteRun(observation, normalized)) return undefined;
+	tracker.callsSinceGreenNudge = 0;
+	return `${GUARD_TAG} Test suite passed across ${tracker.editedFiles.size} edited files with 0 commits recorded yet. Once all requested task files/slices are complete and [astcheck-guard] FIX items are clear, create your atomic commit now before optional polishing (if a required task slice is still pending, finish it first; if you refine afterward, re-verify and git commit --amend --no-edit).`;
+}
+
+function updateUntestedMultiFileDrift(
+	state: GuardState,
+	observation: ToolObservation,
+	normalized: string,
+): string | undefined {
+	const tracker = getDriftTracker(state);
+	recordDriftObservation(state, tracker, observation);
+	if (!state.hasEdited) return undefined;
+	if (matchesToolCommand(observation.toolName, observation.input, COMMIT_CMD_RE)) {
+		tracker.callsSinceTest = 0;
+		if (!observation.isError && !normalized.includes("[quality-gate] Blocked")) tracker.hasCommitted = true;
+		return undefined;
+	}
+	if (matchesToolCommand(observation.toolName, observation.input, TEST_SUITE_CMD_RE)) {
+		return evaluatePostGreenCommitNudge(tracker, observation, normalized);
+	}
+	tracker.callsSinceTest += 1;
+	if (tracker.editedFiles.size < 3 || tracker.callsSinceTest < UNTESTED_MULTI_FILE_CALL_LIMIT) return undefined;
+	const count = tracker.callsSinceTest;
+	tracker.callsSinceTest = 0;
+	return `${GUARD_TAG} You have run ${count} tool calls across ${tracker.editedFiles.size} edited files without running tests or committing. Finish any remaining edits in your current task slice, then run fast scoped tests on the touched package only and commit.`;
 }
 
 function updateEditStreak(state: GuardState, observation: ToolObservation): string | undefined {
-	if (isVerificationToolCall(observation.toolName, observation.input)) {
+	if (matchesToolCommand(observation.toolName, observation.input, VERIFY_CMD_RE)) {
 		state.editStreak = 0;
 		state.editedFiles.clear();
 		return undefined;
@@ -287,10 +382,26 @@ function updateEditStreak(state: GuardState, observation: ToolObservation): stri
 	const multiFileHit = state.editStreak === MULTI_FILE_EDIT_STREAK_LIMIT && state.editedFiles.size >= 3;
 	const streakHit = state.editStreak % UNVERIFIED_EDIT_STREAK_LIMIT === 0;
 	if (!multiFileHit && !streakHit) return undefined;
-	return `${GUARD_TAG} You have made ${state.editStreak} code edits across ${state.editedFiles.size} file(s) without compiling or running tests. Run a fast scoped build/typecheck/test check on your current slice before editing further.`;
+	return `${GUARD_TAG} You have made ${state.editStreak} code edits across ${state.editedFiles.size} file(s) without compiling or running tests. Finish any pending [astcheck-guard] FIX edits in your slice first, then run a fast compile/typecheck (e.g. go build / pyright / tsc — save full test suites for Phase 3).`;
 }
 
 // bashFamilyKey returns the executable of the first command segment that is neither a `cd` nor an assignment, so a `cd repo && cmd` prefix does not hide the command head.
+function taskItemAgent(item: unknown): string {
+	if (!item || typeof item !== "object") return "";
+	const raw = (item as { agent?: unknown }).agent;
+	return typeof raw === "string" ? raw.trim() : "";
+}
+
+function hasWritingTaskSubagent(input: unknown): boolean {
+	const tasks = (input as { tasks?: unknown } | null)?.tasks;
+	if (!Array.isArray(tasks) || tasks.length === 0) return false;
+	for (const item of tasks) {
+		const agent = taskItemAgent(item);
+		if (!agent || !READONLY_SUBAGENTS.has(agent)) return true;
+	}
+	return false;
+}
+
 function bashFamilyKey(input: unknown): string {
 	const cmd = bashCommandOf(input).replace(HARMLESS_REDIR_RE, " ").trim();
 	if (!cmd) return "";
@@ -402,7 +513,8 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	}
 	const readNudge = updateReadStreak(state, observation, normalized);
 	const editNudge = updateEditStreak(state, observation);
-	const nudge = readNudge ?? editNudge;
+	const driftNudge = updateUntestedMultiFileDrift(state, observation, normalized);
+	const nudge = readNudge ?? editNudge ?? driftNudge;
 	return nudge ? { stop: false, nudge } : loop;
 }
 
@@ -548,6 +660,12 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", async (event, ctx) => {
 		syncSession(state, ctx);
+		if (event.toolName === "task" && !ctx.hasUI && !isSubagent(ctx) && hasWritingTaskSubagent(event.input)) {
+			return {
+				block: true,
+				reason: `${GUARD_TAG} Headless Lean Implementer mode: do not delegate code edits to writing subagents (task/sonic) — parallel subagents fragment shared package types, bypass unit-wide [astcheck-guard] deduplication, and add multi-minute coordination overhead. Edit the target files directly in this main session.`,
+			};
+		}
 		if (!isBlockedCall(state, event.toolName, event.input)) return;
 		const summary = `blocked repeat of ${event.toolName}`;
 		return { block: true, reason: stopLoop(ctx, summary) };

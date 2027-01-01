@@ -20,6 +20,7 @@ import {
 	emptyQualityReport,
 	makeQualityReport,
 	type FunctionMetric,
+	type ProdTypeInfo,
 	type QualityReport,
 	type QualitySummary,
 	type RuleFinding,
@@ -313,6 +314,7 @@ function parsePycheckReport(stdout: string): QualityReport {
 	}
 	return {
 		summary: parsed.summary as QualitySummary,
+		...(Array.isArray(parsed.prodTypes) ? { prodTypes: parsed.prodTypes as ProdTypeInfo[] } : {}),
 		functions: requiredArray<FunctionMetric>(parsed, "functions"),
 		testFunctions: Array.isArray(parsed.testFunctions) ? (parsed.testFunctions as SymbolItem[]) : [],
 		singleUse: requiredArray(parsed, "singleUse"),

@@ -2713,3 +2713,402 @@ test("iter26-partial-eval-commit-detects-omitted-hunks-compiles-head-and-suppres
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("iter27-eval-commit-ignores-preexisting-dirty-files-and-fails-closed-when-git-diff-errors", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/preclean\n\ngo 1.22\n",
+		"pkg/user_wip.go": "package pkg\nfunc UserWIP() int { return 1 }\n",
+		"pkg/feature.go": "package pkg\nfunc Feature() int { return 1 }\n",
+		"pkg/feature_test.go": 'package pkg\nimport "testing"\nfunc TestFeature(t *testing.T) { if Feature() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		// Pre-existing user edit present before session_start (even in interactive UI mode).
+		writeRepoFile(repo, "pkg/user_wip.go", "package pkg\nfunc UserWIP() int { return 99 }\n");
+		let failPostDiff = false;
+		const baseFuncs = [
+			{ name: "Feature", file: "pkg/feature.go", line: 2, cyclomatic: 2, cognitive: 2, exported: true, param_count: 0 },
+		];
+		const curFuncs = [
+			{ name: "Feature", file: "pkg/feature.go", line: 2, cyclomatic: 4, cognitive: 8, exported: true, param_count: 0 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(
+					astReport({
+						functions: args.some(a => a.includes("quality-rev-")) ? baseFuncs : curFuncs,
+					}),
+				),
+				stderr: "",
+			}),
+			exec(cmd, args) {
+				if (failPostDiff && cmd === "git" && args[0] === "diff" && args[1] === "--name-only" && args[2] === "HEAD") {
+					return { code: 128, stdout: "", stderr: "fatal: git diff failed" };
+				}
+				return undefined;
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const uiCtx = { cwd: repo, hasUI: true, ui: { notify() {} } };
+
+		await onStart({}, uiCtx);
+
+		// Agent updates Feature() + adds TestFeatureNonZero (leaving TestFeature untouched and pkg/user_wip.go dirty).
+		writeRepoFile(
+			repo,
+			"pkg/feature.go",
+			"package pkg\nfunc Feature() int { return 1 }\nfunc helper() int { return 2 }\n",
+		);
+		writeRepoFile(
+			repo,
+			"pkg/feature_test.go",
+			'package pkg\nimport "testing"\nfunc TestFeature(t *testing.T) { if Feature() != 1 { t.Fatal() } }\nfunc TestFeatureHelper(t *testing.T) { if helper() != 2 { t.Fatal() } }\n',
+		);
+
+		const commitEvent = { toolName: "eval", input: { code: 'await d.commit("feat: add helper")' } };
+		assert.equal(await onCall(commitEvent, uiCtx), undefined);
+		gitRun(repo, ["add", "pkg/feature.go", "pkg/feature_test.go"]);
+		gitRun(repo, ["commit", "-m", "feat: add helper"]);
+
+		const cleanPost = (await onResult({ ...commitEvent, isError: false }, uiCtx)) as { additionalContext?: string } | undefined;
+		assert.doesNotMatch(cleanPost?.additionalContext ?? "", /Partial commit|amend HEAD|user_wip\.go/);
+		assert.match(cleanPost?.additionalContext ?? "", /Commit verified on HEAD/);
+
+		// Now verify fail-closed behavior if post-commit `git diff --name-only HEAD` errors on a newly edited file.
+		failPostDiff = true;
+		writeRepoFile(
+			repo,
+			"pkg/feature.go",
+			"package pkg\nfunc Feature() int { return 1 }\nfunc helper() int { return 3 }\n",
+		);
+		writeRepoFile(
+			repo,
+			"pkg/feature_test.go",
+			'package pkg\nimport "testing"\nfunc TestFeature(t *testing.T) { if Feature() != 1 { t.Fatal() } }\nfunc TestFeatureHelper(t *testing.T) { if helper() != 3 { t.Fatal() } }\n',
+		);
+		const commitEvent2 = { toolName: "eval", input: { code: 'await d.commit("feat: bump helper", ["Allow-Test-Edit: updated TestFeatureHelper"])' } };
+		assert.equal(await onCall(commitEvent2, uiCtx), undefined);
+		gitRun(repo, ["add", "pkg/feature.go", "pkg/feature_test.go"]);
+		gitRun(repo, ["commit", "-m", "feat: bump Feature"]);
+
+		const failedDiffPost = (await onResult({ ...commitEvent2, isError: false }, uiCtx)) as { additionalContext?: string };
+		assert.match(failedDiffPost?.additionalContext ?? "", /Post-commit worktree diff check skipped/);
+		assert.doesNotMatch(failedDiffPost?.additionalContext ?? "", /Commit verified on HEAD/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("iter28-catches-broken-head-partial-commit-in-other-worktree-and-on-predirty-agent-edited-file", async () => {
+	const cwdRepo = initRepo({
+		"go.mod": "module example.com/cwd\n\ngo 1.22\n",
+		"pkg/noop.go": "package pkg\nfunc Noop() int { return 1 }\n",
+	});
+	const otherRepo = initRepo({
+		"go.mod": "module example.com/other\n\ngo 1.22\n",
+		"pkg/calc.go": "package pkg\nfunc Add(a, b int) int { return a + b }\n",
+		"pkg/calc_test.go": 'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\n',
+	});
+	const preDirtyRepo = initRepo({
+		"go.mod": "module example.com/predirty\n\ngo 1.22\n",
+		"pkg/calc.go": "package pkg\nfunc Add(a, b int) int { return a + b }\n",
+		"pkg/calc_test.go": 'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\n',
+	});
+	try {
+		const baseFuncs = [
+			{ name: "Add", file: "pkg/calc.go", line: 2, cyclomatic: 2, cognitive: 2, exported: true, param_count: 2 },
+		];
+		const curFuncs = [
+			{ name: "Add", file: "pkg/calc.go", line: 2, cyclomatic: 4, cognitive: 8, exported: true, param_count: 2 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(
+					astReport({
+						functions: args.some(a => a.includes("quality-rev-")) ? baseFuncs : curFuncs,
+					}),
+				),
+				stderr: "",
+			}),
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+
+		// Case 1: Commit in `otherRepo` (!== ctx.cwd) with no prior baseline in `otherRepo`, omitting `helperSum` so HEAD fails to compile.
+		const otherCtx = { cwd: cwdRepo, hasUI: true, ui: { notify() {} } };
+		await onStart({}, otherCtx);
+		writeRepoFile(
+			otherRepo,
+			"pkg/calc.go",
+			"package pkg\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+		writeRepoFile(
+			otherRepo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+		const otherCommitEvent = {
+			toolName: "bash",
+			input: { command: `cd "${otherRepo}" && git commit -a -m "refactor: extract helperSum"` },
+		};
+		assert.equal(await onCall(otherCommitEvent, otherCtx), undefined);
+		stageRepoFile(otherRepo, "pkg/calc.go", "package pkg\nfunc Add(a, b int) int { return helperSum(a, b) }\n");
+		stageRepoFile(
+			otherRepo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+		gitRun(otherRepo, ["commit", "-m", "refactor: extract helperSum"]);
+		writeRepoFile(
+			otherRepo,
+			"pkg/calc.go",
+			"package pkg\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+
+		const otherPost = (await onResult({ ...otherCommitEvent, isError: false }, otherCtx)) as { additionalContext?: string };
+		assert.match(otherPost?.additionalContext ?? "", /Partial commit detected on HEAD/);
+		assert.match(otherPost?.additionalContext ?? "", /helperSum/);
+		assert.doesNotMatch(otherPost?.additionalContext ?? "", /Commit verified on HEAD/);
+
+		// Case 2: `pkg/calc.go` was ALREADY dirty before `session_start`, then the agent also edits `pkg/calc.go` and omits `helperSum` on commit.
+		writeRepoFile(preDirtyRepo, "pkg/calc.go", "package pkg\n// user note\nfunc Add(a, b int) int { return a + b }\n");
+		const preDirtyCtx = { cwd: preDirtyRepo, hasUI: false, ui: { notify() {} } };
+		await onStart({}, preDirtyCtx);
+
+		writeRepoFile(
+			preDirtyRepo,
+			"pkg/calc.go",
+			"package pkg\n// user note\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+		writeRepoFile(
+			preDirtyRepo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+		const preDirtyCommitEvent = { toolName: "eval", input: { code: 'await d.commit("refactor: extract helperSum")' } };
+		assert.equal(await onCall(preDirtyCommitEvent, preDirtyCtx), undefined);
+		stageRepoFile(
+			preDirtyRepo,
+			"pkg/calc.go",
+			"package pkg\n// user note\nfunc Add(a, b int) int { return helperSum(a, b) }\n",
+		);
+		stageRepoFile(
+			preDirtyRepo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+		gitRun(preDirtyRepo, ["commit", "-m", "refactor: extract helperSum"]);
+		writeRepoFile(
+			preDirtyRepo,
+			"pkg/calc.go",
+			"package pkg\n// user note\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+
+		const preDirtyPost = (await onResult({ ...preDirtyCommitEvent, isError: false }, preDirtyCtx)) as { additionalContext?: string };
+		assert.match(preDirtyPost?.additionalContext ?? "", /Partial commit detected on HEAD/);
+		assert.match(preDirtyPost?.additionalContext ?? "", /helperSum/);
+		assert.doesNotMatch(preDirtyPost?.additionalContext ?? "", /Commit verified on HEAD/);
+	} finally {
+		rmSync(cwdRepo, { recursive: true, force: true });
+		rmSync(otherRepo, { recursive: true, force: true });
+		rmSync(preDirtyRepo, { recursive: true, force: true });
+	}
+});
+
+test("hard-blocked-commit-omits-retry-to-proceed-advisory-pause-and-forbids-unchanged-retry-on-stop", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const baseReport = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		const hardBlockedWithHighAdvisory = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+			nolints: [{ file: "a.go", line: 2, directive: "//nolint:gocyclo" }],
+			rule_findings: [
+				{
+					rule: "dup-code",
+					file: "a.go",
+					line: 2,
+					severity: "advisory",
+					source: "astcheck:dup-code:parallel-method",
+					symbol: "Run|Other",
+					value: 88,
+					message: "parallel receiver methods Run (a.go) and Other (b.go) duplicate logic (overlap=0.82)",
+				},
+			],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const rep = dir.includes("quality-rev-") ? baseReport : hardBlockedWithHighAdvisory;
+				return { code: 0, stdout: JSON.stringify(rep), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onStop = handlers.get("session_stop")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// Action
+		await onStart({}, headlessCtx);
+		stageRepoFile(repo, "pkg/a.go", "package pkg\n//nolint:gocyclo\nfunc Run() int { return 2 }\n");
+		const blocked = (await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: update Run")' } },
+			headlessCtx,
+		)) as { block?: boolean; reason?: string };
+		const stopCont = (await onStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string };
+
+		// Assert
+		assert.equal(blocked?.block, true);
+		assert.doesNotMatch(blocked?.reason ?? "", /Advisory review/);
+		assert.doesNotMatch(blocked?.reason ?? "", /retry git commit to proceed/);
+		assert.match(blocked?.reason ?? "", /Do NOT re-run git commit or commit\.draft\(\) on unchanged files/);
+		assert.equal(stopCont?.continue, true);
+		assert.match(stopCont?.additionalContext ?? "", /HARD BLOCKERS — do NOT re-run git commit or commit\.draft\(\) on unchanged files/);
+		assert.doesNotMatch(stopCont?.additionalContext ?? "", /re-run your commit command now/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("unchanged-retry-after-advisory-pause-never-double-pauses-when-late-advisory-arrives", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const baseReport = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		let callCount = 0;
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) return { code: 0, stdout: JSON.stringify(baseReport), stderr: "" };
+				callCount += 1;
+				const findings: Array<Record<string, unknown>> = [
+					{
+						rule: "dup-code",
+						file: "a.go",
+						line: 2,
+						severity: "advisory",
+						source: "astcheck:dup-code:parallel-method",
+						symbol: "Run|Other",
+						value: 88,
+						message: "parallel methods Run and Other (overlap=0.82)",
+					},
+				];
+				if (callCount >= 2) {
+					findings.push({
+						rule: "uncovered-diff-blocks",
+						file: "a.go",
+						line: 2,
+						severity: "advisory",
+						source: "quality-gate:uncovered-diff-blocks",
+						symbol: "pkg",
+						value: 83,
+						message: "uncovered diff blocks on warm retry",
+					});
+				}
+				return {
+					code: 0,
+					stdout: JSON.stringify(
+						astReport({
+							functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+							rule_findings: findings,
+						}),
+					),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// Action
+		await onStart({}, headlessCtx);
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		const firstPause = (await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: update Run")' } },
+			headlessCtx,
+		)) as { block?: boolean; reason?: string };
+		const unchangedRetry = await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: update Run")' } },
+			headlessCtx,
+		);
+
+		// Assert
+		assert.equal(firstPause?.block, true);
+		assert.match(firstPause?.reason ?? "", /Advisory review/);
+		assert.equal(unchangedRetry, undefined, "unchanged retry after 1-shot advisory pause must pass immediately");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("headless-partial-commit-omitting-untracked-test-file-flags-incomplete-commit-and-arms-dirty-stop", async () => {
+	// Setup
+	const repo = initRepo({
+		"go.mod": "module example.com/untrackedtest\n\ngo 1.22\n",
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+	});
+	try {
+		const baseReport = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		const curReport = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const rep = dir.includes("quality-rev-") ? baseReport : curReport;
+				return { code: 0, stdout: JSON.stringify(rep), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const onStop = handlers.get("session_stop")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// Action: create untracked pkg/a_test.go + edit pkg/a.go, then commit ONLY pkg/a.go via d.only.
+		await onStart({}, headlessCtx);
+		writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		writeRepoFile(
+			repo,
+			"pkg/a_test.go",
+			'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 2 { t.Fatal() } }\n',
+		);
+		const commitEvent = { toolName: "eval", input: { code: 'await d.only("pkg/a.go"); await d.commit("feat: update Run")' } };
+		assert.equal(await onCall(commitEvent, headlessCtx), undefined);
+		gitRun(repo, ["add", "pkg/a.go"]);
+		gitRun(repo, ["commit", "-m", "feat: update Run"]);
+
+		const post = (await onResult({ ...commitEvent, isError: false }, headlessCtx)) as { additionalContext?: string };
+		const stopCont = (await onStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string };
+
+		// Assert
+		assert.match(post?.additionalContext ?? "", /Incomplete commit on HEAD/);
+		assert.match(post?.additionalContext ?? "", /pkg\/a_test\.go/);
+		assert.equal(stopCont?.continue, true);
+		assert.match(stopCont?.additionalContext ?? "", /pkg\/a_test\.go/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
