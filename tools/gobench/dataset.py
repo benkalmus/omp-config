@@ -993,6 +993,27 @@ def _load_one_run(
     )
 
 
+def _collect_dedup_runs(
+    result_files: list[Path],
+    ab_index: dict[str, AbPairResult],
+    holdouts: frozenset[str],
+) -> list[RunRecord]:
+    seen_paths: set[Path] = set()
+    by_key: dict[str, tuple[RunRecord, bool]] = {}
+    for rf in result_files:
+        if rf in seen_paths:
+            continue
+        seen_paths.add(rf)
+        rec = _load_one_run(rf, ab_index, holdouts)
+        if rec is None:
+            continue
+        dir_matches = _path_defaults(rf)[0] == rec.identity.candidate
+        prev = by_key.get(rec.identity.run_key)
+        if prev is None or (dir_matches and not prev[1]):
+            by_key[rec.identity.run_key] = (rec, dir_matches)
+    return [entry[0] for entry in by_key.values()]
+
+
 def load_dataset(
     paths: list[Path],
     holdout_tasks: set[str] | frozenset[str] | None = None,
@@ -1010,15 +1031,7 @@ def load_dataset(
             ab_index.update(_load_ab_index(root))
             result_files.extend(sorted(root.rglob("result.json")))
 
-    seen_paths: set[Path] = set()
-    runs: list[RunRecord] = []
-    for rf in result_files:
-        if rf not in seen_paths:
-            seen_paths.add(rf)
-            rec = _load_one_run(rf, ab_index, holdouts)
-            if rec is not None:
-                runs.append(rec)
-
+    runs = _collect_dedup_runs(result_files, ab_index, holdouts)
     runs.sort(key=lambda r: (r.identity.candidate, r.identity.arm, r.identity.task_id, r.identity.repeat))
     onnx_unique, onnx_total = _load_onnx_decisions([Path(p).resolve() for p in paths])
     return BenchDataset(

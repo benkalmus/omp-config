@@ -19,11 +19,11 @@ FAMILY_STYLE: dict[str, tuple[str, str, str]] = {
     "haiku": ("#d95f02", "o", "Haiku"),
     "terra": ("#2b5c8f", "s", "Terra"),
     "neon": ("#7570b3", "^", "Neon"),
-    "luna": ("#a65628", "P", "Luna"),
+    "luna": ("#a65628", "p", "Luna"),
 }
 
 ARM_DISPLAY: dict[str, str] = {
-    "opus-high": "Opus (high)",
+    "opus-high": "Opus (high, iter26 ref)",
     "haiku-med": "Haiku (med)",
     "haiku-high": "Haiku (high)",
     "terra-low": "Terra (low)",
@@ -149,26 +149,67 @@ def _save_and_close(fig: Any, out_path: Path) -> Path:
     return out_path
 
 
+def _select_opus_ref_runs(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    completed = [r for r in runs if r["meta"]["arm"] == "opus-high" and r["meta"]["complete"]]
+    pinned = [r for r in completed if r["meta"]["candidate"] == "iter26" or r["meta"]["task_id"] == "a3"]
+    return pinned if pinned else completed
+
+
 def _index_cells_and_runs(
     report: dict[str, Any],
 ) -> tuple[dict[tuple[str, str, str], dict[str, Any]], dict[tuple[str, str, str], list[dict[str, Any]]], dict[str, float]]:
     cells_by_key = {(c["candidate"], c["arm"], c["task_id"]): c for c in (report.get("cells") or [])}
+    runs = report.get("runs") or []
     runs_by_key: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
-    opus_scores: dict[str, list[float]] = defaultdict(list)
-    for r in report.get("runs") or []:
+    for r in runs:
         m = r["meta"]
         runs_by_key[(m["candidate"], m["arm"], m["task_id"])].append(r)
-        if m["arm"] == "opus-high" and m["complete"]:
-            opus_scores[m["task_id"]].append(float(r["delivered_score"]))
+    opus_scores: dict[str, list[float]] = defaultdict(list)
+    for r in _select_opus_ref_runs(runs):
+        opus_scores[str(r["meta"]["task_id"])].append(float(r["delivered_score"]))
     opus_means = {tid: sum(vals) / len(vals) for tid, vals in opus_scores.items() if vals}
     return cells_by_key, runs_by_key, opus_means
 
 
-FAILED_STOP_MODES = frozenset({"committed_gate_fail", "timeout_broken_or_untested", "empty_no_edit"})
+def classify_run_outcome(run: dict[str, Any]) -> str:
+    """Classify a run into one of 4 mutually exclusive visual outcome categories."""
+    meta = run.get("meta") or {}
+    stop_mode = str(meta.get("stop_mode") or "")
+    if stop_mode == "clean_commit" or (not stop_mode and bool(meta.get("complete"))):
+        return "clean"
+    if stop_mode.startswith("timeout_"):
+        return "timeout"
+    if stop_mode in ("premature_dirty_yield", "dirty_after_partial_commit"):
+        return "uncommitted"
+    return "failed"
 
 
-def _is_failed_run(run: dict[str, Any]) -> bool:
-    return str(run["meta"].get("stop_mode") or "") in FAILED_STOP_MODES
+def _draw_outcome_marker(
+    ax: Any,
+    x_pos: float,
+    y_val: float,
+    run: dict[str, Any],
+    style: tuple[str, str],
+    size: float = 52.0,
+) -> None:
+    color, marker = style
+    outcome = classify_run_outcome(run)
+    if outcome == "clean":
+        ax.scatter([x_pos], [y_val], marker=marker, s=size, facecolor=color, edgecolor=color, linewidths=1.2, alpha=0.90, zorder=4)
+        return
+    lw = 1.4 if size < 35 else 1.6
+    ax.scatter([x_pos], [y_val], marker=marker, s=size, facecolor="white", edgecolor=color, linewidths=lw, alpha=0.92, zorder=4)
+    if outcome == "timeout":
+        ax.scatter([x_pos], [y_val], marker="+", s=size * 1.15, color="#b27d00", linewidths=1.9, zorder=5)
+    elif outcome == "failed":
+        ax.scatter([x_pos], [y_val], marker="x", s=size * 1.05, color="#d62728", linewidths=1.9, zorder=5)
+
+
+def _add_outcome_legend_entries(ax: Any) -> None:
+    ax.scatter([], [], marker="o", s=44, facecolor="#444444", edgecolor="#444444", label="Solid = Committed & passed")
+    ax.scatter([], [], marker="o", s=44, facecolor="white", edgecolor="#444444", linewidths=1.6, label="Hollow = Stopped without commit")
+    ax.scatter([], [], marker="+", s=58, color="#b27d00", linewidths=2.0, label="Shape + gold '+' = Timed out (15m)")
+    ax.scatter([], [], marker="x", s=52, color="#d62728", linewidths=2.0, label="Shape + red '×' = Failed check / no edit")
 
 
 def _select_checkpoint_candidates(cells: list[dict[str, Any]]) -> list[str]:
@@ -188,12 +229,22 @@ def _select_all_tuning_candidates(cells: list[dict[str, Any]]) -> list[str]:
     return sorted(cands, key=_cand_sort_key)
 
 
-def _plot_rep_dot(ax: Any, x_pos: float, rep: dict[str, Any], marker: str, color: str) -> None:
-    y_val = float(rep["delivered_score"])
-    if _is_failed_run(rep):
-        ax.scatter([x_pos], [y_val], marker="x", s=34, color="#d62728", linewidths=1.6, alpha=0.85, zorder=5)
+def _plot_cell_repeats(
+    ax: Any,
+    idx: int,
+    reps: list[dict[str, Any]],
+    style: tuple[str, str],
+) -> None:
+    color, _ = style
+    if len(reps) >= 2:
+        scores = [float(r["delivered_score"]) for r in reps]
+        ax.plot([idx, idx], [min(scores), max(scores)], color=color, linewidth=1.1, alpha=0.55, zorder=3)
+        for r_idx, rep in enumerate(reps):
+            x_rep = idx + (r_idx - (len(reps) - 1) / 2.0) * 0.10
+            _draw_outcome_marker(ax, x_rep, float(rep["delivered_score"]), rep, style, size=22.0)
         return
-    ax.scatter([x_pos], [y_val], marker=marker, s=15, color=color, alpha=0.35, zorder=3)
+    if len(reps) == 1 and classify_run_outcome(reps[0]) != "clean":
+        _draw_outcome_marker(ax, idx, float(reps[0]["delivered_score"]), reps[0], style, size=28.0)
 
 
 def _plot_arm_series_with_gaps(
@@ -215,12 +266,12 @@ def _plot_arm_series_with_gaps(
         mean_val = float(cell["delivered_mean"])
         ys.append(mean_val)
         n_runs = int(cell["n_runs"])
-        face = color if n_runs >= 2 else "white"
-        size = 48 if n_runs >= 2 else 30
-        ax.scatter([idx], [mean_val], marker=marker, s=size, facecolor=face, edgecolor=color, linewidths=1.4, zorder=4)
-        for r_idx, rep in enumerate(runs_by_key.get((cand, arm, task_id), [])):
-            _plot_rep_dot(ax, idx + (r_idx - 1) * 0.10, rep, marker, color)
-    ax.plot(xs, ys, color=color, marker=marker, markersize=5.5, linewidth=1.8, alpha=0.85, label=label, zorder=2)
+        if n_runs >= 2:
+            ax.scatter([idx], [mean_val], marker=marker, s=54, facecolor=color, edgecolor=color, linewidths=1.2, zorder=4)
+        else:
+            ax.scatter([idx], [mean_val], marker=marker, s=30, facecolor=color, edgecolor="#222222", linewidths=0.9, alpha=0.80, zorder=4)
+        _plot_cell_repeats(ax, idx, runs_by_key.get((cand, arm, task_id), []), (color, marker))
+    ax.plot(xs, ys, color=color, marker=marker, markersize=4.5, linewidth=1.8, alpha=0.85, label=label, zorder=2)
 
 
 def _checkpoint_xtick_labels(cands: list[str], cells: list[dict[str, Any]]) -> list[str]:
@@ -248,18 +299,20 @@ def _render_stacked_history_figure(
         for arm in CORE_ARMS:
             _plot_arm_series_with_gaps(ax, arm, tid, cands, cells_by_key, runs_by_key)
         if tid in opus_means:
-            ax.axhline(opus_means[tid], color="#1b9e77", linestyle="--", linewidth=1.4, label="Opus (high) ref")
+            ax.axhline(opus_means[tid], color="#1b9e77", linestyle="--", linewidth=1.4, label="Opus (high, iter26 ref)")
         ax.set_ylim(-5, 104)
         ax.set_xticks(range(len(cands)))
         ax.set_xticklabels(x_labels, rotation=rot, ha=align, fontsize=8)
         _style_axis(ax, _task_label(tid), ylabel="Final Score (0–100)")
 
-    axes[0].scatter([], [], marker="x", s=42, color="#d62728", linewidths=1.8, label="Failed / broken run (red ×)")
+    axes[0].scatter([], [], marker="o", s=30, facecolor="#444444", edgecolor="#222222", linewidths=0.9, alpha=0.80, label="Large = N>=2 avg, Small = N=1")
+    axes[0].plot([], [], color="#666666", linewidth=1.2, marker="o", markersize=4, label="Small markers on whiskers = Individual repeat runs (r1–r3)")
+    _add_outcome_legend_entries(axes[0])
     axes[-1].set_xlabel(titles[1], fontsize=10)
     handles, labels = axes[0].get_legend_handles_labels()
     fig.suptitle(titles[0], fontsize=12.5, fontweight="bold", y=1.02)
     if handles:
-        fig.legend(handles, labels, loc="upper center", ncol=5, frameon=True, fontsize=9.5, bbox_to_anchor=(0.5, -0.01))
+        fig.legend(handles, labels, loc="upper center", ncol=5, frameon=True, fontsize=9, bbox_to_anchor=(0.5, -0.01))
     return _save_and_close(fig, out_path)
 
 
@@ -268,7 +321,7 @@ def plot_checkpoint_progress(report: dict[str, Any], out_dir: Path) -> Path:
     cands = _select_checkpoint_candidates(cells)
     x_labels = _checkpoint_xtick_labels(cands, cells)
     titles = (
-        "Progress Across All Replicated (N>=2) & Full-Suite Checkpoints (Solid = N>=2, White Center = N=1, Red × = Failed Run)",
+        "Progress Across All Replicated (N>=2) & Full-Suite Checkpoints (Large = N>=2 avg, Small = N=1; Whiskers = Repeats r1–r3)",
         "Checkpoint Harness Version (Blank Gaps = Model Not Tested on That Task at That Version)",
     )
     return _render_stacked_history_figure(report, cands, x_labels, titles, out_dir / "01_checkpoint_progress.png")
@@ -279,7 +332,7 @@ def plot_all_versions_history(report: dict[str, Any], out_dir: Path) -> Path:
     cands = _select_all_tuning_candidates(cells)
     x_labels = [_short_cand_label(c) for c in cands]
     titles = (
-        "Complete History Across All Tested Versions (Solid = Multi-Run Avg N>=2, White Center = N=1, Red × = Failed Run)",
+        "Complete History Across All Tested Versions (Large = N>=2 avg, Small = N=1; Whiskers = Repeats r1–r3)",
         "All Tested Harness Versions (Blank Gaps = Version Not Tested on That Task)",
     )
     return _render_stacked_history_figure(report, cands, x_labels, titles, out_dir / "02_all_versions_history.png")
@@ -317,7 +370,7 @@ def _draw_disk_vs_final_bars(
                 color="#1b9e77",
                 linestyle="--",
                 linewidth=2.0,
-                label="Opus (high) ref" if t_i == 0 else None,
+                label="Opus (high, iter26 ref)" if t_i == 0 else None,
             )
 
 
@@ -344,10 +397,12 @@ def plot_code_on_disk_vs_final_score(report: dict[str, Any], out_dir: Path) -> P
 
 def _focus_and_opus_runs(report: dict[str, Any]) -> list[dict[str, Any]]:
     focus = report.get("focus_candidate")
+    runs = report.get("runs") or []
+    opus_keys = {str(r["meta"]["run_key"]) for r in _select_opus_ref_runs(runs)}
     return [
         r
-        for r in (report.get("runs") or [])
-        if r["meta"]["candidate"] == focus or (r["meta"]["arm"] == "opus-high" and r["meta"]["complete"])
+        for r in runs
+        if r["meta"]["candidate"] == focus or str(r["meta"]["run_key"]) in opus_keys
     ]
 
 
@@ -366,18 +421,7 @@ def _raw_metric_lookup(run: dict[str, Any], metric_key: str) -> Any:
 
 def _extract_panel_metric(run: dict[str, Any], metric_key: str) -> float | None:
     val = _raw_metric_lookup(run, metric_key)
-    if isinstance(val, (int, float)):
-        return float(val)
-    return 0.0 if _is_failed_run(run) else None
-
-
-def _draw_single_metric_point(ax: Any, x_pos: float, y_val: float, run: dict[str, Any], color: str, marker: str) -> None:
-    if _is_failed_run(run):
-        ax.scatter([x_pos], [y_val], marker=marker, s=56, facecolor="white", edgecolor=color, linewidths=1.1, alpha=0.55, zorder=4)
-        ax.scatter([x_pos], [y_val], marker="x", s=58, color="#d62728", linewidths=2.1, zorder=5)
-        return
-    face = color if bool(run["meta"].get("complete")) else "white"
-    ax.scatter([x_pos], [y_val], marker=marker, s=52, facecolor=face, edgecolor=color, linewidths=1.5, alpha=0.88, zorder=4)
+    return float(val) if isinstance(val, (int, float)) else None
 
 
 def _plot_arm_task_points(
@@ -387,20 +431,56 @@ def _plot_arm_task_points(
     arm: str,
     offset: float,
     metric_key: str,
-) -> None:
+) -> tuple[list[float], list[tuple[float, dict[str, Any], tuple[str, str]]]]:
     color, marker, label = _arm_style(arm)
     ax.scatter([], [], marker=marker, s=52, color=color, label=label)
     seen_per_task: dict[str, int] = defaultdict(int)
+    valid_ys: list[float] = []
+    missing_pts: list[tuple[float, dict[str, Any], tuple[str, str]]] = []
     for r in runs:
         tid = str(r["meta"]["task_id"])
         if r["meta"]["arm"] != arm or tid not in t_idx:
             continue
-        val = _extract_panel_metric(r, metric_key)
-        if val is None:
-            continue
         rep_jitter = (seen_per_task[tid] - 1) * 0.032
         seen_per_task[tid] += 1
-        _draw_single_metric_point(ax, t_idx[tid] + offset + rep_jitter, val, r, color, marker)
+        x_pos = t_idx[tid] + offset + rep_jitter
+        val = _extract_panel_metric(r, metric_key)
+        if val is None:
+            missing_pts.append((x_pos, r, (color, marker)))
+            continue
+        plot_y = -12.0 if metric_key == "delta_cyclomatic" and val < -12.0 else val
+        valid_ys.append(plot_y)
+        _draw_outcome_marker(ax, x_pos, plot_y, r, (color, marker), size=52.0)
+        if plot_y != val:
+            ax.annotate(f"{val:+.0f}", (x_pos, plot_y), xytext=(6, 0), textcoords="offset points", va="center", fontsize=7.5, color="#555555")
+    return valid_ys, missing_pts
+
+
+def _draw_nodata_band(
+    ax: Any,
+    valid_ys: list[float],
+    missing_pts: list[tuple[float, dict[str, Any], tuple[str, str]]],
+    n_tasks: int,
+) -> None:
+    y_min = min(valid_ys) if valid_ys else 0.0
+    y_max = max(valid_ys) if valid_ys else 10.0
+    span = max(10.0, y_max - y_min)
+    y_div = y_min - 0.14 * span
+    y_bot = y_div - 0.22 * span
+    y_top = y_max + 0.12 * span
+    y_nodata = (y_bot + y_div) / 2.0
+    ax.axhspan(y_bot, y_div, color="#f0f0f0", alpha=0.85, zorder=0)
+    ax.axhline(y_div, color="#999999", linestyle="--", linewidth=1.0, zorder=1)
+    for x_pos, run, style in missing_pts:
+        _draw_outcome_marker(ax, x_pos, y_nodata, run, style, size=50.0)
+    ax.set_ylim(y_bot, y_top)
+    ax.set_xlim(-0.55, n_tasks - 0.45)
+    ticks = [t for t in ax.get_yticks() if y_div < t <= y_top]
+    if not ticks:
+        ticks = [y_min, y_max]
+    ax.set_yticks([y_nodata, *ticks])
+    ax.set_yticklabels(["No data", *(f"{t:g}" for t in ticks)])
+    ax.text(n_tasks - 0.48, y_nodata, "No edits / unmeasured", va="center", ha="right", fontsize=8, color="#555555", zorder=6)
 
 
 def _scatter_task_metric_panel(
@@ -413,33 +493,48 @@ def _scatter_task_metric_panel(
     metric_key, title, ylabel = spec
     width = 0.62 / max(1, len(arms))
     t_idx = {tid: i for i, tid in enumerate(tasks)}
+    valid_ys: list[float] = []
+    missing_pts: list[tuple[float, dict[str, Any], tuple[str, str]]] = []
     for a_i, arm in enumerate(arms):
         offset = (a_i - (len(arms) - 1) / 2.0) * width
-        _plot_arm_task_points(ax, runs, t_idx, arm, offset, metric_key)
+        arm_ys, arm_missing = _plot_arm_task_points(ax, runs, t_idx, arm, offset, metric_key)
+        valid_ys.extend(arm_ys)
+        missing_pts.extend(arm_missing)
     ax.set_xticks(range(len(tasks)))
     ax.set_xticklabels([_task_label(t) for t in tasks], fontsize=9.5)
     ax.axhline(0.0, color="#888888", linestyle=":", linewidth=0.9)
+    if missing_pts:
+        _draw_nodata_band(ax, valid_ys, missing_pts, len(tasks))
     _style_axis(ax, title, ylabel=ylabel)
 
 
 def _antislicing_coords(run: dict[str, Any]) -> tuple[float, float] | None:
     delta = run.get("raw_delta")
-    if delta is not None:
-        return -float(delta["total_cognitive"]), float(delta["total_cyclomatic"])
-    return (0.0, 0.0) if _is_failed_run(run) else None
+    if not isinstance(delta, dict):
+        return None
+    cog = delta.get("total_cognitive")
+    cyc = delta.get("total_cyclomatic")
+    if isinstance(cog, (int, float)) and isinstance(cyc, (int, float)):
+        return -float(cog), float(cyc)
+    return None
 
 
 def _plot_antislicing_panel(ax: Any, runs: list[dict[str, Any]], arms: tuple[str, ...]) -> None:
     allowed = set(arms)
+    missing_count = 0
     for r in runs:
         arm = str(r["meta"]["arm"])
         if arm not in allowed or r["meta"]["mode"] != "refactor":
             continue
         coords = _antislicing_coords(r)
-        if coords is not None:
-            color, marker, _ = _arm_style(arm)
-            _draw_single_metric_point(ax, coords[0], coords[1], r, color, marker)
+        if coords is None:
+            missing_count += 1
+            continue
+        color, marker, _ = _arm_style(arm)
+        _draw_outcome_marker(ax, coords[0], coords[1], r, (color, marker), size=52.0)
     ax.plot([0, 60], [0, 21], color="#666666", linestyle="--", linewidth=1.2, label="Target max (0.35 branches per cognitive pt)")
+    if missing_count:
+        ax.text(0.99, 0.04, f"{missing_count} unmeasured / no-edit run(s) omitted", transform=ax.transAxes, ha="right", va="bottom", fontsize=8, color="#555555")
     ax.legend(loc="upper left", fontsize=8.5, frameon=True)
     _style_axis(
         ax,
@@ -450,12 +545,11 @@ def _plot_antislicing_panel(ax: Any, runs: list[dict[str, Any]], arms: tuple[str
 
 
 def _finish_stacked_metric_figure(fig: Any, ax_first: Any, suptitle: str, out_path: Path) -> Path:
-    ax_first.scatter([], [], marker="o", s=46, facecolor="white", edgecolor="#444444", linewidths=1.5, label="White center = Uncommitted")
-    ax_first.scatter([], [], marker="x", s=58, color="#d62728", linewidths=2.0, label="Red × = Failed / broken run")
+    _add_outcome_legend_entries(ax_first)
     handles, labels = ax_first.get_legend_handles_labels()
     fig.suptitle(suptitle, fontsize=12.5, fontweight="bold", y=1.02)
     if handles:
-        fig.legend(handles, labels, loc="upper center", ncol=6, frameon=True, fontsize=9, bbox_to_anchor=(0.5, -0.01))
+        fig.legend(handles, labels, loc="upper center", ncol=4, frameon=True, fontsize=9, bbox_to_anchor=(0.5, -0.01))
     return _save_and_close(fig, out_path)
 
 
@@ -482,7 +576,7 @@ def plot_complexity_and_branch_cuts(report: dict[str, Any], out_dir: Path) -> Pa
     return _finish_stacked_metric_figure(
         fig,
         ax1,
-        "Complexity Reduction & Anti-Slicing Across Tasks (Every Run Shown; Red × = Failed Run)",
+        "Complexity Reduction & Anti-Slicing Across Tasks (All Focus Runs Shown + Completed Opus Reference)",
         out_dir / "04_complexity_and_branch_cuts.png",
     )
 
@@ -502,7 +596,7 @@ def plot_test_coverage_and_lean_tests(report: dict[str, Any], out_dir: Path) -> 
     return _finish_stacked_metric_figure(
         fig,
         axes[0],
-        "Test Coverage, Test Leaness & Duplicate-Code Warnings (Every Run Shown; Red × = Failed Run)",
+        "Test Coverage, Test Leanness & Duplicate-Code Warnings (All Focus Runs Shown + Completed Opus Reference)",
         out_dir / "05_test_coverage_and_lean_tests.png",
     )
 
@@ -837,7 +931,7 @@ def _plot_thinking_effort_panel(ax: Any, cells: list[dict[str, Any]], focus: str
         _plot_family_effort_curve(ax, fam, arm_seq, by_arm)
     if "opus-high" in by_arm:
         ow, od, ocost, on = _summarize_arm_tuning_cells(by_arm["opus-high"])
-        ax.scatter([ow], [od], marker="D", s=95, color="#1b9e77", zorder=5, label="Opus (high) reference")
+        ax.scatter([ow], [od], marker="D", s=95, color="#1b9e77", zorder=5, label="Opus (high, iter26 ref)")
         dx, dy = EFFORT_LABEL_OFFSETS["opus-high"]
         ax.annotate(f"Opus high (N={on}/task, ${ocost:.2f})", (ow, od), xytext=(dx, dy), textcoords="offset points", fontsize=8, color="#1b9e77")
     ax.axvline(900.0, color="#c0392b", linestyle="--", linewidth=1.3, label="900s (15 min) time limit")

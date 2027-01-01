@@ -494,6 +494,107 @@ class TestGobenchAnalyzeAndPlots(unittest.TestCase):
                 self.assertTrue(fp.exists())
                 self.assertGreater(fp.stat().st_size, 4000)
 
+    def test_load_dataset_deduplicates_duplicate_run_keys_preferring_matching_dir(self) -> None:
+        # Setup: same run_key copied into base-fixed and baseline-370bc8c directories
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            shared_run = {
+                "run_key": "baseline-370bc8c__opus-high__a1__r1",
+                "candidate": "baseline-370bc8c",
+                "arm": "opus-high",
+                "model": "opus",
+                "thinking": "high",
+                "task_id": "a1",
+                "repeat": 1,
+                "wall_s": 400.0,
+                "det": {
+                    "mode": "refactor",
+                    "commits": 1,
+                    "clean_tree": True,
+                    "exit_code": 0,
+                    "complete": True,
+                    "passed": True,
+                    "gates": _base_gates(True),
+                    "combined_delta": {"production_lines": -10, "total_cognitive": -20, "total_cyclomatic": 2, "hotspot_count": -1},
+                },
+            }
+            _write_run_json(tmp_path / "base-fixed/opus-high/a1/r1/result.json", shared_run)
+            _write_run_json(tmp_path / "baseline-370bc8c/opus-high/a1/r1/result.json", shared_run)
+
+            # Action
+            dataset = ds.load_dataset([tmp_path])
+
+            # Assert
+            self.assertEqual(len(dataset.runs), 1)
+            self.assertEqual(dataset.runs[0].identity.run_key, "baseline-370bc8c__opus-high__a1__r1")
+            self.assertIn("baseline-370bc8c", dataset.runs[0].identity.source_path)
+
+    def test_feature_mode_mass_negative_churn_penalizes_subtraction_efficiency(self) -> None:
+        # Setup: clean additive feature vs unrequested mass refactor churn (-96 cog, -117 loc)
+        gates = ds.GateFlags(True, True, True, True, True, True)
+        cov = ds.CoverageCounts(60, 58, 40, 39, 30, 30, 8, 0, 0, 0, 120.0)
+        clean_scope = ds.ScopeMetrics(
+            "committed_head",
+            gates,
+            90.0,
+            ds.ScopeDelta(50, 10, 12, 0),
+            cov,
+            0,
+            0,
+            0,
+            [],
+        )
+        churn_scope = ds.ScopeMetrics(
+            "committed_head",
+            gates,
+            90.0,
+            ds.ScopeDelta(-117, -96, -87, -4),
+            cov,
+            0,
+            0,
+            0,
+            [],
+        )
+
+        # Action
+        clean_sig = an.compute_scope_signals(clean_scope, "feature")
+        churn_sig = an.compute_scope_signals(churn_scope, "feature")
+
+        # Assert
+        self.assertIsNotNone(clean_sig)
+        self.assertIsNotNone(churn_sig)
+        assert clean_sig is not None and churn_sig is not None
+        self.assertLess(churn_sig.subtraction_efficiency, clean_sig.subtraction_efficiency)
+        self.assertLess(churn_sig.subtraction_efficiency, 25.0)
+        self.assertGreaterEqual(clean_sig.subtraction_efficiency, 90.0)
+
+    def test_plot_outcome_classifier_and_missing_metric_extraction(self) -> None:
+        # Setup
+        cases = (
+            ("clean-commit", {"meta": {"stop_mode": "clean_commit", "complete": True}}, "clean"),
+            ("premature-dirty-yield", {"meta": {"stop_mode": "premature_dirty_yield", "complete": False}}, "uncommitted"),
+            ("timeout-passing-worktree", {"meta": {"stop_mode": "timeout_passing_worktree", "complete": False}}, "timeout"),
+            ("committed-gate-fail", {"meta": {"stop_mode": "committed_gate_fail", "complete": False}}, "failed"),
+            ("empty-no-edit", {"meta": {"stop_mode": "empty_no_edit", "complete": False}}, "failed"),
+        )
+        for case_id, run_dict, want_category in cases:
+            with self.subTest(case=case_id):
+                # Action & Assert
+                self.assertEqual(pl.classify_run_outcome(run_dict), want_category)
+
+        # Missing metrics must return None, never 0.0
+        failed_missing: dict[str, Any] = {
+            "meta": {"stop_mode": "empty_no_edit", "complete": False},
+            "raw_delta": None,
+            "advisory_count": None,
+            "committed_signals": None,
+            "worktree_signals": None,
+        }
+        for metric_key in ("neg_cognitive", "total_cyclomatic", "cog2_cov_pct", "tloc_per_covered_block", "advisory_count"):
+            with self.subTest(case=f"missing-{metric_key}"):
+                self.assertIsNone(pl._extract_panel_metric(failed_missing, metric_key))
+        self.assertIsNone(pl._antislicing_coords(failed_missing))
+
 
 if __name__ == "__main__":
     unittest.main()
