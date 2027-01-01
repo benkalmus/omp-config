@@ -3247,28 +3247,55 @@ test("subagent-commits-enforce-quality-gate-and-respect-slice-commit-instruction
 		const onCall = handlers.get("tool_call")!;
 		const onStop = handlers.get("session_stop")!;
 
-		// Action 1: non-committing slice subagent ("implement helper in pkg/a.go") can return clean slice without unattempted-commit stop.
-		const sliceSubCtx = {
+		const nonCommitPrompts = [
+			"Edit pkg/a.go only; parent owns git.",
+			"Edit pkg/a.go; parent will commit at the join.",
+			"Edit pkg/a.go; leave the commit to the parent.",
+			"Edit pkg/a.go; do not stage or commit.",
+		];
+		for (const prompt of nonCommitPrompts) {
+			gitRun(repo, ["checkout", "--", "pkg/a.go"]);
+			const subCtx = {
+				cwd: repo,
+				hasUI: false,
+				agent: { kind: "sub" },
+				ui: { notify() {} },
+				sessionManager: { getBranch: () => [{ message: { role: "user", attribution: "agent", content: prompt } }] },
+			};
+			await onStart({}, subCtx);
+			await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, subCtx);
+			writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+			assert.equal(await onStop({}, subCtx), undefined, `expected no dirty-stop for prompt: ${prompt}`);
+		}
+
+		// Agent-attributed subagent given an imperative commit instruction continues once when stopping dirty with 0 commits.
+		gitRun(repo, ["checkout", "--", "pkg/a.go"]);
+		const commitSubCtx = {
 			cwd: repo,
 			hasUI: false,
 			agent: { kind: "sub" },
 			ui: { notify() {} },
-			sessionManager: { getBranch: () => [{ message: { role: "user", content: "Edit pkg/a.go only; parent owns git." } }] },
+			sessionManager: {
+				getBranch: () => [{ message: { role: "user", attribution: "agent", content: "Implement Run and commit locally." } }],
+			},
 		};
-		await onStart({}, sliceSubCtx);
-		await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, sliceSubCtx);
+		await onStart({}, commitSubCtx);
+		await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, commitSubCtx);
 		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
-		const sliceStop = await onStop({}, sliceSubCtx);
+		const commitSubStop1 = (await onStop({}, commitSubCtx)) as { continue?: boolean; additionalContext?: string };
+		const commitSubStop2 = await onStop({}, commitSubCtx);
 
-		// Action 2: if a subagent attempts git commit with a complexity hotspot, quality-gate blocks it and arms dirty-stop!
+		// If a subagent attempts git commit with a complexity hotspot, quality-gate blocks it and arms dirty-stop!
 		const blockedSubCommit = (await onCall(
 			{ toolName: "bash", input: { command: "git commit -m 'feat: subagent commit'" } },
-			sliceSubCtx,
+			commitSubCtx,
 		)) as { block?: boolean; reason?: string };
-		const stopAfterBlockedCommit = (await onStop({}, sliceSubCtx)) as { continue?: boolean; additionalContext?: string };
+		const stopAfterBlockedCommit = (await onStop({}, commitSubCtx)) as { continue?: boolean; additionalContext?: string };
 
 		// Assert
-		assert.equal(sliceStop, undefined);
+		assert.equal(commitSubStop1?.continue, true, "agent-attributed subagent told to commit must continue once on 0-commit dirty stop");
+		assert.match(commitSubStop1?.additionalContext ?? "", /with 0 commits recorded yet/);
+		assert.equal(commitSubStop2, undefined);
 		assert.equal(blockedSubCommit?.block, true, "subagent git commit must enforce quality-gate blockers");
 		assert.match(blockedSubCommit?.reason ?? "", /cyclomatic|cognitive/);
 		assert.equal(stopAfterBlockedCommit?.continue, true, "blocked subagent commit arms dirty-stop continuation");

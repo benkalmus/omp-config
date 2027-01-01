@@ -1894,8 +1894,10 @@ const MAX_DIRTY_STOP_CONTINUATIONS = 3;
 const MAX_NO_TOOL_DIRTY_STREAK = 2;
 const EDIT_OPEN_HEADER = "@" + "@:open ";
 
-const FORBID_COMMIT_PROMPT_RE = /\b(?:do\s+not|don't|without|never|no)\s+(?:run\s+)?(?:git\s+)?commit(?:ting)?\b/i;
-const REQUEST_COMMIT_PROMPT_RE = /\bcommit\b/i;
+const FORBID_COMMIT_PROMPT_RE =
+	/\b(?:(?:do\s+not|don't|without|never|no)\s+(?:stage\s+(?:or|and)\s+)?(?:run\s+)?(?:git\s+)?commit(?:ting)?|leave\s+(?:the\s+)?commit\b|(?:parent|caller|main\s+session)\s+(?:will|owns?|handles?)\s+(?:the\s+|all\s+)?(?:git\s+)?commit)/i;
+const IMPERATIVE_SUB_COMMIT_RE =
+	/(?:^|[.;:\n]|\band|\bthen)\s*(?:please\s+)?(?:verify[^.\n]*?\band\s+)?(?:create\s+(?:a|one)\s+(?:clean\s+)?(?:atomic\s+)?commit|(?:run\s+)?git\s+commit|commit\s+(?:locally|cleanly|atomically|your\s+(?:changes|edits|work|slice)|all\s+changes|one\b))/i;
 
 interface DirtyExitState {
 	initialDirtyByRepo: Map<string, Map<string, string>>;
@@ -2126,18 +2128,23 @@ async function recordDirtyToolCall(
 	}
 }
 
-function collectPromptTexts(ctx: { sessionManager?: { getBranch?: () => readonly unknown[] } }): string[] {
+function collectPromptTexts(
+	ctx: { agent?: { kind?: string }; sessionManager?: { getBranch?: () => readonly unknown[] } },
+): string[] {
 	let entries: readonly unknown[] = [];
 	try {
 		entries = ctx.sessionManager?.getBranch?.() ?? [];
 	} catch {
 		return [];
 	}
+	const isSub = ctx.agent?.kind === "sub";
 	const out: string[] = [];
 	for (const raw of entries) {
 		const msg = (raw as { message?: { role?: string; attribution?: string; content?: unknown } } | undefined)?.message;
-		if (msg?.role !== "user" || msg.attribution === "agent") continue;
-		out.push(typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? ""));
+		if (msg?.role !== "user" || (!isSub && msg.attribution === "agent")) continue;
+		const text = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "");
+		if (text.includes("Auto-continue after stopping a tool-call loop")) continue;
+		out.push(text);
 	}
 	return out;
 }
@@ -2149,7 +2156,7 @@ function canContinueUnattemptedDirtyStop(
 	if (!dirtyState.sessionEdited || dirtyState.cleanCommits > 0 || dirtyState.unattemptedDirtyContinued) return false;
 	const prompts = collectPromptTexts(ctx);
 	if (prompts.some(text => FORBID_COMMIT_PROMPT_RE.test(text))) return false;
-	if (ctx.agent?.kind === "sub") return prompts.some(text => REQUEST_COMMIT_PROMPT_RE.test(text));
+	if (ctx.agent?.kind === "sub") return prompts.some(text => IMPERATIVE_SUB_COMMIT_RE.test(text));
 	return true;
 }
 
