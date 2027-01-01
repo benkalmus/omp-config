@@ -1183,6 +1183,7 @@ class _PyReturnBagIndex:
 
 
 _PY_STATUS_FIELD_NAMES = frozenset({"found", "matched", "exists", "valid", "ok", "handled"})
+_PY_ABSTRACT_BASES = frozenset({"Protocol", "ABC", "Enum", "IntEnum", "StrEnum", "TypedDict"})
 
 
 def _py_status_fields(node: ast.ClassDef) -> list[str]:
@@ -1195,27 +1196,61 @@ def _py_status_fields(node: ast.ClassDef) -> list[str]:
     return out
 
 
+def _py_unit_protocol_methods(corpus: Corpus) -> dict[str, set[str]]:
+    protos: dict[str, set[str]] = {}
+    for path in corpus.unit_files:
+        if is_test_file(path):
+            continue
+        for node in corpus.trees[path].body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            bnames = {_py_base_name(b) for b in node.bases}
+            if bnames & {"Protocol", "ABC"}:
+                mset = _py_class_non_dunder_methods(node)
+                if mset:
+                    protos[node.name] = mset
+    return protos
+
+
+def _py_class_poly_bases(node: ast.ClassDef, mset: set[str], protos: dict[str, set[str]]) -> list[str]:
+    bases = [bname for b in node.bases if (bname := _py_base_name(b)) and bname not in _PY_ABSTRACT_BASES]
+    for pname, req in protos.items():
+        if req <= mset:
+            bases.append(f"iface:{pname}")
+    return sorted(set(bases))
+
+
+def _py_to_prod_type_entry(rel: str, node: ast.ClassDef, protos: dict[str, set[str]]) -> dict[str, object] | None:
+    if any(_py_base_name(b) in _PY_ABSTRACT_BASES for b in node.bases):
+        return None
+    mset = _py_class_non_dunder_methods(node)
+    status = _py_status_fields(node)
+    bases = _py_class_poly_bases(node, mset, protos)
+    entry: dict[str, object] = {
+        "file": rel,
+        "line": node.lineno,
+        "name": node.name,
+        "exported": not _py_is_private_name(node.name),
+        "fields": len(_py_class_all_fields(node)),
+        "methods": sorted(mset),
+    }
+    if status:
+        entry["statusFields"] = status
+    if bases:
+        entry["bases"] = bases
+    return entry
+
+
 def _py_collect_unit_prod_types(corpus: Corpus) -> list[dict[str, object]]:
+    protos = _py_unit_protocol_methods(corpus)
     keyed: list[tuple[tuple[str, int, str], dict[str, object]]] = []
     for path in corpus.unit_files:
         if is_test_file(path):
             continue
         rel = corpus.rel_to_unit(path)
         for node in corpus.trees[path].body:
-            if not isinstance(node, ast.ClassDef):
-                continue
-            status = _py_status_fields(node)
-            entry: dict[str, object] = {
-                "file": rel,
-                "line": node.lineno,
-                "name": node.name,
-                "exported": not _py_is_private_name(node.name),
-                "fields": len(_py_class_all_fields(node)),
-                "methods": sorted(_py_class_non_dunder_methods(node)),
-            }
-            if status:
-                entry["statusFields"] = status
-            keyed.append(((rel, node.lineno, node.name), entry))
+            if isinstance(node, ast.ClassDef) and (entry := _py_to_prod_type_entry(rel, node, protos)):
+                keyed.append(((rel, node.lineno, node.name), entry))
     keyed.sort(key=lambda pair: pair[0])
     return [entry for _, entry in keyed]
 

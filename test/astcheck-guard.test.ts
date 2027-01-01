@@ -106,11 +106,18 @@ test("live-unit-type-ledger-catches-cross-file-parallel-method-structs-and-unpac
 			functions: [{ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 18, cognitive: 35, exported: true }],
 		});
 		const mainEdited = astReport({
-			prod_types: [{ file: "main.go", line: 20, name: "mainScope", exported: false, fields: 5, methods: ["build", "search"] }],
+			prod_types: [
+				{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 5, methods: ["Run"] },
+				{ file: "main.go", line: 20, name: "mainScope", exported: false, fields: 5, methods: ["build", "search"] },
+			],
 			functions: [{ file: "main.go", name: "(*mainScope).build", line: 25, cyclomatic: 3, cognitive: 4 }],
 		});
 		const injectedEdited = astReport({
-			prod_types: [{ file: "injected.go", line: 15, name: "injectedScope", exported: false, fields: 5, methods: ["build", "search"] }],
+			prod_types: [
+				{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 5, methods: ["Run"] },
+				{ file: "main.go", line: 20, name: "mainScope", exported: false, fields: 5, methods: ["build", "search"] },
+				{ file: "injected.go", line: 15, name: "injectedScope", exported: false, fields: 5, methods: ["build", "search"] },
+			],
 			functions: [{ file: "injected.go", name: "(*injectedScope).build", line: 20, cyclomatic: 3, cognitive: 4 }],
 			rule_findings: [
 				{
@@ -125,12 +132,21 @@ test("live-unit-type-ledger-catches-cross-file-parallel-method-structs-and-unpac
 				},
 			],
 		});
+		const afterMainScopeRemoved = astReport({
+			prod_types: [
+				{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 5, methods: ["Run"] },
+				{ file: "injected.go", line: 15, name: "injectedScope", exported: false, fields: 5, methods: ["build", "search"] },
+			],
+			functions: [{ file: "injected.go", name: "(*injectedScope).build", line: 20, cyclomatic: 3, cognitive: 4 }],
+		});
+		let phase: "parallel" | "collapsed" = "parallel";
 		const { pi, handlers } = makePi({
 			astcheck(args) {
 				const dir = args[1] ?? "";
 				if (dir.includes("quality-rev-")) return { code: 0, stdout: JSON.stringify(unitBase), stderr: "" };
 				const fileIdx = args.indexOf("-file");
 				const fileArg = fileIdx >= 0 ? args[fileIdx + 1] : "";
+				if (phase === "collapsed") return { code: 0, stdout: JSON.stringify(afterMainScopeRemoved), stderr: "" };
 				return {
 					code: 0,
 					stdout: JSON.stringify(fileArg === "main.go" ? mainEdited : injectedEdited),
@@ -147,6 +163,8 @@ test("live-unit-type-ledger-catches-cross-file-parallel-method-structs-and-unpac
 			{ isError: false, toolName: "write", input: { path: "pkg/a/injected.go" } },
 			{ cwd: repo },
 		)) as { additionalContext?: string } | undefined;
+		phase = "collapsed";
+		const step3 = await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/injected.go" } }, { cwd: repo });
 
 		// Assert
 		assert.equal(step1, undefined);
@@ -154,6 +172,7 @@ test("live-unit-type-ledger-catches-cross-file-parallel-method-structs-and-unpac
 		assert.match(ctx2, /FIX pkg\/a\/injected\.go/);
 		assert.match(ctx2, /\[91%\] parallel-method-structs: newly added unexported types mainScope \(main\.go:20\) and injectedScope \(injected\.go:15\)/);
 		assert.match(ctx2, /\[84%\] type-lifetime: unexported 0-method struct unpackResult/);
+		assert.equal(step3, undefined, "removing sibling mainScope outside edit should leave zero phantom parallel-method-structs error");
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

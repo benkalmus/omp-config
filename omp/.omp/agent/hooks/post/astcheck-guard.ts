@@ -13,12 +13,10 @@ import {
 	midEditDeferredBagNames,
 	midEditDeferredRuleNames,
 	softRefactorCyclomaticDelta,
-	type ProdTypeInfo,
 	type QualityReport,
 	type QualitySummary,
 	type TopologyOptions,
 } from "../lib/quality.ts";
-import { mergeUnitLiveProdTypes } from "../lib/topology-resolver.ts";
 import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 import { extractAllCommentWordSets, findDroppedRationaleComments } from "../lib/rationale-comments.ts";
@@ -44,14 +42,40 @@ interface SlicingDelta {
 class GuardSession {
 	readonly sessionBaseByRepo = new Map<string, string>();
 	readonly emittedNotes = new Set<string>();
+	readonly emittedAdvisories = new Set<string>();
 	readonly unitLiveFiles = new Map<string, Map<string, FileComplexityTotals>>();
-	readonly unitLiveTypes = new Map<string, Map<string, ProdTypeInfo[]>>();
 
 	reset(): void {
 		this.sessionBaseByRepo.clear();
 		this.emittedNotes.clear();
+		this.emittedAdvisories.clear();
 		this.unitLiveFiles.clear();
-		this.unitLiveTypes.clear();
+	}
+
+	private recordFreshAdvisory(rel: string, line: string): boolean {
+		const stripped = line
+			.replace(/^[^:\s]+:\d+\s+\[\d+%\]\s+/, "")
+			.replace(/\([^()]*\b(?:cyc|cog|single-file)\b[^()]*\)/g, "()")
+			.replace(/:\d+\b/g, "")
+			.replace(/\+\d+/g, "+N")
+			.replace(/\s+/g, " ")
+			.trim();
+		const key = `${rel}|${stripped}`;
+		if (this.emittedAdvisories.has(key)) return false;
+		this.emittedAdvisories.add(key);
+		return true;
+	}
+
+	unseenAdvisoryNote(rel: string, advisories: string[]): string | null {
+		const fresh: string[] = [];
+		for (const line of advisories) {
+			if (line.startsWith("(+")) {
+				if (fresh.length > 0) fresh.push(line);
+				continue;
+			}
+			if (this.recordFreshAdvisory(rel, line)) fresh.push(line);
+		}
+		return fresh.length > 0 ? `NOTE ${rel} (near-limit advisory): ${fresh.join("; ")}` : null;
 	}
 
 	formatTestEdit(
@@ -64,8 +88,7 @@ class GuardSession {
 		const parts: string[] = [];
 		const violations = collectGuardViolations(baseline.base, current, true, null);
 		if (violations.length > 0) parts.push(violationNote(rel, current.summary, violations, ""));
-		const advisories = guardAdvisories(baseline.base, current, referenceConfig);
-		const advisoryNote = advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null;
+		const advisoryNote = this.unseenAdvisoryNote(rel, guardAdvisories(baseline.base, current, referenceConfig));
 		recordUnseenNotes(parts, [advisoryNote, testCaseNote(rel, baseline.baseSrc, src)], this.emittedNotes);
 		return parts.length > 0 ? parts.join("\n- ") : null;
 	}
@@ -75,17 +98,9 @@ class GuardSession {
 		src: string,
 		targetBase: string,
 		baseline: BaselineResult,
-		rawCurrent: QualityReport,
+		current: QualityReport,
 		referenceConfig: QualityReferenceConfig | undefined,
 	): string | null {
-		const liveProdTypes = mergeUnitLiveProdTypes(
-			baseline.unitReport,
-			rawCurrent,
-			targetBase,
-			this.unitLiveTypes,
-			baseline.unitCacheKey,
-		);
-		const current = liveProdTypes === rawCurrent.prodTypes ? rawCurrent : { ...rawCurrent, prodTypes: liveProdTypes };
 		const parts: string[] = [];
 		const slicingDelta = computeSlicingDelta(baseline, current, targetBase, this.unitLiveFiles);
 		const topology = buildTopologyOptions(baseline, slicingDelta);
@@ -93,8 +108,10 @@ class GuardSession {
 		if (violations.length > 0) {
 			parts.push(violationNote(rel, current.summary, violations, prodLineInfo(baseline, src)));
 		}
-		const advisories = guardAdvisories(baseline.base, current, { ...referenceConfig, topology });
-		const advisoryNote = advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null;
+		const advisoryNote = this.unseenAdvisoryNote(
+			rel,
+			guardAdvisories(baseline.base, current, { ...referenceConfig, topology }),
+		);
 		const extraNotes = prodEditNotes(rel, baseline, current, slicingDelta, src);
 		recordUnseenNotes(parts, [advisoryNote, ...extraNotes], this.emittedNotes);
 		return parts.length > 0 ? parts.join("\n- ") : null;

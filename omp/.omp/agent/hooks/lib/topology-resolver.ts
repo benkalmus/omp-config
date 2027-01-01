@@ -1,4 +1,3 @@
-import { basename } from "node:path";
 import type { FunctionMetric, ProdTypeInfo, QualityReport, RuleFinding } from "./quality.ts";
 
 export interface SlicingBudgetContext {
@@ -14,8 +13,9 @@ export interface TopologyOptions {
 	slicingBudget?: SlicingBudgetContext;
 }
 
-type ResolvedPrivateType = Omit<ProdTypeInfo, "exported" | "statusFields"> & {
+type ResolvedPrivateType = Omit<ProdTypeInfo, "exported" | "statusFields" | "bases"> & {
 	statusFields: string[];
+	bases: string[];
 	multiFile: boolean;
 };
 
@@ -27,9 +27,28 @@ const IGNORED_OVERLAP_METHODS = new Set([
 	"__str__",
 	"__eq__",
 	"__hash__",
+	"__enter__",
+	"__exit__",
 	"constructor",
 	"string",
 	"error",
+	"len",
+	"less",
+	"swap",
+	"read",
+	"write",
+	"close",
+	"marshaljson",
+	"unmarshaljson",
+	"marshaltext",
+	"unmarshaltext",
+	"servehttp",
+	"unwrap",
+	"scan",
+	"value",
+	"tojson",
+	"valueof",
+	"dispose",
 ]);
 
 const APPLY_METHOD_NAMES = new Set(["apply", "writeback", "write_back", "commit"]);
@@ -63,6 +82,9 @@ function mergePrivateType(existing: ResolvedPrivateType, incoming: ResolvedPriva
 	if (incoming.statusFields.length > 0) {
 		existing.statusFields = uniqueStrings([...existing.statusFields, ...incoming.statusFields]);
 	}
+	if (incoming.bases.length > 0) {
+		existing.bases = uniqueSortedStrings([...existing.bases, ...incoming.bases]);
+	}
 }
 
 function upsertPrivateType(
@@ -70,7 +92,7 @@ function upsertPrivateType(
 	name: string,
 	file: string,
 	line: number,
-	extra?: { fields?: number; methods?: string[]; statusFields?: string[]; multiFile?: boolean },
+	extra?: { fields?: number; methods?: string[]; statusFields?: string[]; bases?: string[]; multiFile?: boolean },
 ): void {
 	const candidate: ResolvedPrivateType = {
 		name,
@@ -79,6 +101,7 @@ function upsertPrivateType(
 		fields: extra?.fields ?? 0,
 		methods: uniqueSortedStrings(extra?.methods),
 		statusFields: uniqueStrings(extra?.statusFields),
+		bases: uniqueSortedStrings(extra?.bases),
 		multiFile: Boolean(extra?.multiFile),
 	};
 	const existing = out.get(name);
@@ -96,6 +119,7 @@ function populateFromProdTypes(prodTypes: ProdTypeInfo[] | undefined, out: Map<s
 			fields: pt.fields,
 			methods: pt.methods,
 			statusFields: pt.statusFields,
+			bases: pt.bases,
 		});
 	}
 }
@@ -128,7 +152,10 @@ function populateFromLegacyFindings(report: QualityReport, out: Map<string, Reso
 function collectPrivateTypes(report: QualityReport | null): Map<string, ResolvedPrivateType> {
 	const out = new Map<string, ResolvedPrivateType>();
 	if (!report) return out;
-	populateFromProdTypes(report.prodTypes, out);
+	if (report.prodTypes !== undefined) {
+		populateFromProdTypes(report.prodTypes, out);
+		return out;
+	}
 	populateFromFunctions(report.functions, out);
 	populateFromLegacyFindings(report, out);
 	return out;
@@ -167,11 +194,17 @@ function buildParallelStructFinding(
 	};
 }
 
+function arePolymorphicPeers(a: ResolvedPrivateType, b: ResolvedPrivateType): boolean {
+	if (a.bases.includes(b.name) || b.bases.includes(a.name)) return true;
+	return a.bases.some(base => b.bases.includes(base));
+}
+
 function evaluateMethodPair(
 	left: { type: ResolvedPrivateType; methods: string[] },
 	right: { type: ResolvedPrivateType; methods: string[] },
 	totalAdded: number,
 ): RuleFinding | null {
+	if (arePolymorphicPeers(left.type, right.type)) return null;
 	const { shared, jaccard } = sharedMethodOverlap(left.methods, right.methods);
 	if (shared.length >= 2 || (shared.length >= 1 && jaccard >= 0.5 && totalAdded >= 3)) {
 		return buildParallelStructFinding(left.type, right.type, shared, "error");
@@ -197,12 +230,18 @@ function collectParallelMethodStructFindings(added: ResolvedPrivateType[]): Rule
 	return findings;
 }
 
-function buildSprawlFinding(file: string, line: number, count: number, message: string): RuleFinding {
+function buildSprawlFinding(
+	file: string,
+	line: number,
+	count: number,
+	severity: "error" | "advisory",
+	message: string,
+): RuleFinding {
 	return {
 		rule: "new-struct-sprawl",
 		file,
 		line,
-		severity: "advisory",
+		severity,
 		source: "quality:new-struct-sprawl",
 		symbol: "new-struct-sprawl",
 		value: count,
@@ -219,6 +258,18 @@ function isCognitiveReduction(
 	return before !== null && after.summary.totalCognitive < before.summary.totalCognitive;
 }
 
+function classifyHighSprawl(added: ResolvedPrivateType[], singleFileCount: number, names: string): RuleFinding | null {
+	if (added.length >= 5 && singleFileCount >= 3) {
+		const msg = `refactor added ${added.length} new unexported types (${names}; ${singleFileCount} single-file); collapse single-file helper bags into ONE shared scope struct (${added[0].name} at ${added[0].file}:${added[0].line}) and pass per-call values as method parameters`;
+		return buildSprawlFinding(added[0].file, added[0].line, added.length, "error", msg);
+	}
+	if (added.length >= 4 && singleFileCount >= 2) {
+		const msg = `refactor added ${added.length} new unexported types (${names}; ${singleFileCount} single-file); share ONE cohesive scope/builder struct (${added[0].name} at ${added[0].file}:${added[0].line}) across sibling files instead of minting parallel per-file types`;
+		return buildSprawlFinding(added[0].file, added[0].line, added.length, "advisory", msg);
+	}
+	return null;
+}
+
 function collectAdaptiveStructSprawlFindings(
 	before: QualityReport | null,
 	after: QualityReport,
@@ -227,15 +278,13 @@ function collectAdaptiveStructSprawlFindings(
 ): RuleFinding[] {
 	if (!isCognitiveReduction(before, after, opts)) return [];
 	const singleFile = added.filter(t => !t.multiFile);
-	const baseHotspots = opts?.baseHotspots ?? before.summary.hotspotCount;
 	const names = added.slice(0, 6).map(t => t.name).join(", ");
-	if (added.length >= 4 && singleFile.length >= 2) {
-		const msg = `refactor added ${added.length} new unexported types (${names}; ${singleFile.length} single-file); share ONE cohesive scope/builder struct (${added[0].name} at ${added[0].file}:${added[0].line}) across sibling files instead of minting parallel per-file types`;
-		return [buildSprawlFinding(added[0].file, added[0].line, added.length, msg)];
-	}
+	const high = classifyHighSprawl(added, singleFile.length, names);
+	if (high) return [high];
+	const baseHotspots = opts?.baseHotspots ?? before!.summary.hotspotCount;
 	if (after.prodTypes !== undefined && baseHotspots <= 3 && added.length >= 2 && singleFile.length >= 1) {
 		const msg = `unit with ${baseHotspots} baseline hotspot(s) added ${added.length} new unexported types (${names}); reuse ${added[0].name} (${added[0].file}:${added[0].line}) or flat package helpers instead of minting multiple scope/result structs`;
-		return [buildSprawlFinding(added[1].file, added[1].line, added.length, msg)];
+		return [buildSprawlFinding(added[1].file, added[1].line, added.length, "advisory", msg)];
 	}
 	return [];
 }
@@ -431,34 +480,3 @@ export function collectDiffAddedSymbols(
 	return out;
 }
 
-function groupProdTypesByBase(items: ProdTypeInfo[] | undefined): Map<string, ProdTypeInfo[]> {
-	const grouped = new Map<string, ProdTypeInfo[]>();
-	for (const pt of items ?? []) {
-		const f = basename(pt.file);
-		const list = grouped.get(f) ?? [];
-		list.push(pt);
-		grouped.set(f, list);
-	}
-	return grouped;
-}
-
-export function mergeUnitLiveProdTypes(
-	unitBase: QualityReport | null | undefined,
-	current: QualityReport,
-	targetBase: string,
-	unitLiveTypes: Map<string, Map<string, ProdTypeInfo[]>>,
-	unitCacheKey?: string,
-): ProdTypeInfo[] | undefined {
-	if (!unitCacheKey || (current.prodTypes === undefined && unitBase?.prodTypes === undefined)) {
-		return current.prodTypes;
-	}
-	let byFile = unitLiveTypes.get(unitCacheKey);
-	if (!byFile) {
-		byFile = groupProdTypesByBase(unitBase?.prodTypes);
-		unitLiveTypes.set(unitCacheKey, byFile);
-	}
-	const grouped = groupProdTypesByBase(current.prodTypes);
-	for (const [f, list] of grouped) byFile.set(f, list);
-	if (!grouped.has(targetBase)) byFile.set(targetBase, []);
-	return [...byFile.values()].flat();
-}

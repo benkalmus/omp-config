@@ -213,19 +213,26 @@ function mapReport(parsed: RawReport): QualityReport {
 	};
 }
 
+function optionalStringList(val: unknown): string[] | undefined {
+	return Array.isArray(val) && val.length > 0 ? (val as string[]) : undefined;
+}
+
+function toProdTypeInfo(item: Record<string, unknown>): ProdTypeInfo {
+	const statusFields = optionalStringList(item.status_fields);
+	const bases = optionalStringList(item.bases);
+	return {
+		file: String(item.file ?? ""),
+		line: Number(item.line ?? 1),
+		name: String(item.name ?? ""),
+		exported: Boolean(item.exported),
+		fields: Number(item.fields ?? 0),
+		methods: Array.isArray(item.methods) ? (item.methods as string[]) : [],
+		...(statusFields ? { statusFields } : {}),
+		...(bases ? { bases } : {}),
+	};
+}
+
 function mapRawProdTypes(raw: unknown): ProdTypeInfo[] | undefined {
-	if (!Array.isArray(raw)) return undefined;
-	return raw.map((item: Record<string, unknown>) => {
-		const status = Array.isArray(item.status_fields) ? (item.status_fields as string[]) : undefined;
-		return {
-			file: String(item.file ?? ""),
-			line: Number(item.line ?? 1),
-			name: String(item.name ?? ""),
-			exported: Boolean(item.exported),
-			fields: Number(item.fields ?? 0),
-			methods: Array.isArray(item.methods) ? (item.methods as string[]) : [],
-			...(status && status.length > 0 ? { statusFields: status } : {}),
-		};
-	});
+	return Array.isArray(raw) ? raw.map(toProdTypeInfo) : undefined;
 }
 export { goAdapter };

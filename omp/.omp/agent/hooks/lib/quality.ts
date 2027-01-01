@@ -102,6 +102,7 @@ export interface ProdTypeInfo {
 	fields: number;
 	methods: string[];
 	statusFields?: string[];
+	bases?: string[];
 }
 
 export interface FindingSpan {
@@ -257,7 +258,6 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"residual-touched-hotspot": 89,
 	"redundant-helper-fanin": 89,
 	"missing-strict-shell": 88,
-	"new-struct-sprawl": 88,
 	"under-tested-refactor": 88,
 	"redundant-layer-test": 88,
 	"wide-return-tuple": 85,
@@ -309,6 +309,7 @@ const DYNAMIC_RULE_SCORES: Record<string, DynamicRuleScorer> = {
 	"duplicate-enum": item =>
 		item.severity === "error" ? 95 : Math.min(89, Math.round(65 + (parseSignalRatio(item.message) ?? 0.7) * 25)),
 	"parallel-method-structs": item => (item.severity === "error" ? 91 : 84),
+	"new-struct-sprawl": item => (item.severity === "error" ? 90 : 88),
 	"mode-param": item => (item.severity === "error" ? 85 : 84),
 	"type-lifetime": item => (item.severity === "error" ? 82 : item.message.includes("unpacked by callers") ? 84 : 60),
 	"similar-function": item => (isSameDirCrossFile(item) ? 83 : 78),
@@ -495,9 +496,7 @@ function collectResidualHotspotFindings(functions: QualityDelta["functions"]): R
 		const reduced =
 			change.after.cognitive < change.before.cognitive ||
 			change.after.cyclomatic < change.before.cyclomatic;
-		const stillHot =
-			change.after.cyclomatic > GUARD_MAX_CYCLOMATIC ||
-			change.after.cognitive > GUARD_MAX_COGNITIVE;
+		const stillHot = isComplexityHotspot(change.after);
 		if (!reduced || !stillHot) continue;
 		const { before, after } = change;
 		findings.push({

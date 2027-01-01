@@ -873,8 +873,66 @@ func extractStructStatusFields(st *ast.StructType) []string {
 	return out
 }
 
+func collectPackageInterfaceDefs(pkg *packageData) map[string][]string {
+	out := make(map[string][]string)
+	for _, item := range prodTypeDecls(pkg) {
+		iface, ok := item.spec.Type.(*ast.InterfaceType)
+		if !ok || iface.Methods == nil {
+			continue
+		}
+		methods := interfaceMethodNames(iface)
+		if len(methods) > 0 {
+			out[item.spec.Name.Name] = methods
+		}
+	}
+	return out
+}
+
+func extractEmbeddedTypeName(expr ast.Expr) string {
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+func collectStructBases(st *ast.StructType, mset map[string]bool, ifaces map[string][]string) []string {
+	var bases []string
+	if st.Fields != nil {
+		for _, f := range st.Fields.List {
+			if len(f.Names) == 0 {
+				if emb := extractEmbeddedTypeName(f.Type); emb != "" {
+					bases = append(bases, emb)
+				}
+			}
+		}
+	}
+	for ifaceName, reqMethods := range ifaces {
+		if satisfiesAllMethods(mset, reqMethods) {
+			bases = append(bases, "iface:"+ifaceName)
+		}
+	}
+	sort.Strings(bases)
+	return bases
+}
+
+func satisfiesAllMethods(mset map[string]bool, reqMethods []string) bool {
+	if len(mset) == 0 {
+		return false
+	}
+	for _, m := range reqMethods {
+		if !mset[m] {
+			return false
+		}
+	}
+	return true
+}
+
 func collectPackageProdTypes(fset *token.FileSet, pkg *packageData) []ProdType {
 	methodsByType := collectProdTypeMethodSets(pkg)
+	ifaces := collectPackageInterfaceDefs(pkg)
 	var out []ProdType
 	for _, item := range prodTypeDecls(pkg) {
 		st, ok := item.spec.Type.(*ast.StructType)
@@ -883,15 +941,16 @@ func collectPackageProdTypes(fset *token.FileSet, pkg *packageData) []ProdType {
 		}
 		name := item.spec.Name.Name
 		fields, _ := countStructFields(st)
-		methods := sortedBoolMapKeys(methodsByType[name])
+		mset := methodsByType[name]
 		out = append(out, ProdType{
 			File:         item.rel,
 			Line:         fset.Position(item.spec.Pos()).Line,
 			Name:         name,
 			Exported:     ast.IsExported(name),
 			Fields:       fields,
-			Methods:      methods,
+			Methods:      sortedBoolMapKeys(mset),
 			StatusFields: extractStructStatusFields(st),
+			Bases:        collectStructBases(st, mset, ifaces),
 		})
 	}
 	return out

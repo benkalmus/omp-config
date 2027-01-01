@@ -1424,6 +1424,24 @@ test("parallel-method-structs-and-adaptive-topology-rules", () => {
 	const lowDelta = diffReports(base, lowHotspotAfter);
 	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "new-struct-sprawl" && f.severity === "advisory"));
 	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "two-phase-slice" && f.symbol === "matchOutcome"));
+
+	// >=5 new private structs (>=3 single-file) promotes new-struct-sprawl to [90%] error, and reduced legacy func below 15/15 is silent.
+	const fiveStructAfter = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] },
+			{ file: "setup.go", line: 10, name: "sourceBuilder", exported: false, fields: 6, methods: ["build"] },
+			{ file: "a.go", line: 10, name: "taskState", exported: false, fields: 4, methods: ["run"] },
+			{ file: "b.go", line: 10, name: "searchCtx", exported: false, fields: 4, methods: [] },
+			{ file: "c.go", line: 10, name: "extExec", exported: false, fields: 3, methods: [] },
+			{ file: "d.go", line: 10, name: "builtSrc", exported: false, fields: 3, methods: [] },
+		],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 12, cognitive: 13, exported: true })],
+	});
+	const fiveDelta = diffReports(base, fiveStructAfter);
+	assert.equal(fiveDelta.added_rule_findings.some(f => f.rule === "residual-touched-hotspot"), false);
+	const errSprawl = fiveDelta.added_rule_findings.find(f => f.rule === "new-struct-sprawl");
+	assert.equal(errSprawl?.severity, "error");
+	assert.equal(scoreRuleFinding(errSprawl!), 90);
 });
 
 test("stateful-rule-tension-precedence-resolver-rewrites-conflicting-prescriptions", () => {

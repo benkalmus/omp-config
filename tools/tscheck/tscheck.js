@@ -1966,32 +1966,58 @@ function collectTsMemberStatusFields(members) {
   return out;
 }
 
-function toTsProdTypeEntry(node, sf, file) {
-  if (ts.isClassDeclaration(node) && node.name) {
-    const methods = node.members.filter((m) => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)).map((m) => m.name.text).sort();
-    const statusFields = collectTsMemberStatusFields(node.members);
-    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-    return { file, line, name: node.name.text, exported: tsHasExportModifier(node), fields: collectClassFieldNames(node).size, methods, ...(statusFields.length > 0 ? { statusFields } : {}) };
+function collectUnitTsInterfaceMethods(unitMods) {
+  const ifaces = new Map();
+  for (const mod of unitMods) {
+    for (const stmt of mod.sourceFile.statements) {
+      if (!ts.isInterfaceDeclaration(stmt)) continue;
+      const methods = stmt.members.filter((m) => ts.isMethodSignature(m) && ts.isIdentifier(m.name)).map((m) => m.name.text);
+      if (methods.length > 0) ifaces.set(stmt.name.text, methods);
+    }
   }
-  if (ts.isInterfaceDeclaration(node)) {
-    const methods = node.members.filter((m) => ts.isMethodSignature(m) && ts.isIdentifier(m.name)).map((m) => m.name.text).sort();
-    const fields = node.members.filter((m) => ts.isPropertySignature(m)).length;
-    const statusFields = collectTsMemberStatusFields(node.members);
-    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-    return { file, line, name: node.name.text, exported: tsHasExportModifier(node), fields, methods, ...(statusFields.length > 0 ? { statusFields } : {}) };
+  return ifaces;
+}
+
+function collectTsClassBases(node, methodSet, ifaces) {
+  const bases = new Set();
+  for (const hc of node.heritageClauses || []) {
+    const prefix = hc.token === ts.SyntaxKind.ImplementsKeyword ? "iface:" : "";
+    for (const t of hc.types) {
+      if (ts.isIdentifier(t.expression)) bases.add(`${prefix}${t.expression.text}`);
+    }
   }
-  return null;
+  for (const [iname, req] of ifaces) {
+    if (req.every((m) => methodSet.has(m))) bases.add(`iface:${iname}`);
+  }
+  return [...bases].sort();
+}
+
+function toTsProdTypeEntry(node, sf, file, ifaces) {
+  if (!ts.isClassDeclaration(node) || !node.name) return null;
+  const methods = node.members.filter((m) => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)).map((m) => m.name.text).sort();
+  const statusFields = collectTsMemberStatusFields(node.members);
+  const bases = collectTsClassBases(node, new Set(methods), ifaces);
+  const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  return {
+    file,
+    line,
+    name: node.name.text,
+    exported: tsHasExportModifier(node),
+    fields: collectClassFieldNames(node).size,
+    methods,
+    ...(statusFields.length > 0 ? { statusFields } : {}),
+    ...(bases.length > 0 ? { bases } : {}),
+  };
 }
 
 function collectUnitProdTypes(modules, unit, unitPrefix, stripUnit) {
+  const unitMods = modules.filter((mod) => !mod.isTest && (unit === "." || mod.relFile === unit || mod.relFile.startsWith(unitPrefix)));
+  const ifaces = collectUnitTsInterfaceMethods(unitMods);
   const out = [];
-  for (const mod of modules) {
-    if (mod.isTest) continue;
-    const inUnit = unit === "." || mod.relFile === unit || mod.relFile.startsWith(unitPrefix);
-    if (!inUnit) continue;
+  for (const mod of unitMods) {
     const file = stripUnit(mod.relFile);
     for (const stmt of mod.sourceFile.statements) {
-      const entry = toTsProdTypeEntry(stmt, mod.sourceFile, file);
+      const entry = toTsProdTypeEntry(stmt, mod.sourceFile, file, ifaces);
       if (entry) out.push(entry);
     }
   }

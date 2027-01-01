@@ -72,6 +72,7 @@ type ProdType struct {
 	Fields       int      `json:"fields"`
 	Methods      []string `json:"methods,omitempty"`
 	StatusFields []string `json:"status_fields,omitempty"`
+	Bases        []string `json:"bases,omitempty"`
 }
 
 type Report struct {

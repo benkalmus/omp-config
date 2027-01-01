@@ -2350,3 +2350,140 @@ test("cross-language-prod-types-and-unpack-return-bag-conformance", async () => 
 		}
 	}
 });
+
+test("polymorphic-interfaces-protocols-inheritance-and-sorters-never-trigger-parallel-method-structs", async () => {
+	const cases = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			files: {
+				"store.go": [
+					"package p",
+					"type store interface { get() int; put(v int) }",
+					"type memStore struct { v int }",
+					"func (m *memStore) get() int { return m.v }",
+					"func (m *memStore) put(v int) { m.v = v }",
+					"type diskStore struct { path string; cached int }",
+					"func (d *diskStore) get() int { return len(d.path) + d.cached }",
+					"func (d *diskStore) put(v int) { d.cached = v }",
+					"type byScore []int",
+					"func (s byScore) Len() int { return len(s) }",
+					"func (s byScore) Less(i, j int) bool { return s[i] < s[j] }",
+					"func (s byScore) Swap(i, j int) { s[i], s[j] = s[j], s[i] }",
+					"type byRank []int",
+					"func (r byRank) Len() int { return len(r) }",
+					"func (r byRank) Less(i, j int) bool { return r[i] > r[j] }",
+					"func (r byRank) Swap(i, j int) { r[i], r[j] = r[j], r[i] }",
+					"func Use(v int) int {",
+					"\tvar a store = &memStore{}",
+					"\tvar b store = &diskStore{path: \"x\"}",
+					"\ta.put(v); b.put(v)",
+					"\treturn a.get() + b.get()",
+					"}",
+				].join("\n"),
+			},
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			files: {
+				"store.py": [
+					"from typing import Protocol",
+					"",
+					"class _Store(Protocol):",
+					"    def fetch(self) -> int: ...",
+					"    def save(self, v: int) -> None: ...",
+					"",
+					"class _MemStore:",
+					"    v: int",
+					"    def __init__(self) -> None: self.v = 0",
+					"    def fetch(self) -> int: return self.v",
+					"    def save(self, v: int) -> None: self.v = v",
+					"",
+					"class _DiskStore:",
+					"    path: str",
+					"    cached: int",
+					"    def __init__(self, path: str) -> None:",
+					"        self.path = path",
+					"        self.cached = 0",
+					"    def fetch(self) -> int: return len(self.path) + self.cached",
+					"    def save(self, v: int) -> None: self.cached = v",
+					"",
+					"class _BaseRunner:",
+					"    def step_a(self) -> int: return 1",
+					"    def step_b(self) -> int: return 2",
+					"",
+					"class _FastRunner(_BaseRunner):",
+					"    def step_a(self) -> int: return 10",
+					"    def step_b(self) -> int: return 20",
+					"",
+					"def use_all(v: int) -> int:",
+					"    a: _Store = _MemStore()",
+					"    b: _Store = _DiskStore('p')",
+					"    a.save(v); b.save(v)",
+					"    r = _FastRunner()",
+					"    return a.fetch() + b.fetch() + r.step_a() + r.step_b()",
+				].join("\n"),
+			},
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			files: {
+				"store.ts": [
+					"interface Store { fetch(): number; save(v: number): void; }",
+					"class MemStore implements Store {",
+					"\tv = 0;",
+					"\tfetch(): number { return this.v; }",
+					"\tsave(v: number): void { this.v = v; }",
+					"}",
+					"class DiskStore implements Store {",
+					"\tpath = 'x';",
+					"\tcached = 0;",
+					"\tfetch(): number { return this.path.length + this.cached; }",
+					"\tsave(v: number): void { this.cached = v; }",
+					"}",
+					"class BaseRunner {",
+					"\tstepA(): number { return 1; }",
+					"\tstepB(): number { return 2; }",
+					"}",
+					"class FastRunner extends BaseRunner {",
+					"\tstepA(): number { return 10; }",
+					"\tstepB(): number { return 20; }",
+					"}",
+					"export function useAll(v: number): number {",
+					"\tconst a: Store = new MemStore();",
+					"\tconst b: Store = new DiskStore();",
+					"\ta.save(v); b.save(v);",
+					"\tconst r = new FastRunner();",
+					"\treturn a.fetch() + b.fetch() + r.stepA() + r.stepB();",
+					"}",
+				].join("\n"),
+			},
+		},
+	];
+
+	for (const tc of cases) {
+		const dir = mkdtempSync(join(tmpdir(), `iter30-poly-${tc.id}-`));
+		try {
+			for (const [name, content] of Object.entries(tc.files)) writeFileSync(join(dir, name), content, "utf8");
+			const { pi } = makePi({
+				astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args),
+				shcheck: (args, cwd) => runCommand(cwd || dir, "shcheck", args),
+			});
+			const base = emptyQualityReport();
+			const rep = await tc.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir });
+			const delta = diffReports(base, rep);
+			const parHits = delta.added_rule_findings.filter(f => f.rule === "parallel-method-structs");
+			assert.deepEqual(
+				parHits,
+				[],
+				`${tc.id}: polymorphic types must not trigger parallel-method-structs, got ${JSON.stringify(parHits)}`,
+			);
+			const guardHits = guardViolations(base, rep, false).filter(v => v.includes("parallel-method-structs"));
+			assert.deepEqual(guardHits, [], `${tc.id}: guardViolations must not flag polymorphic types`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
