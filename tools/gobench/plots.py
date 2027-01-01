@@ -164,22 +164,36 @@ def _index_cells_and_runs(
     return cells_by_key, runs_by_key, opus_means
 
 
-def _select_full_suite_checkpoints(cells: list[dict[str, Any]]) -> list[str]:
+FAILED_STOP_MODES = frozenset({"committed_gate_fail", "timeout_broken_or_untested", "empty_no_edit"})
+
+
+def _is_failed_run(run: dict[str, Any]) -> bool:
+    return str(run["meta"].get("stop_mode") or "") in FAILED_STOP_MODES
+
+
+def _select_checkpoint_candidates(cells: list[dict[str, Any]]) -> list[str]:
     tasks_per_cand: dict[str, set[str]] = defaultdict(set)
-    arms_per_cand: dict[str, set[str]] = defaultdict(set)
+    max_n: dict[str, int] = defaultdict(int)
     for c in cells:
         if c["arm"] in CORE_ARMS and not c["is_holdout"]:
             cand = str(c["candidate"])
             tasks_per_cand[cand].add(str(c["task_id"]))
-            arms_per_cand[cand].add(str(c["arm"]))
-    multi = [c for c, tids in tasks_per_cand.items() if len(tids) >= 4 and len(arms_per_cand[c]) >= 2]
-    chosen = multi if multi else list(tasks_per_cand.keys())
-    return sorted(chosen, key=_cand_sort_key)
+            max_n[cand] = max(max_n[cand], int(c["n_runs"]))
+    chosen = [cand for cand, tids in tasks_per_cand.items() if max_n[cand] >= 2 or len(tids) >= 4]
+    return sorted(chosen if chosen else list(tasks_per_cand.keys()), key=_cand_sort_key)
 
 
 def _select_all_tuning_candidates(cells: list[dict[str, Any]]) -> list[str]:
     cands = {str(c["candidate"]) for c in cells if c["arm"] in CORE_ARMS and not c["is_holdout"]}
     return sorted(cands, key=_cand_sort_key)
+
+
+def _plot_rep_dot(ax: Any, x_pos: float, rep: dict[str, Any], marker: str, color: str) -> None:
+    y_val = float(rep["delivered_score"])
+    if _is_failed_run(rep):
+        ax.scatter([x_pos], [y_val], marker="x", s=34, color="#d62728", linewidths=1.6, alpha=0.85, zorder=5)
+        return
+    ax.scatter([x_pos], [y_val], marker=marker, s=15, color=color, alpha=0.35, zorder=3)
 
 
 def _plot_arm_series_with_gaps(
@@ -202,11 +216,10 @@ def _plot_arm_series_with_gaps(
         ys.append(mean_val)
         n_runs = int(cell["n_runs"])
         face = color if n_runs >= 2 else "white"
-        size = 46 if n_runs >= 2 else 30
+        size = 48 if n_runs >= 2 else 30
         ax.scatter([idx], [mean_val], marker=marker, s=size, facecolor=face, edgecolor=color, linewidths=1.4, zorder=4)
         for r_idx, rep in enumerate(runs_by_key.get((cand, arm, task_id), [])):
-            jitter = (r_idx - 1) * 0.08
-            ax.scatter([idx + jitter], [rep["delivered_score"]], marker=marker, s=14, color=color, alpha=0.32, zorder=3)
+            _plot_rep_dot(ax, idx + (r_idx - 1) * 0.10, rep, marker, color)
     ax.plot(xs, ys, color=color, marker=marker, markersize=5.5, linewidth=1.8, alpha=0.85, label=label, zorder=2)
 
 
@@ -219,66 +232,57 @@ def _checkpoint_xtick_labels(cands: list[str], cells: list[dict[str, Any]]) -> l
     return [f"{_short_cand_label(c)}\n(N={max_n[c]})" for c in cands]
 
 
-def plot_checkpoint_progress(report: dict[str, Any], out_dir: Path) -> Path:
+def _render_stacked_history_figure(
+    report: dict[str, Any],
+    cands: list[str],
+    x_labels: list[str],
+    titles: tuple[str, str],
+    out_path: Path,
+) -> Path:
     plt = _load_pyplot()
-    cells = report.get("cells") or []
-    cands = _select_full_suite_checkpoints(cells)
     cells_by_key, runs_by_key, opus_means = _index_cells_and_runs(report)
-    x_labels = _checkpoint_xtick_labels(cands, cells)
-
-    fig, axes = plt.subplots(1, 4, figsize=(18, 5.4), sharey=True, constrained_layout=True)
-    for idx, (ax, tid) in enumerate(zip(axes, TUNING_TASK_ORDER, strict=False)):
-        for arm in CORE_ARMS:
-            _plot_arm_series_with_gaps(ax, arm, tid, cands, cells_by_key, runs_by_key)
-        if tid in opus_means:
-            ax.axhline(opus_means[tid], color="#1b9e77", linestyle="--", linewidth=1.5, label="Opus (high) ref")
-        ax.set_ylim(-4, 104)
-        ax.set_xticks(range(len(cands)))
-        ax.set_xticklabels(x_labels, fontsize=8)
-        ylabel = "Final Score (0–100, penalizes missed commits)" if idx == 0 else ""
-        _style_axis(ax, _task_label(tid), ylabel=ylabel, xlabel="Full-Suite Checkpoint Version")
-
-    handles, labels = axes[0].get_legend_handles_labels()
-    fig.suptitle(
-        "Progress Across Multi-Model Full-Suite Checkpoints (Solid Marker = N>=2, White Center = N=1)",
-        fontsize=12.5,
-        fontweight="bold",
-        y=1.05,
-    )
-    if handles:
-        fig.legend(handles, labels, loc="upper center", ncol=4, frameon=True, fontsize=9.5, bbox_to_anchor=(0.5, -0.02))
-    return _save_and_close(fig, out_dir / "01_checkpoint_progress.png")
-
-
-def plot_all_versions_history(report: dict[str, Any], out_dir: Path) -> Path:
-    plt = _load_pyplot()
-    cells = report.get("cells") or []
-    cands = _select_all_tuning_candidates(cells)
-    cells_by_key, runs_by_key, opus_means = _index_cells_and_runs(report)
-    x_labels = [_short_cand_label(c) for c in cands]
-
-    fig, axes = plt.subplots(4, 1, figsize=(18.5, 11.5), sharex=True, constrained_layout=True)
+    fig, axes = plt.subplots(4, 1, figsize=(18.5, 11.2), sharex=True, constrained_layout=True)
+    rot = 0 if len(cands) <= 26 else 35
+    align = "center" if rot == 0 else "right"
     for ax, tid in zip(axes, TUNING_TASK_ORDER, strict=False):
         for arm in CORE_ARMS:
             _plot_arm_series_with_gaps(ax, arm, tid, cands, cells_by_key, runs_by_key)
         if tid in opus_means:
             ax.axhline(opus_means[tid], color="#1b9e77", linestyle="--", linewidth=1.4, label="Opus (high) ref")
-        ax.set_ylim(-4, 104)
+        ax.set_ylim(-5, 104)
         ax.set_xticks(range(len(cands)))
-        ax.set_xticklabels(x_labels, rotation=35, ha="right", fontsize=8)
+        ax.set_xticklabels(x_labels, rotation=rot, ha=align, fontsize=8)
         _style_axis(ax, _task_label(tid), ylabel="Final Score (0–100)")
 
-    axes[-1].set_xlabel("All Tested Harness Versions (Blank Gaps = Version Not Tested on That Task)", fontsize=10)
+    axes[0].scatter([], [], marker="x", s=42, color="#d62728", linewidths=1.8, label="Failed / broken run (red ×)")
+    axes[-1].set_xlabel(titles[1], fontsize=10)
     handles, labels = axes[0].get_legend_handles_labels()
-    fig.suptitle(
-        "Complete History Across All Tested Versions (Solid Marker = Multi-Run Avg N>=2, White Center = Single Run N=1)",
-        fontsize=12.5,
-        fontweight="bold",
-        y=1.02,
-    )
+    fig.suptitle(titles[0], fontsize=12.5, fontweight="bold", y=1.02)
     if handles:
-        fig.legend(handles, labels, loc="upper center", ncol=4, frameon=True, fontsize=9.5, bbox_to_anchor=(0.5, -0.01))
-    return _save_and_close(fig, out_dir / "02_all_versions_history.png")
+        fig.legend(handles, labels, loc="upper center", ncol=5, frameon=True, fontsize=9.5, bbox_to_anchor=(0.5, -0.01))
+    return _save_and_close(fig, out_path)
+
+
+def plot_checkpoint_progress(report: dict[str, Any], out_dir: Path) -> Path:
+    cells = report.get("cells") or []
+    cands = _select_checkpoint_candidates(cells)
+    x_labels = _checkpoint_xtick_labels(cands, cells)
+    titles = (
+        "Progress Across All Replicated (N>=2) & Full-Suite Checkpoints (Solid = N>=2, White Center = N=1, Red × = Failed Run)",
+        "Checkpoint Harness Version (Blank Gaps = Model Not Tested on That Task at That Version)",
+    )
+    return _render_stacked_history_figure(report, cands, x_labels, titles, out_dir / "01_checkpoint_progress.png")
+
+
+def plot_all_versions_history(report: dict[str, Any], out_dir: Path) -> Path:
+    cells = report.get("cells") or []
+    cands = _select_all_tuning_candidates(cells)
+    x_labels = [_short_cand_label(c) for c in cands]
+    titles = (
+        "Complete History Across All Tested Versions (Solid = Multi-Run Avg N>=2, White Center = N=1, Red × = Failed Run)",
+        "All Tested Harness Versions (Blank Gaps = Version Not Tested on That Task)",
+    )
+    return _render_stacked_history_figure(report, cands, x_labels, titles, out_dir / "02_all_versions_history.png")
 
 
 def _draw_disk_vs_final_bars(
@@ -338,17 +342,12 @@ def plot_code_on_disk_vs_final_score(report: dict[str, Any], out_dir: Path) -> P
     return _save_and_close(fig, out_dir / "03_code_on_disk_vs_final_score.png")
 
 
-def _is_passing_eval_run(run: dict[str, Any]) -> bool:
-    sig = run.get("committed_signals") or run.get("worktree_signals")
-    return sig is not None and float(sig.get("gate_readiness") or 0.0) >= 60.0
-
-
 def _focus_and_opus_runs(report: dict[str, Any]) -> list[dict[str, Any]]:
     focus = report.get("focus_candidate")
     return [
         r
         for r in (report.get("runs") or [])
-        if (r["meta"]["candidate"] == focus or r["meta"]["arm"] == "opus-high") and _is_passing_eval_run(r)
+        if r["meta"]["candidate"] == focus or (r["meta"]["arm"] == "opus-high" and r["meta"]["complete"])
     ]
 
 
@@ -367,7 +366,41 @@ def _raw_metric_lookup(run: dict[str, Any], metric_key: str) -> Any:
 
 def _extract_panel_metric(run: dict[str, Any], metric_key: str) -> float | None:
     val = _raw_metric_lookup(run, metric_key)
-    return float(val) if isinstance(val, (int, float)) else None
+    if isinstance(val, (int, float)):
+        return float(val)
+    return 0.0 if _is_failed_run(run) else None
+
+
+def _draw_single_metric_point(ax: Any, x_pos: float, y_val: float, run: dict[str, Any], color: str, marker: str) -> None:
+    if _is_failed_run(run):
+        ax.scatter([x_pos], [y_val], marker=marker, s=56, facecolor="white", edgecolor=color, linewidths=1.1, alpha=0.55, zorder=4)
+        ax.scatter([x_pos], [y_val], marker="x", s=58, color="#d62728", linewidths=2.1, zorder=5)
+        return
+    face = color if bool(run["meta"].get("complete")) else "white"
+    ax.scatter([x_pos], [y_val], marker=marker, s=52, facecolor=face, edgecolor=color, linewidths=1.5, alpha=0.88, zorder=4)
+
+
+def _plot_arm_task_points(
+    ax: Any,
+    runs: list[dict[str, Any]],
+    t_idx: dict[str, int],
+    arm: str,
+    offset: float,
+    metric_key: str,
+) -> None:
+    color, marker, label = _arm_style(arm)
+    ax.scatter([], [], marker=marker, s=52, color=color, label=label)
+    seen_per_task: dict[str, int] = defaultdict(int)
+    for r in runs:
+        tid = str(r["meta"]["task_id"])
+        if r["meta"]["arm"] != arm or tid not in t_idx:
+            continue
+        val = _extract_panel_metric(r, metric_key)
+        if val is None:
+            continue
+        rep_jitter = (seen_per_task[tid] - 1) * 0.032
+        seen_per_task[tid] += 1
+        _draw_single_metric_point(ax, t_idx[tid] + offset + rep_jitter, val, r, color, marker)
 
 
 def _scatter_task_metric_panel(
@@ -378,52 +411,51 @@ def _scatter_task_metric_panel(
     spec: tuple[str, str, str],
 ) -> None:
     metric_key, title, ylabel = spec
-    width = 0.68 / max(1, len(arms))
+    width = 0.62 / max(1, len(arms))
     t_idx = {tid: i for i, tid in enumerate(tasks)}
     for a_i, arm in enumerate(arms):
-        color, marker, label = _arm_style(arm)
         offset = (a_i - (len(arms) - 1) / 2.0) * width
-        pts = [
-            (t_idx[str(r["meta"]["task_id"])] + offset, val)
-            for r in runs
-            if r["meta"]["arm"] == arm and str(r["meta"]["task_id"]) in t_idx
-            if (val := _extract_panel_metric(r, metric_key)) is not None
-        ]
-        if pts:
-            xs, ys = zip(*pts, strict=False)
-            ax.scatter(xs, ys, color=color, marker=marker, s=44, alpha=0.82, label=label)
+        _plot_arm_task_points(ax, runs, t_idx, arm, offset, metric_key)
     ax.set_xticks(range(len(tasks)))
-    ax.set_xticklabels([_task_label(t) for t in tasks], rotation=20, ha="right", fontsize=8.5)
+    ax.set_xticklabels([_task_label(t) for t in tasks], fontsize=9.5)
     ax.axhline(0.0, color="#888888", linestyle=":", linewidth=0.9)
     _style_axis(ax, title, ylabel=ylabel)
 
 
+def _antislicing_coords(run: dict[str, Any]) -> tuple[float, float] | None:
+    delta = run.get("raw_delta")
+    if delta is not None:
+        return -float(delta["total_cognitive"]), float(delta["total_cyclomatic"])
+    return (0.0, 0.0) if _is_failed_run(run) else None
+
+
 def _plot_antislicing_panel(ax: Any, runs: list[dict[str, Any]], arms: tuple[str, ...]) -> None:
-    for arm in arms:
-        color, marker, label = _arm_style(arm)
-        xs: list[float] = []
-        ys: list[float] = []
-        for r in runs:
-            delta = r.get("raw_delta")
-            if r["meta"]["arm"] == arm and r["meta"]["mode"] == "refactor" and delta is not None:
-                xs.append(-float(delta["total_cognitive"]))
-                ys.append(float(delta["total_cyclomatic"]))
-        if xs:
-            ax.scatter(xs, ys, color=color, marker=marker, s=46, alpha=0.82, label=label)
-    ax.plot([0, 60], [0, 21], color="#666666", linestyle="--", linewidth=1.1, label="Target max (0.35 branches/cog)")
-    ax.legend(loc="upper left", fontsize=8, frameon=True)
+    allowed = set(arms)
+    for r in runs:
+        arm = str(r["meta"]["arm"])
+        if arm not in allowed or r["meta"]["mode"] != "refactor":
+            continue
+        coords = _antislicing_coords(r)
+        if coords is not None:
+            color, marker, _ = _arm_style(arm)
+            _draw_single_metric_point(ax, coords[0], coords[1], r, color, marker)
+    ax.plot([0, 60], [0, 21], color="#666666", linestyle="--", linewidth=1.2, label="Target max (0.35 branches per cognitive pt)")
+    ax.legend(loc="upper left", fontsize=8.5, frameon=True)
     _style_axis(
         ax,
-        "Refactor Anti-Slicing Check (Bottom-Right = Best)",
+        "Refactor Anti-Slicing Scatter (Bottom-Right = Deepest Cleanup w/ Fewest Extra Branches)",
         ylabel="Extra Branches Added (Δ Cyclomatic)",
         xlabel="Complexity Removed (-Δ Cognitive)",
     )
 
 
-def _finish_three_panel_row(fig: Any, ax_first: Any, out_path: Path) -> Path:
+def _finish_stacked_metric_figure(fig: Any, ax_first: Any, suptitle: str, out_path: Path) -> Path:
+    ax_first.scatter([], [], marker="o", s=46, facecolor="white", edgecolor="#444444", linewidths=1.5, label="White center = Uncommitted")
+    ax_first.scatter([], [], marker="x", s=58, color="#d62728", linewidths=2.0, label="Red × = Failed / broken run")
     handles, labels = ax_first.get_legend_handles_labels()
+    fig.suptitle(suptitle, fontsize=12.5, fontweight="bold", y=1.02)
     if handles:
-        fig.legend(handles, labels, loc="upper center", ncol=4, frameon=True, fontsize=9.5, bbox_to_anchor=(0.5, -0.03))
+        fig.legend(handles, labels, loc="upper center", ncol=6, frameon=True, fontsize=9, bbox_to_anchor=(0.5, -0.01))
     return _save_and_close(fig, out_path)
 
 
@@ -431,38 +463,48 @@ def plot_complexity_and_branch_cuts(report: dict[str, Any], out_dir: Path) -> Pa
     plt = _load_pyplot()
     runs = _focus_and_opus_runs(report)
     arms = ("opus-high", "haiku-med", "terra-med", "luna-high")
-    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(18, 5.4), constrained_layout=True)
+    fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(18.0, 10.4), constrained_layout=True)
     _scatter_task_metric_panel(
         ax1,
         runs,
         ("a1", "a2", "a4"),
         arms,
-        ("neg_cognitive", "Refactor Complexity Removed (Higher = Deeper Cleanup)", "Cognitive Complexity Removed (-Δ)"),
+        ("neg_cognitive", "Refactor Complexity Removed (Higher = Deeper Cleanup)", "Cognitive Removed (-Δ)"),
     )
     _scatter_task_metric_panel(
         ax2,
         runs,
         ALL_TASK_ORDER,
         arms,
-        ("total_cyclomatic", "Extra Branches Added (Lower = Less Helper Slicing)", "Cyclomatic Branches Added (Δ)"),
+        ("total_cyclomatic", "Extra Branches Added Across All Tasks (Lower = Less Helper Slicing)", "Branches Added (Δ)"),
     )
     _plot_antislicing_panel(ax3, runs, arms)
-    return _finish_three_panel_row(fig, ax1, out_dir / "04_complexity_and_branch_cuts.png")
+    return _finish_stacked_metric_figure(
+        fig,
+        ax1,
+        "Complexity Reduction & Anti-Slicing Across Tasks (Every Run Shown; Red × = Failed Run)",
+        out_dir / "04_complexity_and_branch_cuts.png",
+    )
 
 
 def plot_test_coverage_and_lean_tests(report: dict[str, Any], out_dir: Path) -> Path:
     plt = _load_pyplot()
     runs = _focus_and_opus_runs(report)
     arms = ("opus-high", "haiku-med", "terra-med", "luna-high")
-    fig, axes = plt.subplots(1, 3, figsize=(18, 5.4), constrained_layout=True)
+    fig, axes = plt.subplots(3, 1, figsize=(18.0, 10.2), sharex=True, constrained_layout=True)
     specs = (
-        ("cog2_cov_pct", "Changed Non-Trivial Code Covered by Tests (%)", "Patch Block Coverage % (cog >= 2)"),
-        ("tloc_per_covered_block", "Test Lines Added per Covered Code Block (Lower = Leaner)", "Added Test Lines / Covered Block"),
-        ("advisory_count", "Duplicate-Code Warnings Left at Commit (Lower = Cleaner)", "Remaining Advisory Count"),
+        ("cog2_cov_pct", "Changed Non-Trivial Code Covered by Tests (%)", "Coverage % (cog >= 2)"),
+        ("tloc_per_covered_block", "Test Lines Added per Covered Code Block (Lower = Leaner Tests)", "Test Lines / Block"),
+        ("advisory_count", "Duplicate-Code Warnings Left at End of Run (Lower = Cleaner)", "Remaining Warnings"),
     )
     for ax, spec in zip(axes, specs, strict=False):
         _scatter_task_metric_panel(ax, runs, ALL_TASK_ORDER, arms, spec)
-    return _finish_three_panel_row(fig, axes[0], out_dir / "05_test_coverage_and_lean_tests.png")
+    return _finish_stacked_metric_figure(
+        fig,
+        axes[0],
+        "Test Coverage, Test Leaness & Duplicate-Code Warnings (Every Run Shown; Red × = Failed Run)",
+        out_dir / "05_test_coverage_and_lean_tests.png",
+    )
 
 
 def _draw_stacked_barh(
