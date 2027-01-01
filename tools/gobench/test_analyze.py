@@ -463,7 +463,20 @@ class TestGobenchAnalyzeAndPlots(unittest.TestCase):
             self.assertEqual(by_rk["iter39__haiku-med__a4__r2"].ab_margin, -14.0)
             self.assertEqual(len(dataset.onnx_unique_decisions), 1)
             self.assertEqual(dataset.onnx_unique_decisions[0].cache_hits, 2)
-            self.assertEqual(len(figs), 6)
+            self.assertEqual(len(figs), 10)
+            expected_names = {
+                "01_checkpoint_progress.png",
+                "02_all_versions_history.png",
+                "03_code_on_disk_vs_final_score.png",
+                "04_complexity_and_branch_cuts.png",
+                "05_test_coverage_and_lean_tests.png",
+                "06_where_runs_spent_time.png",
+                "07_how_runs_ended.png",
+                "08_guard_fixes_and_rule_chains.png",
+                "09_head_to_head_vs_opus.png",
+                "10_thinking_effort_and_dup_filter.png",
+            }
+            self.assertEqual({fp.name for fp in figs}, expected_names)
             for fp in figs:
                 self.assertTrue(fp.exists())
                 self.assertGreater(fp.stat().st_size, 4000)
