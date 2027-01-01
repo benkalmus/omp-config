@@ -12,7 +12,8 @@ export const READ_LINES_IMPL_LIMIT = 1800;
 export const UNVERIFIED_EDIT_STREAK_LIMIT = 16;
 export const MULTI_FILE_EDIT_STREAK_LIMIT = 12;
 export const UNTESTED_MULTI_FILE_CALL_LIMIT = 45;
-export const POST_GREEN_COMMIT_MIN_CALLS = 55;
+export const POST_GREEN_COMMIT_MIN_CALLS = 35;
+const POST_GREEN_COOLDOWN_CALLS = 10;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
@@ -118,25 +119,29 @@ function resetReadStreak(state: GuardState): void {
 }
 
 interface DriftTracker {
-	totalCalls: number;
+	postEditCalls: number;
 	callsSinceTest: number;
+	callsSinceGreenNudge: number;
 	editedFiles: Set<string>;
 	hasCommitted: boolean;
-	postGreenNudged: boolean;
 }
 
 const driftByState = new WeakMap<GuardState, DriftTracker>();
 
+function newDriftTracker(): DriftTracker {
+	return {
+		postEditCalls: 0,
+		callsSinceTest: 0,
+		callsSinceGreenNudge: POST_GREEN_COOLDOWN_CALLS,
+		editedFiles: new Set(),
+		hasCommitted: false,
+	};
+}
+
 function getDriftTracker(state: GuardState): DriftTracker {
 	let tracker = driftByState.get(state);
 	if (!tracker) {
-		tracker = {
-			totalCalls: 0,
-			callsSinceTest: 0,
-			editedFiles: new Set(),
-			hasCommitted: false,
-			postGreenNudged: false,
-		};
+		tracker = newDriftTracker();
 		driftByState.set(state, tracker);
 	}
 	return tracker;
@@ -152,13 +157,7 @@ function resetRunState(state: GuardState): void {
 	state.hasEdited = false;
 	state.editStreak = 0;
 	state.editedFiles.clear();
-	driftByState.set(state, {
-		totalCalls: 0,
-		callsSinceTest: 0,
-		editedFiles: new Set(),
-		hasCommitted: false,
-		postGreenNudged: false,
-	});
+	driftByState.set(state, newDriftTracker());
 }
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
@@ -320,10 +319,13 @@ function isGreenTestSuiteRun(observation: ToolObservation, normalized: string): 
 	return !matchesToolCommand(observation.toolName, observation.input, COMPILE_ONLY_TEST_RE);
 }
 
-function recordDriftObservation(tracker: DriftTracker, observation: ToolObservation): void {
-	tracker.totalCalls += 1;
+function recordDriftObservation(state: GuardState, tracker: DriftTracker, observation: ToolObservation): void {
 	if (!observation.isError && MUTATING_FILE_TOOLS[observation.toolName]) {
 		for (const p of editedCodePathsOf(observation.input)) tracker.editedFiles.add(p);
+	}
+	if (state.hasEdited) {
+		tracker.postEditCalls += 1;
+		tracker.callsSinceGreenNudge += 1;
 	}
 }
 
@@ -333,10 +335,13 @@ function evaluatePostGreenCommitNudge(
 	normalized: string,
 ): string | undefined {
 	tracker.callsSinceTest = 0;
-	const eligible = !tracker.hasCommitted && !tracker.postGreenNudged && tracker.editedFiles.size >= 3;
-	if (!eligible || tracker.totalCalls < POST_GREEN_COMMIT_MIN_CALLS) return undefined;
-	if (!isGreenTestSuiteRun(observation, normalized)) return undefined;
-	tracker.postGreenNudged = true;
+	const eligible =
+		!tracker.hasCommitted &&
+		tracker.editedFiles.size >= 3 &&
+		tracker.postEditCalls >= POST_GREEN_COMMIT_MIN_CALLS &&
+		tracker.callsSinceGreenNudge >= POST_GREEN_COOLDOWN_CALLS;
+	if (!eligible || !isGreenTestSuiteRun(observation, normalized)) return undefined;
+	tracker.callsSinceGreenNudge = 0;
 	return `${GUARD_TAG} Test suite passed across ${tracker.editedFiles.size} edited files with 0 commits recorded yet. Once all requested task files/slices are complete and [astcheck-guard] FIX items are clear, create your atomic commit now before optional polishing (if a required task slice is still pending, finish it first; if you refine afterward, re-verify and git commit --amend --no-edit).`;
 }
 
@@ -346,7 +351,7 @@ function updateUntestedMultiFileDrift(
 	normalized: string,
 ): string | undefined {
 	const tracker = getDriftTracker(state);
-	recordDriftObservation(tracker, observation);
+	recordDriftObservation(state, tracker, observation);
 	if (!state.hasEdited) return undefined;
 	if (matchesToolCommand(observation.toolName, observation.input, COMMIT_CMD_RE)) {
 		tracker.callsSinceTest = 0;

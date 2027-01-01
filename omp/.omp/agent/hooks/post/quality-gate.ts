@@ -1974,12 +1974,16 @@ class PendingCommitCheck {
 			f => !isUnchangedInitialDirty(this.repoRoot, f, initial),
 		);
 		if (candidates.length === 0) return [];
-		const res = await pi
+		const diffRes = await pi
 			.exec("git", ["diff", "--name-only", "HEAD", "--", ...candidates], { cwd: this.repoRoot })
 			.catch(() => ({ code: 1, stdout: "", stderr: "" }));
-		if (res.code !== 0) return null;
-		if (!res.stdout.trim()) return [];
-		return res.stdout.trim().split("\n").map(s => s.trim()).filter(Boolean);
+		if (diffRes.code !== 0) return null;
+		const untrackedRes = await pi
+			.exec("git", ["ls-files", "--others", "--exclude-standard", "--", ...candidates], { cwd: this.repoRoot })
+			.catch(() => ({ code: 0, stdout: "", stderr: "" }));
+		const combined = `${diffRes.stdout}\n${untrackedRes.stdout}`;
+		const found = [...new Set(combined.split("\n").map(s => s.trim()).filter(Boolean))];
+		return found;
 	}
 
 	async formatOmittedOutcome(
@@ -1987,6 +1991,7 @@ class PendingCommitCheck {
 		afterSha: string,
 		omitted: string[],
 		dirtyState: DirtyExitState,
+		hasUI = true,
 	): Promise<string> {
 		const headCompile = await checkHeadGoCompile(pi, this.repoRoot, this.goPkgs);
 		const preview = omitted.slice(0, 5).join(", ") + (omitted.length > 5 ? ", ..." : "");
@@ -1996,13 +2001,19 @@ class PendingCommitCheck {
 			const warn = `${GATE_TAG} Partial commit detected on HEAD (${afterSha.slice(0, 10)}): uncommitted hunks remain in ${omitted.length} session-edited code file(s) (${preview}); HEAD fails to compile:\n${formatFindings(headCompile)}\nInclude or stage only your omitted hunks and amend HEAD, then re-verify before finishing.`;
 			return this.withAdvisory(warn);
 		}
+		if (!hasUI) {
+			dirtyState.commitBlockedOrPaused = true;
+			dirtyState.lastBlockHard = false;
+			const headlessWarn = `${GATE_TAG} Incomplete commit on HEAD (${afterSha.slice(0, 10)}): ${omitted.length} session-created/edited code file(s) were omitted from the commit (${preview}). Include them and amend HEAD now (e.g. via commit.draft() or git add + git commit --amend --no-edit) so git status --short is clean before finishing.`;
+			return this.withAdvisory(headlessWarn);
+		}
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
 		const note = `${GATE_TAG} Note: uncommitted changes remain in ${omitted.length} code file(s) after commit on HEAD (${afterSha.slice(0, 10)}): ${preview} (keep separate if this is an intentional multi-commit split).`;
 		return this.withAdvisory(note);
 	}
 
-	async evaluate(pi: ExtensionAPI, dirtyState: DirtyExitState): Promise<string | undefined> {
+	async evaluate(pi: ExtensionAPI, dirtyState: DirtyExitState, hasUI = true): Promise<string | undefined> {
 		const afterSha = await resolveAdvancedHeadSha(pi, this.repoRoot, this.preCommitSha);
 		if (!afterSha) return this.advisoryBody || undefined;
 		const omitted = await this.listOmittedWorktreeFiles(pi, dirtyState);
@@ -2010,7 +2021,7 @@ class PendingCommitCheck {
 			return this.withAdvisory(`${GATE_TAG} Post-commit worktree diff check skipped (git diff failed).`);
 		}
 		if (omitted.length > 0) {
-			return this.formatOmittedOutcome(pi, afterSha, omitted, dirtyState);
+			return this.formatOmittedOutcome(pi, afterSha, omitted, dirtyState, hasUI);
 		}
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
@@ -2233,12 +2244,12 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, findings);
 	});
 
-	pi.on("tool_result", async event => {
+	pi.on("tool_result", async (event, ctx) => {
 		if (!pendingCommit || !isGitCommitCommand(event.toolName, event.input)) return;
 		const pending = pendingCommit;
 		pendingCommit = null;
 		if (event.isError) return;
-		const note = await pending.evaluate(pi, dirtyState);
+		const note = await pending.evaluate(pi, dirtyState, Boolean(ctx?.hasUI));
 		return note ? { additionalContext: note } : undefined;
 	});
 

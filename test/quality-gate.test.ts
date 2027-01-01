@@ -3059,3 +3059,56 @@ test("unchanged-retry-after-advisory-pause-never-double-pauses-when-late-advisor
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("headless-partial-commit-omitting-untracked-test-file-flags-incomplete-commit-and-arms-dirty-stop", async () => {
+	// Setup
+	const repo = initRepo({
+		"go.mod": "module example.com/untrackedtest\n\ngo 1.22\n",
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+	});
+	try {
+		const baseReport = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		const curReport = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const rep = dir.includes("quality-rev-") ? baseReport : curReport;
+				return { code: 0, stdout: JSON.stringify(rep), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const onStop = handlers.get("session_stop")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// Action: create untracked pkg/a_test.go + edit pkg/a.go, then commit ONLY pkg/a.go via d.only.
+		await onStart({}, headlessCtx);
+		writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		writeRepoFile(
+			repo,
+			"pkg/a_test.go",
+			'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 2 { t.Fatal() } }\n',
+		);
+		const commitEvent = { toolName: "eval", input: { code: 'await d.only("pkg/a.go"); await d.commit("feat: update Run")' } };
+		assert.equal(await onCall(commitEvent, headlessCtx), undefined);
+		gitRun(repo, ["add", "pkg/a.go"]);
+		gitRun(repo, ["commit", "-m", "feat: update Run"]);
+
+		const post = (await onResult({ ...commitEvent, isError: false }, headlessCtx)) as { additionalContext?: string };
+		const stopCont = (await onStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string };
+
+		// Assert
+		assert.match(post?.additionalContext ?? "", /Incomplete commit on HEAD/);
+		assert.match(post?.additionalContext ?? "", /pkg\/a_test\.go/);
+		assert.equal(stopCont?.continue, true);
+		assert.match(stopCont?.additionalContext ?? "", /pkg\/a_test\.go/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
