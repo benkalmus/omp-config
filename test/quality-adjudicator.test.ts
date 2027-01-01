@@ -384,6 +384,39 @@ test("adjudicator-broken-worker-exit-2-preserves-finding-and-logs-failure-withou
 	}
 });
 
+test("adjudicator-blank-span-keeps-finding-and-logs-skip", async () => {
+	const dir = makeTempWorkspace({
+		"a.go": "package p\n",
+		"b.go": "package p\n",
+	});
+	try {
+		const shadowLog = join(dir, "shadow-blank.jsonl");
+		const cfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress", shadowLogPath: shadowLog };
+		const finding = makeDupFinding({
+			spanA: { file: "a.go", startLine: 40, endLine: 60 },
+			spanB: { file: "b.go", startLine: 40, endLine: 60 },
+		});
+		const calls: ClientRequest[] = [];
+		const client = stubClient(() => {
+			throw new Error("blank span must not reach the client");
+		}, calls);
+		const out = await adjudicateNewFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			client,
+			cache: new AdjudicatorCache(),
+		});
+		assert.deepEqual(out, [finding]);
+		assert.equal(calls.length, 0);
+		const records = readFileSync(shadowLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+		assert.equal(records.length, 1);
+		assert.equal(records[0].wouldAction, "keep");
+		assert.equal(records[0].error, "empty-snippet");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 const liveSkipReason = adjudicatorUnavailableReason(defaultAdjudicatorConfig()) ?? false;
 
 test("adjudicator-live-int8-onnx-worker-roundtrip", { skip: liveSkipReason }, async () => {
@@ -471,7 +504,18 @@ test("adjudicator-disables-when-artifacts-missing", async () => {
 			snapshotDir: dir,
 			cache: new AdjudicatorCache(),
 		});
-		assert.deepEqual(untouched, [finding]);
+		assert.equal(untouched.length, 2);
+		assert.deepEqual(untouched[0], finding);
+		assert.equal(untouched[1].severity, "advisory");
+		assert.match(untouched[1].message, /adjudicator disabled: adjudicator model missing at/);
+		assert.ok(untouched[1].message.includes(emptyModelDir), "note names the missing model directory");
+
+		const repeated = await adjudicateNewFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			cache: new AdjudicatorCache(),
+		});
+		assert.deepEqual(repeated, [finding]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 		rmSync(emptyModelDir, { recursive: true, force: true });

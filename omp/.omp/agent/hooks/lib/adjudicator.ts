@@ -472,6 +472,8 @@ async function resolveVerdict(
 	const redactedA = redactCodeSecrets(rawA);
 	const redactedB = redactCodeSecrets(rawB);
 	const key = computeVerdictCacheKey(opts.config, ruleId, redactedA, redactedB);
+	// A blank span (out-of-range lines, changed file) must never reach the model: its verdict on empty input is a suppression.
+	if (!redactedA.trim() || !redactedB.trim()) return { ok: false, error: "empty-snippet", latencyMs: 0, key };
 	const hit = cache.get(key);
 	if (hit) return { ok: true, probs: hit.probabilities, latencyMs: hit.latencyMs, key, cached: true };
 
@@ -572,12 +574,37 @@ export function writeAdjudicatorModeConfig(repoDir: string, mode: AdjudicatorMod
 	return cfgPath;
 }
 
+const reportedAdjudicatorUnavailable = new Set<string>();
+
+function adjudicatorUnavailableFindings(addedFindings: RuleFinding[], cfg: AdjudicatorConfig): RuleFinding[] | null {
+	const reason = adjudicatorUnavailableReason(cfg);
+	if (!reason) return null;
+	if (reportedAdjudicatorUnavailable.has(reason)) return addedFindings;
+	reportedAdjudicatorUnavailable.add(reason);
+	return [...addedFindings, unavailableAdjudicatorNote(reason)];
+}
+
+function unavailableAdjudicatorNote(reason: string): RuleFinding {
+	return {
+		rule: "adjudicator",
+		file: ".",
+		line: 1,
+		source: "adjudicator:disabled",
+		severity: "advisory",
+		value: 0,
+		message: `adjudicator disabled: ${reason}`,
+	};
+}
+
 export async function adjudicateNewFindings(
 	addedFindings: RuleFinding[],
 	opts: AdjudicateOptions,
 ): Promise<RuleFinding[]> {
 	if (opts.config.mode === "off" || addedFindings.length === 0) return addedFindings;
-	if (!opts.client && adjudicatorUnavailableReason(opts.config)) return addedFindings;
+	if (!opts.client) {
+		const unavailable = adjudicatorUnavailableFindings(addedFindings, opts.config);
+		if (unavailable) return unavailable;
+	}
 	const client = opts.client ?? defaultClientFor(opts.config);
 	const cache = opts.cache ?? (opts.config.cachePath ? new AdjudicatorCache(opts.config.cachePath) : sharedDefaultCache);
 	const output: RuleFinding[] = [];
