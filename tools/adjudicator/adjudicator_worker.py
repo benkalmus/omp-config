@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_TEMPS = (1.0, 1.0, 1.0)
-MAX_SNIPPET_LINES = 60
+DEFAULT_MAX_LEN = 512
+MAX_SNIPPET_LINES = 44
+MAX_SNIPPET_CHARS = 1100
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,7 @@ class AdjudicatorRuntime:
     session: Any
     np_mod: Any
     temperatures: tuple[float, float, float]
+    max_length: int = DEFAULT_MAX_LEN
 
 
 def _default_model_dir() -> Path:
@@ -33,12 +36,67 @@ def _default_model_dir() -> Path:
     return Path.home() / ".cache" / "omp" / "adjudicator"
 
 
+def _window_snippet(snippet: str) -> str:
+    lines = [line for line in snippet.strip().splitlines() if line.strip()]
+    if len(lines) > MAX_SNIPPET_LINES:
+        head_n = int(MAX_SNIPPET_LINES * 0.65)
+        tail_n = MAX_SNIPPET_LINES - head_n
+        lines = [*lines[:head_n], "...", *lines[-tail_n:]]
+    text = "\n".join(lines)
+    if len(text) > MAX_SNIPPET_CHARS:
+        head_c = int(MAX_SNIPPET_CHARS * 0.65)
+        tail_c = MAX_SNIPPET_CHARS - head_c - 5
+        return f"{text[:head_c]}\n...\n{text[-tail_c:]}"
+    return text
+
+
 def format_pair_prompt(rule: str, snippet_a: str, snippet_b: str) -> str:
-    """Format code-only pair prompt without file paths or package metadata."""
+    """Format code-only pair prompt with balanced head+tail windows per snippet."""
     clean_rule = rule.strip() or "dup-code:similar-function"
-    lines_a = "\n".join(snippet_a.strip().splitlines()[:MAX_SNIPPET_LINES])
-    lines_b = "\n".join(snippet_b.strip().splitlines()[:MAX_SNIPPET_LINES])
-    return f"rule: {clean_rule}\n[A]\n{lines_a}\n[B]\n{lines_b}"
+    win_a = _window_snippet(snippet_a)
+    win_b = _window_snippet(snippet_b)
+    return f"rule: {clean_rule}\n[A]\n{win_a}\n[B]\n{win_b}"
+
+
+def _slice_token_ids(ids: list[int], budget: int) -> list[int]:
+    if len(ids) <= budget:
+        return ids
+    head = max(1, int(budget * 0.65))
+    tail = budget - head
+    if tail <= 0:
+        return ids[:head]
+    return [*ids[:head], *ids[-tail:]]
+
+
+def encode_balanced_pair(
+    tokenizer: Any,
+    rule: str,
+    snippet_a: str,
+    snippet_b: str,
+    max_length: int,
+) -> list[int]:
+    """Encode a snippet pair with per-side token budgets so [A] never truncates [B]."""
+    clean_rule = rule.strip() or "dup-code:similar-function"
+    specials = tokenizer.encode("", add_special_tokens=True).ids
+    bos_id = int(specials[0]) if specials else 0
+    eos_id = int(specials[-1]) if len(specials) > 1 else 2
+
+    head_ids = list(tokenizer.encode(f"rule: {clean_rule}\n[A]\n", add_special_tokens=False).ids)
+    sep_ids = list(tokenizer.encode("\n[B]\n", add_special_tokens=False).ids)
+    a_ids = list(tokenizer.encode(_window_snippet(snippet_a), add_special_tokens=False).ids)
+    b_ids = list(tokenizer.encode(_window_snippet(snippet_b), add_special_tokens=False).ids)
+
+    avail = max(4, max_length - 2 - len(head_ids) - len(sep_ids))
+    if len(a_ids) + len(b_ids) > avail:
+        half = avail // 2
+        if len(a_ids) <= half:
+            b_ids = _slice_token_ids(b_ids, avail - len(a_ids))
+        elif len(b_ids) <= half:
+            a_ids = _slice_token_ids(a_ids, avail - len(b_ids))
+        else:
+            a_ids = _slice_token_ids(a_ids, half)
+            b_ids = _slice_token_ids(b_ids, avail - half)
+    return [bos_id, *head_ids, *a_ids, *sep_ids, *b_ids, eos_id]
 
 
 def _load_calibration(model_dir: Path) -> tuple[int, tuple[float, float, float]]:
@@ -66,7 +124,8 @@ def load_runtime(model_dir: Path, threads: int = 4) -> AdjudicatorRuntime:
 
     max_len, temps = _load_calibration(model_dir)
     tokenizer = tok_mod.Tokenizer.from_file(str(tok_path))
-    tokenizer.enable_truncation(max_length=max_len)
+    tokenizer.no_truncation()
+    tokenizer.no_padding()
 
     opts = ort_mod.SessionOptions()
     opts.intra_op_num_threads = max(1, threads)
@@ -75,7 +134,13 @@ def load_runtime(model_dir: Path, threads: int = 4) -> AdjudicatorRuntime:
         sess_options=opts,
         providers=["CPUExecutionProvider"],
     )
-    return AdjudicatorRuntime(tokenizer=tokenizer, session=session, np_mod=np_mod, temperatures=temps)
+    return AdjudicatorRuntime(
+        tokenizer=tokenizer,
+        session=session,
+        np_mod=np_mod,
+        temperatures=temps,
+        max_length=max_len,
+    )
 
 
 def _sigmoid(val: float) -> float:
@@ -89,10 +154,9 @@ def _sigmoid(val: float) -> float:
 def score_pair(rt: AdjudicatorRuntime, rule: str, snippet_a: str, snippet_b: str) -> dict[str, float]:
     """Run calibrated 3-head CPU ONNX inference on one redacted snippet pair."""
     t0 = time.perf_counter()
-    prompt = format_pair_prompt(rule, snippet_a, snippet_b)
-    encoded = rt.tokenizer.encode(prompt)
-    ids = rt.np_mod.array([encoded.ids], dtype=rt.np_mod.int64)
-    mask = rt.np_mod.array([encoded.attention_mask], dtype=rt.np_mod.int64)
+    token_ids = encode_balanced_pair(rt.tokenizer, rule, snippet_a, snippet_b, rt.max_length)
+    ids = rt.np_mod.array([token_ids], dtype=rt.np_mod.int64)
+    mask = rt.np_mod.ones_like(ids, dtype=rt.np_mod.int64)
     logits = rt.session.run(["logits"], {"input_ids": ids, "attention_mask": mask})[0][0]
     probs = [_sigmoid(float(logits[i]) / max(0.05, rt.temperatures[i])) for i in range(3)]
     elapsed_ms = (time.perf_counter() - t0) * 1000.0

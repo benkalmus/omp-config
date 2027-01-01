@@ -646,17 +646,26 @@ test("diff-provenance-gate-preserves-newly-minted-pairs-while-suppressing-preexi
 			spanA: { file: "main.go", startLine: 4, endLine: 4 },
 			spanB: { file: "injected.go", startLine: 3, endLine: 3 },
 		});
-		const res3 = await adjudicateNewFindings([bothNewFuncs, bothNewSharedBlock], {
+		const newDupOfExisting = makeDupFinding({
+			file: "injected.go",
+			source: "astcheck:dup-code:similar-function",
+			severity: "advisory",
+			symbol: "pair:existingHelper|runInjected",
+			spanA: { file: "main.go", startLine: 4, endLine: 4 },
+			spanB: { file: "injected.go", startLine: 3, endLine: 3 },
+		});
+		const res3 = await adjudicateNewFindings([bothNewFuncs, newDupOfExisting, bothNewSharedBlock], {
 			config: cfg,
 			snapshotDir: dir,
 			client: highTpClient,
 			cache: new AdjudicatorCache(),
 			addedSymbols,
 		});
-		assert.equal(res3.length, 2);
+		assert.equal(res3.length, 3);
 		assert.equal(res3[0].severity, "error", "diff-minted high-confidence similar-function promotes to error");
-		assert.match(res3[0].message, /\[adjudicator:diff-duplicate-fn/);
-		assert.equal(res3[1].severity, "advisory", "shared-block stays advisory even at high logic score");
+		assert.equal(res3[1].severity, "error", "newly added function duplicating an existing sibling helper promotes to error");
+		assert.match(res3[1].message, /reuse existing sibling helper/);
+		assert.equal(res3[2].severity, "advisory", "shared-block stays advisory even at high logic score");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
