@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
+import { resolveDefaultModelDir, resolveWorkerScriptPath } from "../../omp/.omp/agent/hooks/lib/adjudicator-client.ts";
 import { writeAdjudicatorModeConfig } from "../../omp/.omp/agent/hooks/lib/adjudicator.ts";
 
 const VALID_MODES = new Set(["off", "shadow", "suppress"]);
@@ -28,13 +27,12 @@ function parseCliArgs(argv) {
 }
 
 function runSmokeTest() {
-	const here = dirname(fileURLToPath(import.meta.url));
-	const cacheDir = join(homedir(), ".cache", "omp", "adjudicator");
-	const pyBin = join(cacheDir, "venv", "bin", "python");
-	const worker = existsSync(join(cacheDir, "adjudicator_worker.py"))
-		? join(cacheDir, "adjudicator_worker.py")
-		: join(here, "adjudicator_worker.py");
-	const modelDir = existsSync(join(cacheDir, "adjudicator_int8.onnx")) ? cacheDir : join(here, "model");
+	const pyBin = process.env.OMP_ADJUDICATOR_PYTHON?.trim() || join(homedir(), ".cache", "omp", "adjudicator", "venv", "bin", "python");
+	const worker = resolveWorkerScriptPath();
+	if (!worker) {
+		throw new Error("Adjudicator worker script not found");
+	}
+	const modelDir = resolveDefaultModelDir();
 	const payload = JSON.stringify({
 		id: "smoke-1",
 		rule: "dup-code:similar-function",
@@ -49,7 +47,7 @@ function runSmokeTest() {
 	if (res.status !== 0) {
 		throw new Error(`Adjudicator smoke check failed (exit=${res.status}): ${res.stderr || res.stdout}`);
 	}
-	const line = (res.stdout || "").trim().split("\n")[0] ?? "";
+	const line = String(res.stdout ?? "").trim().split("\n")[0];
 	const parsed = JSON.parse(line);
 	const sameLogic = parsed.same_domain_logic ?? parsed.probabilities?.same_domain_logic;
 	if (typeof sameLogic !== "number") {

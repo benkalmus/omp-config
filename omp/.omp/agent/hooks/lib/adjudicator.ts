@@ -96,7 +96,7 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 function envAdjudicatorMode(): AdjudicatorMode {
 	const raw = process.env.OMP_ADJUDICATOR_MODE?.trim().toLowerCase();
 	if (raw === "shadow" || raw === "suppress" || raw === "off") return raw;
-	return "off";
+	return "suppress";
 }
 
 export function defaultAdjudicatorConfig(): AdjudicatorConfig {

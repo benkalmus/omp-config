@@ -86,11 +86,14 @@ function stubClient(
 	};
 }
 
-test("adjudicator-config-defaults-off-and-validates-bounds", () => {
+test("adjudicator-config-defaults-suppress-with-repo-overrides-and-validates-bounds", () => {
 	const parsed = parseReferenceConfig({});
-	assert.equal(parsed.adjudicator.mode, "off");
+	assert.equal(parsed.adjudicator.mode, "suppress");
 	assert.equal(parsed.adjudicator.provider, "onnx");
 	assert.equal(parsed.adjudicator.promoteAdvisories, false);
+
+	const repoDisabled = parseReferenceConfig({ adjudicator: { mode: "off" } });
+	assert.equal(repoDisabled.adjudicator.mode, "off");
 
 	const custom = parseReferenceConfig({
 		adjudicator: {
