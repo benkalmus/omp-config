@@ -20,7 +20,7 @@ const MUTATING_LSP_ACTIONS: Record<string, true> = {
 	move: true,
 };
 const SHELL_MUTATION_RE =
-	/\b(sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+(-a\s+)?(?!\/dev\/null\b)[^\s|]+|cat\s*<<|(cat|echo|printf)\b[^>]*>>?\s*(?!\/dev\/null\b)[^\s&|;]+|python3?\b[^\n]*(\.write_(text|bytes)\(|open\([^,)]+,\s*(?:mode\s*=\s*)?['"][wax])|gofmt\s+[^\n]*-w|gofumpt\s+[^\n]*-w|mv\s+|cp\s+|rm\s+|git\s+(checkout|reset|apply|commit)\b)/;
+	/\b(sed\s+-i|perl\s+-[a-zA-Z]*i|tee\s+(-a\s+)?(?!\/dev\/null\b)[^\s|]+|cat\s*<<|(cat|echo|printf)\b[^>\n;|]*>>?(?![=&])\s*(?!\/dev\/null\b)[^\s&|;]+|python3?\b[^\n]*(\.write_(text|bytes)\(|open\([^,)]+,\s*(?:mode\s*=\s*)?['"][wax])|gofmt\s+[^\n]*-w|gofumpt\s+[^\n]*-w|mv\s+|cp\s+|rm\s+|git\s+(checkout|reset|apply|commit)\b)/;
 const EVAL_MUTATION_RE = /\b(write\s*\(|Bun\.write\s*\(|write_text\s*\(|write_bytes\s*\(|open\([^,)]+,\s*(?:mode\s*=\s*)?['"][wax])/;
 
 interface GateState {

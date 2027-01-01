@@ -1,9 +1,13 @@
-import unittest
-
+import sys
 import tempfile
+import unittest
 from pathlib import Path
 
-from suite import aggregate_swapped_verdict, objective_facts_for_judge, read_run_diff
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.gobench.suite import aggregate_swapped_verdict, objective_facts_for_judge, read_run_diff
 
 
 class TestGoBenchSuite(unittest.TestCase):

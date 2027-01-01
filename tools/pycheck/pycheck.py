@@ -724,8 +724,10 @@ def build_report(corpus: Corpus, file_filter: str, dup_opts: _DupOpts = _DupOpts
     rule_findings = _collect_design_rule_findings(corpus, selected_set, dup_opts)
     summary = _build_summary(production_lines, outputs, single_use)
     test_functions = _collect_test_functions(corpus, selected_set)
+    prod_types = _py_collect_unit_prod_types(corpus)
     return {
         "summary": summary,
+        "prodTypes": prod_types,
         "functions": functions_out,
         "singleUse": single_use,
         "spacedSubtests": spaced_subtests,
@@ -829,7 +831,7 @@ def _py_record_call_evidence(
     params: list[tuple[int | None, str, str]],
     caller_params: set[str],
     lits: dict[tuple[str, str], set[str]],
-    local_bool: set[tuple[str, str]],
+    computed_bool: set[tuple[str, str]],
 ) -> None:
     for pos_idx, pname, kind in params:
         arg_node = _py_call_arg(call, pos_idx, pname)
@@ -839,10 +841,14 @@ def _py_record_call_evidence(
         lk = _py_literal_key(arg_node)
         if lk is not None:
             lits.setdefault(key, set()).add(lk)
-            if kind == "bool":
-                local_bool.add(key)
-        elif kind == "bool" and not (isinstance(arg_node, ast.Name) and arg_node.id in caller_params):
-            local_bool.add(key)
+            continue
+        if kind != "bool":
+            continue
+        root = arg_node
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not (isinstance(root, ast.Name) and (root.id in caller_params or root.id in ("self", "cls"))):
+            computed_bool.add(key)
 
 
 def _py_scan_mode_calls(
@@ -850,7 +856,7 @@ def _py_scan_mode_calls(
     targets: dict[str, tuple[str, int, list[tuple[int | None, str, str]], set[str]]],
 ) -> tuple[dict[tuple[str, str], set[str]], set[tuple[str, str]]]:
     lits: dict[tuple[str, str], set[str]] = {}
-    local_bool: set[tuple[str, str]] = set()
+    computed_bool: set[tuple[str, str]] = set()
     for _, tree in prod_trees:
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -858,15 +864,15 @@ def _py_scan_mode_calls(
             caller_params = {a.arg for a in fn.args.args} | {a.arg for a in fn.args.kwonlyargs}
             for sub in ast.walk(fn):
                 if isinstance(sub, ast.Call) and (cname := _py_callee_name(sub)) in targets:
-                    _py_record_call_evidence(sub, cname, targets[cname][2], caller_params, lits, local_bool)
-    return lits, local_bool
+                    _py_record_call_evidence(sub, cname, targets[cname][2], caller_params, lits, computed_bool)
+    return lits, computed_bool
 
 
 def _py_eval_mode_target(
     cname: str,
     entry: tuple[str, int, list[tuple[int | None, str, str]], set[str]],
     lits: dict[tuple[str, str], set[str]],
-    local_bool: set[tuple[str, str]],
+    computed_bool: set[tuple[str, str]],
 ) -> list[dict[str, object]]:
     rel, line, params, bvars = entry
     out: list[dict[str, object]] = []
@@ -874,10 +880,11 @@ def _py_eval_mode_target(
         if pname not in bvars:
             continue
         key = (cname, pname)
-        if len(lits.get(key, ())) >= 2:
-            out.append({"file": rel, "line": line, "rule": "mode-param", "message": f"{cname} branches on {kind} param {pname!r} called with split literals; split into focused helpers", "source": "pycheck:mode-param", "severity": "error"})
-        elif kind == "bool" and key in local_bool:
-            out.append({"file": rel, "line": line, "rule": "mode-param", "message": f"{cname} branches on bool mode param {pname!r} (caller-computed or literal); split into two focused helpers", "source": "pycheck:mode-param", "severity": "error"})
+        lit_count = len(lits.get(key, ()))
+        if lit_count >= 2 or (kind == "bool" and lit_count >= 1):
+            out.append({"file": rel, "line": line, "rule": "mode-param", "message": f"{cname} branches on {kind} param {pname!r} (literal call args); split into focused helpers", "source": "pycheck:mode-param", "severity": "error", "symbol": cname, "value": 1})
+        elif kind == "bool" and key in computed_bool:
+            out.append({"file": rel, "line": line, "rule": "mode-param", "message": f"{cname} branches on bool param {pname!r} (caller-computed); double-check whether two focused entrypoints are clearer than a boolean mode flag", "source": "pycheck:mode-param", "severity": "advisory", "symbol": cname, "value": 1})
     return out
 
 
@@ -969,7 +976,314 @@ def _py_ann_assign_fields(node: ast.ClassDef) -> list[tuple[str, ast.expr]]:
     ]
 
 
-def _py_eval_class_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict[str, set[str]]) -> dict[str, object] | None:
+_PY_PARAM_BAG_MIN_FIELDS = 4
+_PY_UNPACK_BAG_MIN_FIELDS = 3
+_PY_CONTAINER_TYPES = frozenset({
+    "list", "List", "set", "Set", "frozenset", "FrozenSet",
+    "dict", "Dict", "Sequence", "MutableSequence", "Mapping", "MutableMapping",
+    "Iterable", "Iterator", "Collection", "AbstractSet", "Generator",
+    "AsyncGenerator", "AsyncIterator", "AsyncIterable", "deque", "Deque",
+})
+_PY_EXEMPT_BAG_BASES = frozenset({
+    "Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "Protocol", "Exception", "BaseException",
+})
+
+
+def _py_init_self_fields(fn: ast.FunctionDef) -> set[str]:
+    fields: set[str] = set()
+    for sub in ast.walk(fn):
+        targets = sub.targets if isinstance(sub, ast.Assign) else ([sub.target] if isinstance(sub, ast.AnnAssign) else [])
+        for tgt in targets:
+            if attr := _py_self_attr_name(tgt):
+                fields.add(attr)
+    return fields
+
+
+def _py_class_all_fields(node: ast.ClassDef) -> set[str]:
+    fields = {name for name, _ in _py_ann_assign_fields(node)}
+    for item in node.body:
+        if isinstance(item, ast.FunctionDef) and item.name == "__init__":
+            fields.update(_py_init_self_fields(item))
+    return fields
+
+
+def _py_class_non_dunder_methods(node: ast.ClassDef) -> set[str]:
+    return {
+        item.name
+        for item in node.body
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not (item.name.startswith("__") and item.name.endswith("__"))
+    }
+
+
+def _py_fn_sig_type_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    names: set[str] = set()
+    args = node.args
+    all_args = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+    for extra in (args.vararg, args.kwarg):
+        if extra is not None:
+            all_args.append(extra)
+    for arg in all_args:
+        if arg.annotation is not None:
+            collect_annotation_names(arg.annotation, names)
+    if node.returns is not None:
+        collect_annotation_names(node.returns, names)
+    return names
+
+
+def _py_record_class_field_refs(node: ast.ClassDef, refs_by_owner: dict[str, set[str]]) -> None:
+    for _, ann in _py_ann_assign_fields(node):
+        names: set[str] = set()
+        collect_annotation_names(ann, names)
+        for name in names:
+            if name != node.name:
+                refs_by_owner.setdefault(name, set()).add(f"cls:{node.name}:{node.lineno}")
+
+
+def _py_collect_sig_type_refs(prod_trees: list[tuple[str, ast.AST]]) -> dict[str, set[str]]:
+    refs_by_owner: dict[str, set[str]] = {}
+    for _, tree in prod_trees:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for name in _py_fn_sig_type_names(node):
+                    refs_by_owner.setdefault(name, set()).add(f"fn:{node.name}:{node.lineno}")
+            elif isinstance(node, ast.ClassDef):
+                _py_record_class_field_refs(node, refs_by_owner)
+    return refs_by_owner
+
+
+def _py_walk_ext_calls(
+    node: ast.AST,
+    enclosing_cls: str,
+    classes_by_method: dict[str, list[str]],
+    out: dict[str, set[str]],
+) -> None:
+    if isinstance(node, ast.ClassDef):
+        for child in node.body:
+            _py_walk_ext_calls(child, node.name, classes_by_method, out)
+        return
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        for cname in classes_by_method.get(node.func.attr, ()):
+            if cname != enclosing_cls:
+                out.setdefault(cname, set()).add(node.func.attr)
+    for child in ast.iter_child_nodes(node):
+        _py_walk_ext_calls(child, enclosing_cls, classes_by_method, out)
+
+
+def _py_collect_ext_method_calls(
+    prod_trees: list[tuple[str, ast.AST]],
+    methods_by_class: dict[str, set[str]],
+) -> dict[str, set[str]]:
+    classes_by_method: dict[str, list[str]] = {}
+    for cname, mset in methods_by_class.items():
+        for mname in mset:
+            classes_by_method.setdefault(mname, []).append(cname)
+    out: dict[str, set[str]] = {}
+    for _, tree in prod_trees:
+        _py_walk_ext_calls(tree, "", classes_by_method, out)
+    return out
+
+
+def _py_scan_return_ann(
+    ann: ast.AST, in_container: bool, scalar_out: set[str], container_out: set[str]
+) -> None:
+    if isinstance(ann, ast.Name):
+        (container_out if in_container else scalar_out).add(ann.id)
+        return
+    if isinstance(ann, ast.Attribute):
+        (container_out if in_container else scalar_out).add(ann.attr)
+        return
+    if isinstance(ann, ast.Subscript):
+        nested = in_container or _py_base_name(ann.value) in _PY_CONTAINER_TYPES
+        _py_scan_return_ann(ann.slice, nested, scalar_out, container_out)
+        return
+    for child in ast.iter_child_nodes(ann):
+        _py_scan_return_ann(child, in_container, scalar_out, container_out)
+
+
+def _py_is_unpack_bag_class(node: ast.ClassDef, fields: int) -> bool:
+    if not _py_is_private_name(node.name) or node.name.endswith(("Options", "Config")):
+        return False
+    if fields < _PY_UNPACK_BAG_MIN_FIELDS or _py_class_non_dunder_methods(node):
+        return False
+    return not any(
+        _py_base_name(b) in _PY_EXEMPT_BAG_BASES or _py_base_name(b).endswith(("Enum", "Error", "Exception", "Protocol"))
+        for b in node.bases
+    )
+
+
+class _PyReturnBagIndex:
+    def __init__(self, prod_trees: list[tuple[str, ast.AST]]) -> None:
+        self.ctor_fns: dict[str, set[str]] = {}
+        self.scalar_ret_fns: dict[str, set[str]] = {}
+        self.disqualified: set[str] = set()
+        self.ref_files: dict[str, set[str]] = {}
+        for rel, tree in prod_trees:
+            self._scan_tree(rel, tree)
+
+    def _scan_tree(self, rel: str, tree: ast.AST) -> None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                self.ref_files.setdefault(node.id, set()).add(rel)
+            elif isinstance(node, ast.Attribute):
+                self.ref_files.setdefault(node.attr, set()).add(rel)
+            elif isinstance(node, ast.ClassDef):
+                self.ref_files.setdefault(node.name, set()).add(rel)
+            elif isinstance(node, ast.AnnAssign):
+                names: set[str] = set()
+                collect_annotation_names(node.annotation, names)
+                self.disqualified.update(names)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self._scan_func(rel, node)
+
+    def _scan_func(self, rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        fn_key = f"{rel}:{node.name}:{node.lineno}"
+        args = node.args
+        all_args = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+        for extra in (args.vararg, args.kwarg):
+            if extra is not None:
+                all_args.append(extra)
+        for arg in all_args:
+            if arg.annotation is not None:
+                collect_annotation_names(arg.annotation, self.disqualified)
+        if node.returns is not None:
+            scalar: set[str] = set()
+            container: set[str] = set()
+            _py_scan_return_ann(node.returns, False, scalar, container)
+            self.disqualified.update(container)
+            for name in scalar:
+                self.scalar_ret_fns.setdefault(name, set()).add(fn_key)
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call):
+                cname = _py_base_name(sub.func)
+                if cname:
+                    self.ctor_fns.setdefault(cname, set()).add(fn_key)
+
+    def eval_unpack_only(self, rel: str, node: ast.ClassDef, fields: int) -> dict[str, object] | None:
+        if not _py_is_unpack_bag_class(node, fields) or node.name in self.disqualified:
+            return None
+        if len(self.ctor_fns.get(node.name, ())) != 1 or len(self.scalar_ret_fns.get(node.name, ())) != 1:
+            return None
+        breadth = max(1, len(self.ref_files.get(node.name, ())))
+        remedy = (
+            f"put cohesive methods on {node.name} or on a shared scope class instead of returning a 0-method value bag"
+            if fields >= 4
+            else f"return the {fields} values directly or put cohesive methods on {node.name}"
+        )
+        return {
+            "file": rel,
+            "line": node.lineno,
+            "rule": "type-lifetime",
+            "message": f"private 0-method class {node.name} ({fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); {remedy}",
+            "source": "pycheck:type-lifetime:unpack-return-bag",
+            "severity": "error",
+            "symbol": node.name,
+            "value": breadth,
+        }
+
+
+_PY_STATUS_FIELD_NAMES = frozenset({"found", "matched", "exists", "valid", "ok", "handled"})
+_PY_ABSTRACT_BASES = frozenset({"Protocol", "ABC", "Enum", "IntEnum", "StrEnum", "TypedDict"})
+
+
+def _py_status_fields(node: ast.ClassDef) -> list[str]:
+    out: list[str] = []
+    for stmt in node.body:
+        if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+            continue
+        if _py_base_name(stmt.annotation) == "bool" and stmt.target.id.lower() in _PY_STATUS_FIELD_NAMES:
+            out.append(stmt.target.id)
+    return out
+
+
+def _py_unit_protocol_methods(corpus: Corpus) -> dict[str, set[str]]:
+    protos: dict[str, set[str]] = {}
+    for path in corpus.unit_files:
+        if is_test_file(path):
+            continue
+        for node in corpus.trees[path].body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            bnames = {_py_base_name(b) for b in node.bases}
+            if bnames & {"Protocol", "ABC"}:
+                mset = _py_class_non_dunder_methods(node)
+                if mset:
+                    protos[node.name] = mset
+    return protos
+
+
+def _py_class_poly_bases(node: ast.ClassDef, mset: set[str], protos: dict[str, set[str]]) -> list[str]:
+    bases = [bname for b in node.bases if (bname := _py_base_name(b)) and bname not in _PY_ABSTRACT_BASES]
+    for pname, req in protos.items():
+        if req <= mset:
+            bases.append(f"iface:{pname}")
+    return sorted(set(bases))
+
+
+def _py_to_prod_type_entry(rel: str, node: ast.ClassDef, protos: dict[str, set[str]]) -> dict[str, object] | None:
+    if any(_py_base_name(b) in _PY_ABSTRACT_BASES for b in node.bases):
+        return None
+    mset = _py_class_non_dunder_methods(node)
+    status = _py_status_fields(node)
+    bases = _py_class_poly_bases(node, mset, protos)
+    entry: dict[str, object] = {
+        "file": rel,
+        "line": node.lineno,
+        "name": node.name,
+        "exported": not _py_is_private_name(node.name),
+        "fields": len(_py_class_all_fields(node)),
+        "methods": sorted(mset),
+    }
+    if status:
+        entry["statusFields"] = status
+    if bases:
+        entry["bases"] = bases
+    return entry
+
+
+def _py_collect_unit_prod_types(corpus: Corpus) -> list[dict[str, object]]:
+    protos = _py_unit_protocol_methods(corpus)
+    keyed: list[tuple[tuple[str, int, str], dict[str, object]]] = []
+    for path in corpus.unit_files:
+        if is_test_file(path):
+            continue
+        rel = corpus.rel_to_unit(path)
+        for node in corpus.trees[path].body:
+            if isinstance(node, ast.ClassDef) and (entry := _py_to_prod_type_entry(rel, node, protos)):
+                keyed.append(((rel, node.lineno, node.name), entry))
+    keyed.sort(key=lambda pair: pair[0])
+    return [entry for _, entry in keyed]
+
+
+def _py_is_one_method_param_bag(
+    node: ast.ClassDef,
+    field_count: int,
+    sig_refs: dict[str, set[str]],
+    ext_calls: dict[str, set[str]],
+) -> bool:
+    if not _py_is_private_name(node.name) or node.bases or field_count < _PY_PARAM_BAG_MIN_FIELDS:
+        return False
+    if sig_refs.get(node.name):
+        return False
+    methods = _py_class_non_dunder_methods(node)
+    if not (1 <= len(methods) <= 2):
+        return False
+    return len(ext_calls.get(node.name, set())) <= 1
+
+
+def _py_eval_class_lifetime(
+    rel: str,
+    node: ast.ClassDef,
+    methods_by_class: dict[str, set[str]],
+    sig_refs: dict[str, set[str]],
+    ext_calls: dict[str, set[str]],
+    bag_index: _PyReturnBagIndex,
+) -> dict[str, object] | None:
+    all_fields = len(_py_class_all_fields(node))
+    if _py_is_one_method_param_bag(node, all_fields, sig_refs, ext_calls):
+        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"private class {node.name} has {all_fields} fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope class (>= 3 methods) or direct parameters", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": 1}
+    if hit := bag_index.eval_unpack_only(rel, node, all_fields):
+        return hit
     if node.name.endswith(("Options", "Config")):
         return None
     is_private = _py_is_private_name(node.name)
@@ -982,7 +1296,7 @@ def _py_eval_class_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict
         else (_PY_PUBLIC_AMBER_FIELDS, _PY_PUBLIC_RED_FIELDS, "public")
     )
     if fields > red:
-        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (max {red}); split cohesive concerns", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": fields}
+        return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (max {red}); keep only shared client/config fields on the class and pass per-call inputs as method parameters", "source": "pycheck:type-lifetime", "severity": "error", "symbol": node.name, "value": fields}
     if fields >= amber:
         return {"file": rel, "line": node.lineno, "rule": "type-lifetime", "message": f"{scope} class {node.name} has {fields} fields (approaching limit {red})", "source": "pycheck:type-lifetime", "severity": "advisory", "symbol": node.name, "value": fields}
     return None
@@ -990,11 +1304,7 @@ def _py_eval_class_lifetime(rel: str, node: ast.ClassDef, methods_by_class: dict
 
 def _py_index_class_methods(all_trees: list[tuple[str, ast.AST]]) -> dict[str, set[str]]:
     return {
-        node.name: {
-            item.name
-            for item in node.body
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not item.name.startswith("__")
-        }
+        node.name: _py_class_non_dunder_methods(node)
         for _, tree in all_trees
         for node in ast.walk(tree)
         if isinstance(node, ast.ClassDef)
@@ -1007,13 +1317,53 @@ def _py_collect_type_lifetime(
     selected_rels: set[str],
 ) -> list[dict[str, object]]:
     methods_by_class = _py_index_class_methods(all_trees)
+    prod_methods = _py_index_class_methods(prod_trees)
+    sig_refs = _py_collect_sig_type_refs(prod_trees)
+    ext_calls = _py_collect_ext_method_calls(prod_trees, prod_methods)
+    bag_index = _PyReturnBagIndex(prod_trees)
     findings: list[dict[str, object]] = []
     for rel, tree in prod_trees:
         if rel not in selected_rels:
             continue
         for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef) and (hit := _py_eval_class_lifetime(rel, node, methods_by_class)):
+            if isinstance(node, ast.ClassDef) and (hit := _py_eval_class_lifetime(rel, node, methods_by_class, sig_refs, ext_calls, bag_index)):
                 findings.append(hit)
+    return findings
+
+
+def _py_tuple_return_width(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    ann = node.returns
+    if isinstance(ann, ast.Subscript) and _py_base_name(ann.value) in ("tuple", "Tuple") and isinstance(ann.slice, ast.Tuple):
+        elts = ann.slice.elts
+        if not (len(elts) == 2 and isinstance(elts[1], ast.Constant) and elts[1].value is Ellipsis):
+            return len(elts)
+    max_width = 0
+    for stmt in node.body:
+        if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Tuple):
+            max_width = max(max_width, len(stmt.value.elts))
+    return max_width
+
+
+def _py_collect_wide_return_tuples(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    findings: list[dict[str, object]] = []
+    for rel, tree in prod_trees:
+        if rel not in selected_rels:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _py_is_private_name(node.name):
+                continue
+            width = _py_tuple_return_width(node)
+            if width >= 4:
+                findings.append({
+                    "file": rel,
+                    "line": node.lineno,
+                    "rule": "wide-return-tuple",
+                    "message": f"private {node.name} returns {width} positional values (max 3); put cohesive methods on a shared scope class instead of returning a wide positional tuple",
+                    "source": "pycheck:wide-return-tuple",
+                    "severity": "advisory",
+                    "symbol": node.name,
+                    "value": width,
+                })
     return findings
 
 
@@ -1033,6 +1383,7 @@ def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_o
         _py_collect_mode_params(prod_trees, selected_rels)
         + _py_collect_eager_error_args(prod_trees, selected_rels)
         + _py_collect_type_lifetime(prod_trees, all_trees, selected_rels)
+        + _py_collect_wide_return_tuples(prod_trees, selected_rels)
         + _py_collect_redundant_receiver_params(prod_trees, selected_rels)
         + _py_collect_single_caller_leaves(corpus, selected_rels)
         + _py_collect_single_use_globals(prod_trees, selected_rels)
@@ -1040,9 +1391,19 @@ def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_o
         + _py_collect_dup_code(corpus, prod_trees, selected_rels, dup_opts)
         + _py_collect_file_budget(corpus, selected_rels, dup_opts)
         + _py_collect_redundant_tests(corpus, selected_rels)
+        + _load_iter2_rules().collect_iter2_rule_findings(corpus, selected_set, selected_rels)
     )
     findings.sort(key=lambda item: (str(item["file"]), int(str(item["line"])), str(item["rule"])))
     return findings
+
+
+def _load_iter2_rules() -> Any:
+    sys.modules.setdefault("pycheck", sys.modules[__name__])
+    tool_dir = str(Path(__file__).resolve().parent)
+    if tool_dir not in sys.path:
+        sys.path.insert(0, tool_dir)
+    import _pycheck_test_rules
+    return _pycheck_test_rules
 
 
 def _py_assigned_self_attrs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
@@ -1055,48 +1416,93 @@ def _py_assigned_self_attrs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[s
     return assigned
 
 
+def _py_class_attrs(cls: ast.ClassDef) -> set[str]:
+    attrs = {name for name, _ in _py_ann_assign_fields(cls)}
+    for item in cls.body:
+        if isinstance(item, ast.Assign):
+            attrs.update(t.id for t in item.targets if isinstance(t, ast.Name))
+        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            attrs.update(_py_assigned_self_attrs(item))
+    return attrs
+
+
+def _py_index_method_calls(prod_trees: list[tuple[str, ast.AST]]) -> dict[str, list[ast.Call]]:
+    by_name: dict[str, list[ast.Call]] = {}
+    for _, tree in prod_trees:
+        for sub in ast.walk(tree):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                by_name.setdefault(sub.func.attr, []).append(sub)
+    return by_name
+
+
+def _py_same_recv_attr(calls: list[ast.Call], pos_idx: int | None, pname: str) -> str:
+    if not calls:
+        return ""
+    matched: set[str] = set()
+    for call in calls:
+        arg_node = _py_call_arg(call, pos_idx, pname)
+        if not isinstance(arg_node, ast.Attribute) or not isinstance(call.func, ast.Attribute):
+            return ""
+        if ast.unparse(arg_node.value) != ast.unparse(call.func.value):
+            return ""
+        matched.add(arg_node.attr)
+    return next(iter(matched)) if len(matched) == 1 else ""
+
+
 def _py_redundant_method_params(
     rel: str,
     cls_name: str,
     method: ast.FunctionDef | ast.AsyncFunctionDef,
-    fields: dict[str, str],
+    cls_attrs: set[str],
+    calls: list[ast.Call],
 ) -> list[dict[str, object]]:
     assigned = _py_assigned_self_attrs(method)
+    pos = [a.arg for a in method.args.args if a.arg not in ("self", "cls")]
+    slots: list[tuple[int | None, str]] = [(i, name) for i, name in enumerate(pos)]
+    slots.extend((None, a.arg) for a in method.args.kwonlyargs)
     out: list[dict[str, object]] = []
-    for arg in list(method.args.args) + list(method.args.kwonlyargs):
-        if arg.arg in ("self", "cls") or arg.arg in assigned or arg.annotation is None:
+    for pos_idx, pname in slots:
+        same_attr = _py_same_recv_attr(calls, pos_idx, pname)
+        if not same_attr or same_attr in assigned or (cls_attrs and same_attr not in cls_attrs):
             continue
-        if fields.get(arg.arg) == ast.unparse(arg.annotation):
-            out.append({"file": rel, "line": method.lineno, "rule": "redundant-receiver-param", "message": f"method {cls_name}.{method.name} takes param {arg.arg!r} already stored on self", "source": "pycheck:redundant-receiver-param", "severity": "error", "symbol": f"{cls_name}.{method.name}:{arg.arg}"})
+        out.append({"file": rel, "line": method.lineno, "rule": "redundant-receiver-param", "message": f"method {cls_name}.{method.name} takes param {pname!r} always passed as receiver.{same_attr}; read self.{same_attr} directly", "source": "pycheck:redundant-receiver-param", "severity": "error", "symbol": f"{cls_name}.{method.name}", "value": 1})
     return out
 
 
-def _py_eval_class_redundant_params(rel: str, cls: ast.ClassDef) -> list[dict[str, object]]:
-    fields = {name: ast.unparse(ann) for name, ann in _py_ann_assign_fields(cls)}
-    if not fields:
-        return []
+def _py_eval_class_redundant_params(
+    rel: str, cls: ast.ClassDef, calls_by_name: dict[str, list[ast.Call]]
+) -> list[dict[str, object]]:
+    cls_attrs = _py_class_attrs(cls)
     out: list[dict[str, object]] = []
     for item in cls.body:
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and _py_is_private_name(item.name):
-            out.extend(_py_redundant_method_params(rel, cls.name, item, fields))
+        if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) or item.name.startswith("__"):
+            continue
+        if not item.args.args or item.args.args[0].arg != "self":
+            continue
+        if method_calls := calls_by_name.get(item.name):
+            out.extend(_py_redundant_method_params(rel, cls.name, item, cls_attrs, method_calls))
     return out
 
 
 def _py_collect_redundant_receiver_params(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
+    calls_by_name = _py_index_method_calls(prod_trees)
     findings: list[dict[str, object]] = []
     for rel, tree in prod_trees:
         if rel not in selected_rels:
             continue
         for cls in ast.walk(tree):
             if isinstance(cls, ast.ClassDef):
-                findings.extend(_py_eval_class_redundant_params(rel, cls))
+                findings.extend(_py_eval_class_redundant_params(rel, cls, calls_by_name))
     return findings
 
 
-def _py_record_fn_callees(info: FunctionInfo, callers: dict[str, set[str]]) -> None:
+def _py_record_fn_callees(
+    info: FunctionInfo, callers: dict[str, set[str]], callees_of: dict[str, set[str]]
+) -> None:
     for sub in ast.walk(info.node):
         if isinstance(sub, ast.Call) and (cname := _py_callee_name(sub)) and cname != info.bare:
             callers.setdefault(cname, set()).add(info.qualified)
+            callees_of.setdefault(info.qualified, set()).add(cname)
 
 
 def _py_eval_leaf_fn(rel: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, callers: dict[str, set[str]]) -> dict[str, object] | None:
@@ -1108,17 +1514,23 @@ def _py_eval_leaf_fn(rel: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, calle
     if lines > 6 or branches > 1:
         return None
     sole_caller = next(iter(fn_callers))
-    return {"file": rel, "line": fn.lineno, "rule": "single-caller-leaf", "message": f"private {fn.name} has 1 caller, {lines} lines, <= 1 branch; consider inlining instead of micro-slicing", "source": "pycheck:single-caller-leaf", "severity": "commit-hint", "symbol": fn.name, "caller": sole_caller}
+    return {"file": rel, "line": fn.lineno, "rule": "single-caller-leaf", "message": f"private {fn.name} has 1 caller, {lines} lines, <= 1 branch; consider inlining instead of micro-slicing", "source": "pycheck:single-caller-leaf", "severity": "commit-hint", "symbol": fn.name, "caller": sole_caller, "value": 1}
+
+
+def _py_shared_private_callees(prod_funcs: list[FunctionInfo], callers: dict[str, set[str]]) -> set[str]:
+    return {info.bare for info in prod_funcs if _py_is_private_name(info.bare) and len(callers.get(info.bare, ())) >= 2}
 
 
 def _py_collect_single_caller_leaves(corpus: Corpus, selected_rels: set[str]) -> list[dict[str, object]]:
     prod_funcs = [info for info in corpus.functions if info.rel_unit and not is_test_file(info.path)]
     callers: dict[str, set[str]] = {}
+    callees_of: dict[str, set[str]] = {}
     for info in prod_funcs:
-        _py_record_fn_callees(info, callers)
+        _py_record_fn_callees(info, callers, callees_of)
+    shared_priv = _py_shared_private_callees(prod_funcs, callers)
     findings: list[dict[str, object]] = []
     for info in prod_funcs:
-        if info.rel_unit not in selected_rels:
+        if info.rel_unit not in selected_rels or (callees_of.get(info.qualified, set()) & shared_priv):
             continue
         if hit := _py_eval_leaf_fn(info.rel_unit, info.node, callers):
             findings.append(hit)
@@ -1195,35 +1607,35 @@ def _py_stmt_owner(stmt: ast.stmt) -> str:
     return "module"
 
 
-class _PyStrScanner:
-    def __init__(self, rel: str, source: str, doc_ids: set[int], limits: tuple[int, int, int, int]) -> None:
-        self.rel = rel
-        self.source = source
-        self.doc_ids = doc_ids
-        self.limits = limits
-        self.out: list[dict[str, object]] = []
-
-    def walk(self, node: ast.AST, owner: str) -> None:
-        if isinstance(node, ast.JoinedStr):
-            seg = ast.get_source_segment(self.source, node) or ""
-            if hit := _py_eval_str_size(self.rel, node.lineno, owner, seg, self.limits):
-                self.out.append(hit)
-            return
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in self.doc_ids:
-            if hit := _py_eval_str_size(self.rel, node.lineno, owner, node.value, self.limits):
-                self.out.append(hit)
-            return
-        for child in ast.iter_child_nodes(node):
-            self.walk(child, owner)
+def _py_walk_file_strings(
+    node: ast.AST,
+    owner: str,
+    rel: str,
+    source: str,
+    doc_ids: set[int],
+    limits: tuple[int, int, int, int],
+) -> list[dict[str, object]]:
+    if isinstance(node, ast.JoinedStr):
+        seg = ast.get_source_segment(source, node) or ""
+        hit = _py_eval_str_size(rel, node.lineno, owner, seg, limits)
+        return [hit] if hit else []
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
+        hit = _py_eval_str_size(rel, node.lineno, owner, node.value, limits)
+        return [hit] if hit else []
+    out: list[dict[str, object]] = []
+    for child in ast.iter_child_nodes(node):
+        out.extend(_py_walk_file_strings(child, owner, rel, source, doc_ids, limits))
+    return out
 
 
 def _py_scan_file_strings(rel: str, tree: ast.AST, source: str, limits: tuple[int, int, int, int]) -> list[dict[str, object]]:
-    scanner = _PyStrScanner(rel, source, _py_docstring_ids(tree), limits)
+    doc_ids = _py_docstring_ids(tree)
     stmts = tree.body if isinstance(tree, ast.Module) else [tree]
+    out: list[dict[str, object]] = []
     for stmt in stmts:
         owner = _py_stmt_owner(stmt) if isinstance(stmt, ast.stmt) else "module"
-        scanner.walk(stmt, owner)
-    return scanner.out
+        out.extend(_py_walk_file_strings(stmt, owner, rel, source, doc_ids, limits))
+    return out
 
 
 def _py_collect_large_string_literals(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
@@ -1272,20 +1684,35 @@ def _py_preorder_nodes(root: ast.AST) -> list[ast.AST]:
     return out
 
 
-def _py_dup_tokenize(fn: ast.AST) -> tuple[list[str], set[str]]:
+def _py_dup_record_node(n: ast.AST, fn_name: str, toks: list[str], callees: set[str], selectors: set[str]) -> None:
+    if tok := _py_control_token(n):
+        toks.append(tok)
+        return
+    if isinstance(n, ast.Call):
+        cname = _py_callee_name(n)
+        if cname and cname not in _PY_DUP_NOISE:
+            toks.append("CALL:" + cname)
+            if cname != fn_name:
+                callees.add(cname)
+        return
+    if isinstance(n, ast.Attribute) and n.attr not in _PY_DUP_NOISE and not n.attr.startswith("__"):
+        selectors.add(n.attr)
+
+
+def _py_dup_tokenize(fn: ast.AST) -> tuple[list[str], set[str], set[str]]:
     toks: list[str] = []
     callees: set[str] = set()
+    selectors: set[str] = set()
     fn_name = fn.name if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) else ""
     for n in _py_preorder_nodes(fn):
-        if tok := _py_control_token(n):
-            toks.append(tok)
-        elif isinstance(n, ast.Call):
-            cname = _py_callee_name(n)
-            if cname and cname not in _PY_DUP_NOISE:
-                toks.append("CALL:" + cname)
-                if cname != fn_name:
-                    callees.add(cname)
-    return toks, callees
+        _py_dup_record_node(n, fn_name, toks, callees, selectors)
+    return toks, callees, selectors
+
+
+def _py_bigrams(toks: list[str]) -> set[str]:
+    if len(toks) < 2:
+        return set()
+    return {f"{toks[i]}|{toks[i + 1]}" for i in range(len(toks) - 1)}
 
 
 def _py_ngrams(toks: list[str], n: int) -> set[str]:
@@ -1308,27 +1735,39 @@ def _py_overlap(a: set[str], b: set[str]) -> tuple[float, int]:
     return inter / min(len(a), len(b)), inter
 
 
-def _py_make_dup(file: str, line: int, sev_sig: str, sym_a: str, sym_b: str, msg: str) -> dict[str, object]:
+def _py_make_dup(
+    a: _PyDupFunc | _PyDupClass,
+    b: _PyDupFunc | _PyDupClass,
+    sev_sig: str,
+    sym_a: str,
+    sym_b: str,
+    msg: str,
+) -> dict[str, object]:
     sev, signal = sev_sig.split(":", 1)
     pair = sorted([sym_a, sym_b])
     return {
-        "file": file,
-        "line": line,
+        "file": a.file,
+        "line": a.line,
         "rule": "dup-code",
         "message": msg,
         "source": f"pycheck:dup-code:{signal}",
         "severity": sev,
         "symbol": f"pair:{pair[0]}|{pair[1]}",
-        "value": 2 if sev == "error" else 1,
+        "value": 1,
+        "spanA": {"file": a.file, "startLine": a.line, "endLine": max(a.end_line, a.line)},
+        "spanB": {"file": b.file, "startLine": b.line, "endLine": max(b.end_line, b.line)},
     }
 
 
 class _PyDupFunc(NamedTuple):
     file: str
     line: int
-    name: str
+    end_line: int
+    qual: str
+    bigrams: set[str]
     grams: set[str]
     callees: set[str]
+    selectors: set[str]
     exact_body: str
     thin_wrapper: bool = False
 
@@ -1337,8 +1776,12 @@ def _py_is_docstring_stmt(stmt: ast.stmt) -> bool:
     return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
 
 
+def _py_body_stmts(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+    return node.body[1:] if node.body and _py_is_docstring_stmt(node.body[0]) else node.body
+
+
 def _py_exact_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    stmts = node.body[1:] if node.body and _py_is_docstring_stmt(node.body[0]) else node.body
+    stmts = _py_body_stmts(node)
     if not stmts:
         return ""
     unparsed = "\n".join(ast.unparse(s) for s in stmts)
@@ -1348,39 +1791,87 @@ def _py_exact_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     return norm
 
 
-def _py_build_dup_func(rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> _PyDupFunc | None:
-    toks, callees = _py_dup_tokenize(node)
+def _py_build_dup_func(rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef, cls_name: str = "") -> _PyDupFunc | None:
+    toks, callees, selectors = _py_dup_tokenize(node)
     exact = _py_exact_body(node)
+    bigrams = _py_bigrams(toks)
     grams = _py_ngrams(toks, 3) if len(toks) >= 4 else set()
-    if not grams and not exact:
+    if not (grams or exact or (cls_name and bigrams)):
         return None
-    stmts = node.body[1:] if node.body and _py_is_docstring_stmt(node.body[0]) else node.body
-    thin = len(stmts) <= 6 and cyclomatic_of(node) <= 3
-    return _PyDupFunc(rel, node.lineno, node.name, grams, callees, exact, thin)
+    thin = cyclomatic_of(node) <= 3 and (len(_py_body_stmts(node)) <= 6 or len(toks) <= 8)
+    qual = f"{cls_name}.{node.name}" if cls_name else node.name
+    end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
+    return _PyDupFunc(rel, node.lineno, end_line, qual, bigrams, grams, callees, selectors, exact, thin)
+
+
+def _py_walk_dup_funcs(stmts: list[ast.stmt], rel: str, cls_name: str, out: list[_PyDupFunc]) -> None:
+    for node in stmts:
+        if isinstance(node, ast.ClassDef):
+            _py_walk_dup_funcs(node.body, rel, node.name, out)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("__"):
+            if profile := _py_build_dup_func(rel, node, cls_name):
+                out.append(profile)
 
 
 def _py_index_dup_funcs(prod_trees: list[tuple[str, ast.AST]]) -> list[_PyDupFunc]:
     profiles: list[_PyDupFunc] = []
     for rel, tree in prod_trees:
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name.startswith("__"):
-                continue
-            if profile := _py_build_dup_func(rel, node):
-                profiles.append(profile)
+        if isinstance(tree, ast.Module):
+            _py_walk_dup_funcs(tree.body, rel, "", profiles)
     return profiles
+
+
+def _py_are_sibling_delegating_wrappers(a: _PyDupFunc, b: _PyDupFunc) -> bool:
+    if not (a.thin_wrapper and b.thin_wrapper):
+        return False
+    bare_a = a.qual.rpartition(".")[2]
+    bare_b = b.qual.rpartition(".")[2]
+    return any(c != bare_a and c != bare_b for c in (a.callees & b.callees))
+
+
+def _py_is_parallel_candidate(a: _PyDupFunc, b: _PyDupFunc) -> bool:
+    recv_a, _, bare_a = a.qual.rpartition(".")
+    recv_b, _, bare_b = b.qual.rpartition(".")
+    if bare_a != bare_b or not recv_a or not recv_b or recv_a == recv_b:
+        return False
+    return bool(a.bigrams and b.bigrams)
+
+
+def _py_parallel_advice(ov2: float, inter_call: int, ov_sel: float, inter_sel: int) -> str:
+    if (ov2 >= 0.60 and (inter_call >= 1 or inter_sel >= 2)) or (ov_sel >= 0.65 and inter_sel >= 3):
+        return "double-check whether shared logic can be extracted without changing error contracts or log levels"
+    if ov2 >= 0.40 or (ov_sel >= 0.50 and inter_sel >= 2):
+        return "double-check whether shared setup can be extracted"
+    return ""
+
+
+def _py_eval_parallel_method(a: _PyDupFunc, b: _PyDupFunc) -> dict[str, object] | None:
+    if not _py_is_parallel_candidate(a, b) or _py_are_sibling_delegating_wrappers(a, b):
+        return None
+    ov2, _ = _py_overlap(a.bigrams, b.bigrams)
+    _, inter_call = _py_overlap(a.callees, b.callees)
+    ov_sel, inter_sel = _py_overlap(a.selectors, b.selectors)
+    advice = _py_parallel_advice(ov2, inter_call, ov_sel, inter_sel)
+    if not advice:
+        return None
+    score = max(ov2, ov_sel)
+    msg = f"parallel receiver methods {a.qual} ({a.file}) and {b.qual} ({b.file}) duplicate logic (overlap={score:.2f}); {advice}"
+    return _py_make_dup(a, b, "advisory:parallel-method", a.qual, b.qual, msg)
 
 
 def _py_eval_func_pair(a: _PyDupFunc, b: _PyDupFunc) -> dict[str, object] | None:
     if a.exact_body and a.exact_body == b.exact_body:
-        return _py_make_dup(a.file, a.line, "error:exact-body", a.name, b.name, f"exact duplicate function body: {a.name} ({a.file}) and {b.name} ({b.file})")
+        return _py_make_dup(a, b, "error:exact-body", a.qual, b.qual, f"exact duplicate function body: {a.qual} ({a.file}) and {b.qual} ({b.file})")
+    if hit := _py_eval_parallel_method(a, b):
+        return hit
     if not (a.grams and b.grams):
         return None
     _, shared_callees = _py_overlap(a.callees, b.callees)
     if shared_callees < 1 or _py_jaccard(a.grams, b.grams) < 0.45:
         return None
-    if a.thin_wrapper and b.thin_wrapper:
+    if _py_are_sibling_delegating_wrappers(a, b):
         return None
-    return _py_make_dup(a.file, a.line, "advisory:similar-function", a.name, b.name, f"duplicated function logic: {a.name} ({a.file}) and {b.name} ({b.file})")
+    return _py_make_dup(a, b, "advisory:similar-function", a.qual, b.qual, f"duplicated function logic: {a.qual} ({a.file}) and {b.qual} ({b.file})")
 
 
 def _py_dup_func_findings(prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str]) -> list[dict[str, object]]:
@@ -1413,11 +1904,74 @@ def _py_classify_prod_class(node: ast.ClassDef, rel: str) -> str:
     return "config" if node.name.endswith(("Config", "Options", "Request", "Response")) else "struct"
 
 
-def _py_class_members(node: ast.ClassDef) -> tuple[set[str], set[str], set[str]]:
-    fields = {it.target.id for it in node.body if isinstance(it, ast.AnnAssign) and isinstance(it.target, ast.Name)}
+class _PyDupClass(NamedTuple):
+    file: str
+    line: int
+    end_line: int
+    name: str
+    kind: str
+    fields: set[str]
+    typed_fields: set[str]
+    methods: set[str]
+    vals: set[str]
+
+
+def _py_norm_type(node: ast.AST | None) -> str:
+    if node is None:
+        return ""
+    return "".join(ast.unparse(node).split()).lower()
+
+
+def _py_self_attr_name(target: ast.AST) -> str:
+    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self":
+        return target.attr.lower()
+    return ""
+
+
+def _py_init_param_types(init_fn: ast.FunctionDef) -> dict[str, str]:
+    params: dict[str, str] = {}
+    for arg in init_fn.args.args + init_fn.args.kwonlyargs:
+        if arg.arg != "self" and arg.annotation is not None:
+            params[arg.arg] = _py_norm_type(arg.annotation)
+    return params
+
+
+def _py_record_init_stmt(stmt: ast.stmt, param_types: dict[str, str], field_map: dict[str, str]) -> None:
+    if isinstance(stmt, ast.AnnAssign):
+        if name := _py_self_attr_name(stmt.target):
+            field_map[name] = _py_norm_type(stmt.annotation)
+        return
+    if not isinstance(stmt, ast.Assign):
+        return
+    typ = param_types.get(stmt.value.id, "") if isinstance(stmt.value, ast.Name) else ""
+    for tgt in stmt.targets:
+        if name := _py_self_attr_name(tgt):
+            field_map.setdefault(name, typ)
+
+
+def _py_record_init_fields(init_fn: ast.FunctionDef, field_map: dict[str, str]) -> None:
+    param_types = _py_init_param_types(init_fn)
+    for stmt in init_fn.body:
+        _py_record_init_stmt(stmt, param_types, field_map)
+
+
+def _py_class_field_map(node: ast.ClassDef) -> dict[str, str]:
+    field_map: dict[str, str] = {}
+    for it in node.body:
+        if isinstance(it, ast.AnnAssign) and isinstance(it.target, ast.Name):
+            field_map[it.target.id.lower()] = _py_norm_type(it.annotation)
+        elif isinstance(it, ast.FunctionDef) and it.name == "__init__":
+            _py_record_init_fields(it, field_map)
+    return field_map
+
+
+def _py_class_members(node: ast.ClassDef) -> tuple[set[str], set[str], set[str], set[str]]:
+    field_map = _py_class_field_map(node)
+    fields = set(field_map)
+    typed_fields = {f"{name}:{typ}" if typ else name for name, typ in field_map.items()}
     methods = {it.name for it in node.body if isinstance(it, (ast.FunctionDef, ast.AsyncFunctionDef)) and not it.name.startswith("__")}
     vals = {str(it.value.value).lower() for it in node.body if isinstance(it, ast.Assign) and isinstance(it.value, ast.Constant)}
-    return fields, methods, vals
+    return fields, typed_fields, methods, vals
 
 
 def _py_dup_class_kind(rel: str, kind: str, opts: _DupOpts) -> str:
@@ -1428,52 +1982,70 @@ def _py_dup_class_kind(rel: str, kind: str, opts: _DupOpts) -> str:
     return kind
 
 
-def _py_eval_overlap_pair(
-    a: tuple[str, int, str, str, set[str], set[str], set[str]],
-    b: tuple[str, int, str, str, set[str], set[str], set[str]],
-    kind: str,
-) -> dict[str, object] | None:
-    set_a, set_b, noun = (a[6], b[6], "values") if kind == "enum" else (a[5], b[5], "methods")
+def _py_eval_overlap_pair(a: _PyDupClass, b: _PyDupClass, kind: str) -> dict[str, object] | None:
+    set_a, set_b, noun = (a.vals, b.vals, "values") if kind == "enum" else (a.methods, b.methods, "methods")
     ov, inter = _py_overlap(set_a, set_b)
     if ov < 0.70 or inter < 2:
         return None
-    msg = f"duplicated {kind}: {a[2]} ({a[0]}) and {b[2]} ({b[0]}) share {inter} {noun}"
-    return _py_make_dup(a[0], a[1], _PY_DUP_SIGNALS[kind], a[2], b[2], msg)
+    if kind in ("iface", "enum"):
+        sig = "duplicate-interface" if kind == "iface" else "duplicate-enum"
+        if len(set_a) == len(set_b) and inter == len(set_a):
+            msg = f"duplicated {kind}: {a.name} ({a.file}) and {b.name} ({b.file}) share {inter} {noun} (jaccard=1.00)"
+            return _py_make_dup(a, b, f"error:{sig}", a.name, b.name, msg)
+        msg = f"duplicated {kind}: {a.name} ({a.file}) and {b.name} ({b.file}) share {inter} {noun} (overlap={ov:.2f}); double-check whether these belong in a shared definition"
+        return _py_make_dup(a, b, f"advisory:{sig}", a.name, b.name, msg)
+    msg = f"duplicated {kind}: {a.name} ({a.file}) and {b.name} ({b.file}) share {inter} {noun}"
+    return _py_make_dup(a, b, _PY_DUP_SIGNALS[kind], a.name, b.name, msg)
 
 
-def _py_eval_class_pair(
-    a: tuple[str, int, str, str, set[str], set[str], set[str]],
-    b: tuple[str, int, str, str, set[str], set[str], set[str]],
-    opts: _DupOpts = _DupOpts(),
-) -> dict[str, object] | None:
-    kind = _py_dup_class_kind(a[0], a[3], opts)
-    if not kind or kind != _py_dup_class_kind(b[0], b[3], opts):
+def _py_eval_struct_pair(a: _PyDupClass, b: _PyDupClass) -> dict[str, object] | None:
+    shared_typed = a.typed_fields & b.typed_fields
+    non_meta_typed = sum(1 for tok in shared_typed if tok.partition(":")[0] not in _PY_META_FIELDS)
+    if non_meta_typed < 3:
+        return None
+    jf = _py_jaccard(a.typed_fields, b.typed_fields)
+    if jf >= 0.65:
+        msg = f"duplicated struct: {a.name} ({a.file}) and {b.name} ({b.file}) share fields (jaccard={jf:.2f}); double-check whether they share one domain lifecycle before unifying"
+        return _py_make_dup(a, b, "advisory:duplicate-struct", a.name, b.name, msg)
+    ov_typed, inter_typed = _py_overlap(a.typed_fields, b.typed_fields)
+    if non_meta_typed >= 6 or (ov_typed >= 0.60 and inter_typed >= 4):
+        msg = f"similar struct: {a.name} ({a.file}) and {b.name} ({b.file}) share {inter_typed} typed fields (overlap={ov_typed:.2f}); double-check whether they share one domain lifecycle before unifying"
+        return _py_make_dup(a, b, "advisory:similar-struct", a.name, b.name, msg)
+    return None
+
+
+def _py_eval_class_pair(a: _PyDupClass, b: _PyDupClass, opts: _DupOpts = _DupOpts()) -> dict[str, object] | None:
+    kind = _py_dup_class_kind(a.file, a.kind, opts)
+    if not kind or kind != _py_dup_class_kind(b.file, b.kind, opts):
         return None
     if kind in ("iface", "mock", "enum"):
         return _py_eval_overlap_pair(a, b, kind)
-    non_meta = len((a[4] & b[4]) - _PY_META_FIELDS)
-    jf = _py_jaccard(a[4], b[4])
+    if kind == "struct":
+        return _py_eval_struct_pair(a, b)
+    non_meta = len((a.fields & b.fields) - _PY_META_FIELDS)
+    jf = _py_jaccard(a.fields, b.fields)
     if non_meta < 2 or jf < 0.60:
         return None
-    msg = f"duplicated {kind}: {a[2]} ({a[0]}) and {b[2]} ({b[0]}) share field jaccard={jf:.2f}"
-    return _py_make_dup(a[0], a[1], _PY_DUP_SIGNALS[kind], a[2], b[2], msg)
+    msg = f"duplicated {kind}: {a.name} ({a.file}) and {b.name} ({b.file}) share field jaccard={jf:.2f}"
+    return _py_make_dup(a, b, _PY_DUP_SIGNALS[kind], a.name, b.name, msg)
 
 
-def _py_file_dup_classes(rel: str, tree: ast.AST, test_file: bool) -> list[tuple[str, int, str, str, set[str], set[str], set[str]]]:
-    out: list[tuple[str, int, str, str, set[str], set[str], set[str]]] = []
+def _py_file_dup_classes(rel: str, tree: ast.AST, test_file: bool) -> list[_PyDupClass]:
+    out: list[_PyDupClass] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
             continue
         low = node.name.lower()
         kind = "mock" if (test_file and any(k in low for k in ("mock", "fake", "stub"))) else ("" if test_file else _py_classify_prod_class(node, rel))
         if kind:
-            fields, methods, vals = _py_class_members(node)
-            out.append((rel, node.lineno, node.name, kind, fields, methods, vals))
+            fields, typed_fields, methods, vals = _py_class_members(node)
+            end_line = getattr(node, "end_lineno", node.lineno) or node.lineno
+            out.append(_PyDupClass(rel, node.lineno, end_line, node.name, kind, fields, typed_fields, methods, vals))
     return out
 
 
-def _py_index_dup_classes(corpus: Corpus) -> list[tuple[str, int, str, str, set[str], set[str], set[str]]]:
-    classes: list[tuple[str, int, str, str, set[str], set[str], set[str]]] = []
+def _py_index_dup_classes(corpus: Corpus) -> list[_PyDupClass]:
+    classes: list[_PyDupClass] = []
     for path in corpus.unit_files:
         if tree := corpus.trees.get(path):
             classes.extend(_py_file_dup_classes(corpus.rel_to_unit(path), tree, is_test_file(path)))
@@ -1485,7 +2057,7 @@ def _py_dup_class_findings(corpus: Corpus, selected_rels: set[str], opts: _DupOp
     out: list[dict[str, object]] = []
     for i, a in enumerate(classes):
         for b in classes[i + 1 :]:
-            if a[0] in selected_rels or b[0] in selected_rels:
+            if a.file in selected_rels or b.file in selected_rels:
                 if hit := _py_eval_class_pair(a, b, opts):
                     out.append(hit)
     return out
@@ -1588,12 +2160,28 @@ def _py_caller_label(corpus: Corpus, path: Path) -> str:
     return corpus.rel_to_unit(path) if corpus._in_unit(path) else path.name
 
 
+def _py_is_shared_helper_file(caller_count: int, func_count: int, lines: int) -> bool:
+    return caller_count >= 2 and (func_count >= 2 or lines >= 35)
+
+
+def _py_is_fragment_file(cog: int, min_file_cog: int, func_count: int, lines: int) -> bool:
+    return cog < min_file_cog and not (func_count >= 3 and lines >= 60)
+
+
 def _py_eval_file_budget(
-    corpus: Corpus, path: Path, callers: set[Path], file_cog: dict[Path, int], opts: _DupOpts
+    corpus: Corpus,
+    path: Path,
+    callers: set[Path],
+    file_cog: dict[Path, int],
+    func_count: int,
+    opts: _DupOpts,
 ) -> dict[str, object] | None:
+    lines = line_count(corpus.sources.get(path, ""))
+    if _py_is_shared_helper_file(len(callers), func_count, lines):
+        return None
     rel = corpus.rel_to_unit(path)
     cog = file_cog.get(path, 0)
-    if cog < opts.min_file_cog:
+    if _py_is_fragment_file(cog, opts.min_file_cog, func_count, lines):
         caller_rels = sorted(_py_caller_label(corpus, c) for c in callers)
         return {
             "file": rel,
@@ -1633,9 +2221,10 @@ def _py_collect_file_budget(corpus: Corpus, selected_rels: set[str], opts: _DupO
         if is_test_file(path) or path not in corpus.trees or corpus.rel_to_unit(path) not in selected_rels:
             continue
         callers = ext_callers.get(path)
-        if not callers or file_func_count.get(path, 0) < 1 or not _py_is_private_only_file(corpus, path):
+        func_count = file_func_count.get(path, 0)
+        if not callers or func_count < 1 or not _py_is_private_only_file(corpus, path):
             continue
-        if hit := _py_eval_file_budget(corpus, path, callers, file_cog, opts):
+        if hit := _py_eval_file_budget(corpus, path, callers, file_cog, func_count, opts):
             findings.append(hit)
     return findings
 
@@ -1683,37 +2272,82 @@ def _py_single_caller_ancestors(corpus: Corpus, start_idx: int, prod_callers: di
     return ancestors
 
 
-def _py_match_anc_tests(
-    g: FunctionInfo,
-    anc: FunctionInfo,
-    direct_list: list[FunctionInfo],
-    anc_list: list[FunctionInfo],
+def _py_is_factory_name(bare: str) -> bool:
+    trimmed = bare.lstrip("_")
+    for prefix in ("new", "make"):
+        if trimmed.startswith(prefix) and len(trimmed) > len(prefix):
+            nxt = trimmed[len(prefix)]
+            if nxt == "_" or nxt.isupper():
+                return True
+    return False
+
+
+def _py_is_class_call(node: ast.AST | None) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    trimmed = _py_callee_name(node).lstrip("_")
+    return bool(trimmed and trimmed[0].isupper())
+
+
+def _py_assigned_inst_names(stmt: ast.stmt) -> list[str]:
+    if isinstance(stmt, ast.Assign) and _py_is_class_call(stmt.value):
+        return [tgt.id for tgt in stmt.targets if isinstance(tgt, ast.Name)]
+    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and _py_is_class_call(stmt.value):
+        return [stmt.target.id]
+    return []
+
+
+def _py_returns_class_instance(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    inst_vars: set[str] = set()
+    for stmt in node.body:
+        inst_vars.update(_py_assigned_inst_names(stmt))
+        if not isinstance(stmt, ast.Return) or stmt.value is None:
+            continue
+        if _py_is_class_call(stmt.value) or (isinstance(stmt.value, ast.Name) and stmt.value.id in inst_vars):
+            return True
+    return False
+
+
+def _py_is_factory_helper(g: FunctionInfo, g_cog: int) -> bool:
+    if _py_is_factory_name(g.bare):
+        return True
+    return g_cog == 0 and _py_returns_class_instance(g.node)
+
+
+def _py_is_exported_unit_prod(corpus: Corpus, idx: int) -> bool:
+    target = corpus.functions[idx]
+    return not is_test_file(target.path) and bool(target.rel_unit) and _is_exported(target.bare, corpus.all_markers.get(target.path))
+
+
+def _py_test_calls_exported_prod(corpus: Corpus, test_fn: FunctionInfo) -> bool:
+    if any(_py_is_exported_unit_prod(corpus, tidx) for tidx in test_fn.resolved):
+        return True
+    for node in ast.walk(test_fn.node):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if any(_py_is_exported_unit_prod(corpus, i) for i in corpus.bare_methods.get(node.func.attr, ())):
+                return True
+    return False
+
+
+def _py_anc_test_matches(
+    corpus: Corpus,
+    t1: FunctionInfo,
+    ancestors: list[int],
+    direct_tests: dict[int, list[FunctionInfo]],
     selected_rels: set[str],
-    seen_syms: set[str],
-) -> list[dict[str, object]]:
-    g_cog = cognitive_of(g.node)
-    out: list[dict[str, object]] = []
-    for t1 in direct_list:
-        for t2 in anc_list:
-            if t2.index == t1.index or (t1.rel_unit not in selected_rels and t2.rel_unit not in selected_rels):
-                continue
-            sym = f"layer-test:{t1.rel_unit}:{t1.qualified}|{t2.rel_unit}:{t2.qualified}"
-            if sym in seen_syms:
-                continue
-            seen_syms.add(sym)
-            out.append(
-                {
-                    "file": t1.rel_unit,
-                    "line": t1.node.lineno,
-                    "rule": "redundant-layer-test",
-                    "message": f"test {t1.qualified} ({t1.rel_unit}) directly tests single-caller private helper {g.qualified} (cognitive={g_cog}) already exercised via {anc.qualified} in {t2.qualified} ({t2.rel_unit}); test at the owning boundary",
-                    "source": "pycheck:redundant-layer-test",
-                    "severity": "error",
-                    "symbol": sym,
-                    "value": 2,
-                }
-            )
-    return out
+) -> tuple[FunctionInfo, FunctionInfo, list[str]] | None:
+    candidates: list[tuple[FunctionInfo, FunctionInfo]] = []
+    for aidx in ancestors:
+        anc = corpus.functions[aidx]
+        for t2 in direct_tests.get(aidx, ()):
+            if t2.index != t1.index and (t1.rel_unit in selected_rels or t2.rel_unit in selected_rels):
+                candidates.append((anc, t2))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda pair: (f"{pair[1].rel_unit}:{pair[1].qualified}", pair[0].rel_unit, pair[0].qualified))
+    anc, t2 = candidates[0]
+    t2_ids = sorted({f"{cand_t2.rel_unit}:{cand_t2.qualified}" for _, cand_t2 in candidates})
+    return anc, t2, t2_ids
 
 
 def _py_layer_test_hits_for_helper(
@@ -1724,13 +2358,31 @@ def _py_layer_test_hits_for_helper(
     selected_rels: set[str],
     seen_syms: set[str],
 ) -> list[dict[str, object]]:
-    g_tests = direct_tests.get(g.index, [])
+    g_cog = cognitive_of(g.node)
     out: list[dict[str, object]] = []
-    for aidx in ancestors:
-        anc_list = direct_tests.get(aidx, [])
-        if not anc_list:
+    for t1 in direct_tests.get(g.index, ()):
+        if _py_test_calls_exported_prod(corpus, t1):
             continue
-        out.extend(_py_match_anc_tests(g, corpus.functions[aidx], g_tests, anc_list, selected_rels, seen_syms))
+        match = _py_anc_test_matches(corpus, t1, ancestors, direct_tests, selected_rels)
+        if match is None:
+            continue
+        anc, t2, t2_ids = match
+        sym = f"layer-test:{t1.rel_unit}:{t1.qualified}|{','.join(t2_ids)}"
+        if sym in seen_syms:
+            continue
+        seen_syms.add(sym)
+        out.append(
+            {
+                "file": t1.rel_unit,
+                "line": t1.node.lineno,
+                "rule": "redundant-layer-test",
+                "message": f"test {t1.qualified} ({t1.rel_unit}) directly tests single-caller private helper {g.qualified} (cognitive={g_cog}); double-check whether {g.qualified} is already fully exercised through {anc.qualified} ({t2.qualified}) before keeping a separate private-helper test",
+                "source": "pycheck:redundant-layer-test",
+                "severity": "advisory",
+                "symbol": sym,
+                "value": 1,
+            }
+        )
     return out
 
 
@@ -1747,7 +2399,8 @@ def _py_collect_layer_tests(
             continue
         if len(prod_callers.get(g.index, ())) != 1 or not direct_tests.get(g.index):
             continue
-        if cognitive_of(g.node) > 10:
+        g_cog = cognitive_of(g.node)
+        if g_cog > 10 or _py_is_factory_helper(g, g_cog):
             continue
         ancestors = _py_single_caller_ancestors(corpus, g.index, prod_callers)
         out.extend(_py_layer_test_hits_for_helper(corpus, g, ancestors, direct_tests, selected_rels, seen_syms))
@@ -1799,18 +2452,72 @@ def _py_reaches(start: int, target: int, prod_callees: dict[int, set[int]]) -> b
     return False
 
 
-def _py_find_reachable_pair(
-    callees_a: list[int], callees_b: list[int], prod_callees: dict[int, set[int]]
+def _py_is_redundant_matrix_edge(corpus: Corpus, caller_idx: int, callee_idx: int) -> bool:
+    callee = corpus.functions[callee_idx]
+    if not _is_exported(callee.bare, corpus.all_markers.get(callee.path)):
+        return True
+    caller = corpus.functions[caller_idx]
+    return cognitive_of(caller.node) <= 1 and cyclomatic_of(caller.node) <= 2
+
+
+def _py_match_matrix_edge(
+    corpus: Corpus, f: int, g: int, prod_callees: dict[int, set[int]]
 ) -> tuple[int, int] | None:
+    if _py_reaches(f, g, prod_callees) and _py_is_redundant_matrix_edge(corpus, f, g):
+        return (f, g)
+    if _py_reaches(g, f, prod_callees) and _py_is_redundant_matrix_edge(corpus, g, f):
+        return (g, f)
+    return None
+
+
+def _py_find_callee_reaching(
+    callees: list[int], target: int, exclude: int, prod_callees: dict[int, set[int]]
+) -> int:
+    for c in callees:
+        if c == exclude:
+            continue
+        if c == target or _py_reaches(c, target, prod_callees):
+            return c
+    return -1
+
+
+def _py_is_shared_private_helper(corpus: Corpus, info: FunctionInfo) -> bool:
+    if is_test_file(info.path) or not info.rel_unit:
+        return False
+    if _is_exported(info.bare, corpus.all_markers.get(info.path)):
+        return False
+    cog = cognitive_of(info.node)
+    return cog >= 2 and not _py_is_factory_helper(info, cog)
+
+
+def _py_find_shared_private_callee(
+    corpus: Corpus, callees_a: list[int], callees_b: list[int], prod_callees: dict[int, set[int]]
+) -> tuple[str, str] | None:
+    for h, info in enumerate(corpus.functions):
+        if not _py_is_shared_private_helper(corpus, info):
+            continue
+        a = _py_find_callee_reaching(callees_a, h, -1, prod_callees)
+        if a < 0:
+            continue
+        b = _py_find_callee_reaching(callees_b, h, a, prod_callees)
+        if b < 0:
+            a = _py_find_callee_reaching(callees_a, h, a, prod_callees)
+            b = _py_find_callee_reaching(callees_b, h, a, prod_callees) if a >= 0 else -1
+        if a >= 0 and b >= 0:
+            return (f"{corpus.functions[a].qualified}/{corpus.functions[b].qualified}", info.qualified)
+    return None
+
+
+def _py_find_reachable_pair(
+    corpus: Corpus, callees_a: list[int], callees_b: list[int], prod_callees: dict[int, set[int]]
+) -> tuple[str, str] | None:
     for f in callees_a:
         for g in callees_b:
             if f == g:
                 continue
-            if _py_reaches(f, g, prod_callees):
-                return (f, g)
-            if _py_reaches(g, f, prod_callees):
-                return (g, f)
-    return None
+            if edge := _py_match_matrix_edge(corpus, f, g, prod_callees):
+                return (corpus.functions[edge[0]].qualified, corpus.functions[edge[1]].qualified)
+    return _py_find_shared_private_callee(corpus, callees_a, callees_b, prod_callees)
 
 
 class _PyMatrixTest(NamedTuple):
@@ -1823,23 +2530,22 @@ def _py_eval_matrix_pair(
     corpus: Corpus, a: _PyMatrixTest, b: _PyMatrixTest, prod_callees: dict[int, set[int]]
 ) -> dict[str, object] | None:
     ov, inter = _py_overlap(a.grams, b.grams)
-    if _py_jaccard(a.grams, b.grams) < 0.60 and not (ov >= 0.65 and inter >= 4):
+    jf = _py_jaccard(a.grams, b.grams)
+    if jf < 0.60 and not (ov >= 0.65 and inter >= 4):
         return None
-    edge = _py_find_reachable_pair(a.prod_callees, b.prod_callees, prod_callees)
+    edge = _py_find_reachable_pair(corpus, a.prod_callees, b.prod_callees, prod_callees)
     if edge is None:
         return None
-    caller_fn = corpus.functions[edge[0]]
-    callee_fn = corpus.functions[edge[1]]
     pair = sorted([f"{a.info.rel_unit}:{a.info.qualified}", f"{b.info.rel_unit}:{b.info.qualified}"])
     return {
         "file": a.info.rel_unit,
         "line": a.info.node.lineno,
         "rule": "duplicate-test-matrix",
-        "message": f"duplicate test matrix: {a.info.qualified} ({a.info.rel_unit}) and {b.info.qualified} ({b.info.rel_unit}) replay the same table/assertion skeleton across caller->callee {caller_fn.qualified} -> {callee_fn.qualified}",
+        "message": f"duplicate test matrix: {a.info.qualified} ({a.info.rel_unit}) and {b.info.qualified} ({b.info.rel_unit}) (jaccard={jf:.2f}, overlap={ov:.2f}); double-check whether {a.info.qualified} and {b.info.qualified} replay the same table assertions across {edge[0]} -> {edge[1]}",
         "source": "pycheck:duplicate-test-matrix",
-        "severity": "error",
+        "severity": "advisory",
         "symbol": f"test-matrix:{pair[0]}|{pair[1]}",
-        "value": 2,
+        "value": 1,
     }
 
 
@@ -1958,7 +2664,7 @@ def _gather_file(corpus: Corpus, path: Path, callers: list[int], adjacency: list
         if info.path == path:
             result["functions"].append(_function_metric(corpus, info, path, rel, callers, adjacency))
     all_names = corpus.all_markers.get(path)
-    result["dead_private"] = _dead_private(corpus, path, rel, reference_counts, all_names)
+    result["dead_private"] = _collect_dead_private(corpus.trees[path].body, None, corpus.modules[path], rel, reference_counts, all_names)
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
             result["single_use_candidates"].append((path, node))
@@ -2247,46 +2953,43 @@ def _is_exported(bare: str, all_names: set[str] | None) -> bool:
     return not bare.startswith("_")
 
 
-class _DeadPrivateFinder:
-    def __init__(self, corpus: Corpus, path: Path, rel: str,
-                 reference_counts: dict[tuple[str, str], int], all_names: set[str] | None) -> None:
-        self.module = corpus.modules[path]
-        self.rel = rel
-        self.reference_counts = reference_counts
-        self.all_names = all_names
-        self.dead: list[dict[str, Any]] = []
-
-    def consider(self, node: ast.FunctionDef | ast.AsyncFunctionDef, qualified: str, in_class: str | None) -> None:
-        bare = node.name
-        if not is_private(bare):
-            return
-        if node.decorator_list:
-            return
-        if self.all_names is not None and bare in self.all_names:
-            return
-        key = ("func", f"{self.module}:{in_class}:{bare}") if in_class is not None else ("symbol", f"{self.module}:{bare}")
-        if self.reference_counts.get(key, 0) > 0:
-            return
-        self.dead.append({"file": self.rel, "line": node.lineno, "name": qualified})
-
-    def visit_body(self, body: list[ast.stmt], class_name: str | None) -> None:
-        for node in body:
-            if isinstance(node, ast.ClassDef):
-                scoped = f"{class_name}.{node.name}" if class_name else node.name
-                self.visit_body(node.body, scoped)
-                continue
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if class_name is None:
-                    self.consider(node, node.name, None)
-                else:
-                    self.consider(node, f"{class_name}.{node.name}", class_name)
+def _is_dead_private_func(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    module: str,
+    in_class: str | None,
+    reference_counts: dict[tuple[str, str], int],
+    all_names: set[str] | None,
+) -> bool:
+    bare = node.name
+    if not is_private(bare) or node.decorator_list:
+        return False
+    if all_names is not None and bare in all_names:
+        return False
+    key = ("func", f"{module}:{in_class}:{bare}") if in_class is not None else ("symbol", f"{module}:{bare}")
+    return reference_counts.get(key, 0) == 0
 
 
-def _dead_private(corpus: Corpus, path: Path, rel: str, reference_counts: dict[tuple[str, str], int],
-                  all_names: set[str] | None) -> list[dict[str, Any]]:
-    finder = _DeadPrivateFinder(corpus, path, rel, reference_counts, all_names)
-    finder.visit_body(corpus.trees[path].body, None)
-    return finder.dead
+def _collect_dead_private(
+    body: list[ast.stmt],
+    class_name: str | None,
+    module: str,
+    rel: str,
+    reference_counts: dict[tuple[str, str], int],
+    all_names: set[str] | None,
+) -> list[dict[str, Any]]:
+    dead: list[dict[str, Any]] = []
+    for node in body:
+        if isinstance(node, ast.ClassDef):
+            scoped = f"{class_name}.{node.name}" if class_name else node.name
+            dead.extend(_collect_dead_private(node.body, scoped, module, rel, reference_counts, all_names))
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if _is_dead_private_func(node, module, class_name, reference_counts, all_names):
+                qualified = node.name if class_name is None else f"{class_name}.{node.name}"
+                dead.append({"file": rel, "line": node.lineno, "name": qualified})
+    return dead
+
+
 
 
 class _SingleUseCounters:
@@ -2335,7 +3038,8 @@ class _SingleUseCounters:
         self._bump(self.result_type_refs, result_names)
         self._bump(self.body_type_users, self._body_name_set(func))
 
-    def _param_ref_names(self, args: ast.arguments) -> tuple[set[str], set[str]]:
+    @staticmethod
+    def _param_ref_names(args: ast.arguments) -> tuple[set[str], set[str]]:
         param_names: set[str] = set()
         direct_names: set[str] = set()
         for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
@@ -2631,11 +3335,12 @@ def main() -> int:
     parser.add_argument("-unit", default=".", dest="unit")
     parser.add_argument("-file", default="", dest="file_filter")
     parser.add_argument("-timeout-ms", type=int, default=0, dest="timeout_ms")
+    parser.add_argument("-reference", default="unit", dest="reference", help="accepted for adapter symmetry")
     parser.add_argument("-reference-roots", dest="reference_roots", nargs="*", default=None)
     parser.add_argument("-shallow", action="store_true", help="accepted for adapter symmetry; shallow analysis is the default")
-    parser.add_argument("--dup-interfaces", type=_parse_bool_flag, default="true", dest="dup_interfaces")
-    parser.add_argument("--dup-configs", type=_parse_bool_flag, default="false", dest="dup_configs")
-    parser.add_argument("--dup-iface-exclude", type=_parse_csv_prefixes, default="", dest="dup_iface_exclude")
+    parser.add_argument("--dup-interfaces", "-dup-interfaces", type=_parse_bool_flag, default="true", dest="dup_interfaces")
+    parser.add_argument("--dup-configs", "-dup-configs", type=_parse_bool_flag, default="false", dest="dup_configs")
+    parser.add_argument("--dup-iface-exclude", "-dup-iface-exclude", type=_parse_csv_prefixes, default="", dest="dup_iface_exclude")
     parser.add_argument("--min-file-cog", "-min-file-cog", type=int, default=12, dest="min_file_cog")
     parser.add_argument("--split-file-cog", "-split-file-cog", type=int, default=60, dest="split_file_cog")
     args = parser.parse_args()

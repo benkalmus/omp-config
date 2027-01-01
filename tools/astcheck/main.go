@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,6 +59,22 @@ type SingleUseStruct struct {
 	SigRefs int    `json:"sig_refs"`
 }
 
+type FileStat struct {
+	Lines     int `json:"lines"`
+	Cognitive int `json:"cognitive"`
+}
+
+type ProdType struct {
+	File         string   `json:"file"`
+	Line         int      `json:"line"`
+	Name         string   `json:"name"`
+	Exported     bool     `json:"exported"`
+	Fields       int      `json:"fields"`
+	Methods      []string `json:"methods,omitempty"`
+	StatusFields []string `json:"status_fields,omitempty"`
+	Bases        []string `json:"bases,omitempty"`
+}
+
 type Report struct {
 	RootDir              string              `json:"root_dir"`
 	ProductionFiles      int                 `json:"production_files"`
@@ -80,6 +97,8 @@ type Report struct {
 	NolintCount          int                 `json:"nolint_count"`
 	TestSkipCount        int                 `json:"test_skip_count"`
 	DeadUnexportedCount  int                 `json:"dead_unexported_count"`
+	HotspotCount         int                 `json:"hotspot_count"`
+	Hotspots             []FuncMetric        `json:"hotspots,omitempty"`
 	SingleUseStructs     []SingleUseStruct   `json:"single_use_structs,omitempty"`
 	SpacedSubtests       []SpacedSubtest     `json:"spaced_subtests,omitempty"`
 	Nolints              []DirectiveHit      `json:"nolints,omitempty"`
@@ -88,6 +107,8 @@ type Report struct {
 	TestFunctions        []DeadSymbol        `json:"test_functions,omitempty"`
 	RuleFindings         []RuleFinding       `json:"rule_findings,omitempty"`
 	PackageImports       map[string][]string `json:"package_imports,omitempty"`
+	FileStats            map[string]FileStat `json:"file_stats,omitempty"`
+	ProdTypes            []ProdType          `json:"prod_types,omitempty"`
 	Functions            []FuncMetric        `json:"functions"`
 }
 
@@ -152,6 +173,7 @@ func main() {
 	dupIfaceExclude := flag.String("dup-iface-exclude", "", "comma-separated relative path prefixes excluded from interface duplication checks")
 	minFileCog := flag.Int("min-file-cog", defaultMinFileCog, "minimum total cognitive complexity for a private-only file with no types/exports")
 	splitFileCog := flag.Int("split-file-cog", defaultSplitFileCog, "minimum caller-file cognitive complexity before splitting out a private-only helper file")
+	baseDir := flag.String("base-dir", "", "optional baseline directory for caller file stats in premature-file-split")
 	flag.Parse()
 	activeDupOptions = dupOptions{
 		checkInterfaces:  *dupInterfaces,
@@ -170,6 +192,11 @@ func main() {
 			payload, err = analyzeWorktreeDiff(*dir, *diffBase, *fileFilter, *rootFunc, *shallow)
 		}
 	} else {
+		if *baseDir != "" {
+			if baseRep, berr := analyzeDir(*baseDir, "", "", *shallow); berr == nil {
+				activeDupOptions.baseFileStats = baseRep.FileStats
+			}
+		}
 		payload, err = analyzeDir(*dir, *fileFilter, *rootFunc, *shallow)
 	}
 	if err != nil {
@@ -218,6 +245,8 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	testFuncs := make([]DeadSymbol, 0)
 	ruleFindings := make([]RuleFinding, 0)
 	pkgImports := make(map[string][]string)
+	fileStats := make(map[string]FileStat)
+	prodTypes := make([]ProdType, 0)
 	rootMatches := 0
 	for dir, pkg := range st.packages {
 		metrics, dead, depth, matched := analyzePackage(pkg, rootFunc)
@@ -226,6 +255,8 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 		singleUse = append(singleUse, pkgSingleUse...)
 		deadSyms = append(deadSyms, dead...)
 		testFuncs = append(testFuncs, collectPackageTestFunctions(st.fset, pkg)...)
+		prodTypes = append(prodTypes, collectPackageProdTypes(st.fset, pkg)...)
+		recordPackageFileStats(pkg, fileStats)
 		ruleFindings = append(ruleFindings, collectDesignRuleFindings(st.fset, pkg, pkgSingleUse)...)
 		ruleFindings = append(ruleFindings, collectFileAndTestRuleFindings(st.fset, pkg, activeDupOptions)...)
 		rootMatches += matched
@@ -240,8 +271,26 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	if len(pkgImports) > 0 {
 		st.report.PackageImports = pkgImports
 	}
+	if len(fileStats) > 0 {
+		st.report.FileStats = fileStats
+	}
+	if len(prodTypes) > 0 {
+		slices.SortFunc(prodTypes, compareProdTypes)
+		st.report.ProdTypes = prodTypes
+	}
 	st.report.TestFunctions = testFuncs
 	return functions, singleUse, deadSyms, ruleFindings, rootMatches
+}
+
+func recordPackageFileStats(pkg *packageData, out map[string]FileStat) {
+	for _, pf := range pkg.prodFiles {
+		out[pf.rel] = FileStat{Lines: pf.lines}
+	}
+	for _, info := range pkg.funcs {
+		st := out[info.metric.File]
+		st.Cognitive += info.metric.Cognitive
+		out[info.metric.File] = st
+	}
 }
 
 var activeDupOptions = dupOptions{
@@ -279,6 +328,8 @@ func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUs
 		return targetFuncs[i].Name < targetFuncs[j].Name
 	})
 	st.report.Functions = targetFuncs
+	st.report.Hotspots = collectHotspotFuncs(targetFuncs)
+	st.report.HotspotCount = len(st.report.Hotspots)
 	st.report.SingleUseStructs = targetSingleUse
 	st.report.SingleUseStructCount = len(targetSingleUse)
 	st.report.DeadUnexported = targetDead
@@ -595,6 +646,16 @@ func appendUnique(list []int, value int) []int {
 	return append(list, value)
 }
 
+func collectHotspotFuncs(funcs []FuncMetric) []FuncMetric {
+	var out []FuncMetric
+	for _, fn := range funcs {
+		if fn.Cyclomatic > 10 || fn.Cognitive > 15 {
+			out = append(out, fn)
+		}
+	}
+	return out
+}
+
 func aggregateReport(rep *Report, funcs []FuncMetric) {
 	rep.FuncCount = len(funcs)
 	for _, m := range funcs {
@@ -621,16 +682,12 @@ func findSpacedSubtests(fset *token.FileSet, rel string, file *ast.File) []Space
 		}
 		return true
 	})
+	found = append(found, findTableSpacedSubtestsInFile(fset, rel, file)...)
 	return found
 }
 
-// spacedSubtestFromNode checks literal t.Run names; table-driven names are runtime values.
-func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedSubtest, bool) {
-	call, ok := n.(*ast.CallExpr)
-	if !ok || !isTestingRunCall(call) {
-		return SpacedSubtest{}, false
-	}
-	lit, ok := call.Args[0].(*ast.BasicLit)
+func spacedSubtestFromLit(fset *token.FileSet, rel string, expr ast.Expr) (SpacedSubtest, bool) {
+	lit, ok := expr.(*ast.BasicLit)
 	if !ok || lit.Kind != token.STRING {
 		return SpacedSubtest{}, false
 	}
@@ -640,9 +697,169 @@ func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedS
 	}
 	return SpacedSubtest{
 		File: rel,
-		Line: fset.Position(call.Pos()).Line,
+		Line: fset.Position(lit.Pos()).Line,
 		Name: val,
 	}, true
+}
+
+func isAnyTableLit(expr ast.Expr) (*ast.CompositeLit, bool) {
+	cl, ok := expr.(*ast.CompositeLit)
+	if !ok || len(cl.Elts) == 0 {
+		return nil, false
+	}
+	switch cl.Type.(type) {
+	case *ast.ArrayType, *ast.MapType:
+		return cl, true
+	}
+	return nil, false
+}
+
+func recordTableAssigns(lhs, rhs []ast.Expr, out map[string]*ast.CompositeLit) {
+	for i := 0; i < len(lhs) && i < len(rhs); i++ {
+		id, ok := lhs[i].(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if cl, ok := isAnyTableLit(rhs[i]); ok {
+			out[id.Name] = cl
+		}
+	}
+}
+
+func recordTableSpec(vs *ast.ValueSpec, out map[string]*ast.CompositeLit) {
+	for i := 0; i < len(vs.Names) && i < len(vs.Values); i++ {
+		if cl, ok := isAnyTableLit(vs.Values[i]); ok {
+			out[vs.Names[i].Name] = cl
+		}
+	}
+}
+
+func collectAnyTableLitsByVar(body *ast.BlockStmt) map[string]*ast.CompositeLit {
+	out := make(map[string]*ast.CompositeLit)
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			recordTableAssigns(x.Lhs, x.Rhs, out)
+		case *ast.ValueSpec:
+			recordTableSpec(x, out)
+		}
+		return true
+	})
+	return out
+}
+
+func resolveRangeTableLit(expr ast.Expr, byVar map[string]*ast.CompositeLit) *ast.CompositeLit {
+	if cl, ok := isAnyTableLit(expr); ok {
+		return cl
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		return byVar[id.Name]
+	}
+	return nil
+}
+
+func extractMapKeySpacedSubtests(fset *token.FileSet, rel string, cl *ast.CompositeLit) []SpacedSubtest {
+	var out []SpacedSubtest
+	for _, elt := range cl.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if sub, ok := spacedSubtestFromLit(fset, rel, kv.Key); ok {
+			out = append(out, sub)
+		}
+	}
+	return out
+}
+
+func extractRowFieldSpacedSubtest(fset *token.FileSet, rel string, row *ast.CompositeLit, field string) (SpacedSubtest, bool) {
+	for _, elt := range row.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		if keyID, ok := kv.Key.(*ast.Ident); ok && keyID.Name == field {
+			return spacedSubtestFromLit(fset, rel, kv.Value)
+		}
+	}
+	return SpacedSubtest{}, false
+}
+
+func extractSliceFieldSpacedSubtests(fset *token.FileSet, rel string, cl *ast.CompositeLit, field string) []SpacedSubtest {
+	var out []SpacedSubtest
+	for _, row := range extractTableRows(cl) {
+		if sub, ok := extractRowFieldSpacedSubtest(fset, rel, row, field); ok {
+			out = append(out, sub)
+		}
+	}
+	return out
+}
+
+func exprIdentName(expr ast.Expr) string {
+	if id, ok := expr.(*ast.Ident); ok && id.Name != "_" {
+		return id.Name
+	}
+	return ""
+}
+
+func spacedSubtestsForRunArg(fset *token.FileSet, rel string, arg ast.Expr, keyVar, valVar string, cl *ast.CompositeLit) []SpacedSubtest {
+	if id, ok := arg.(*ast.Ident); ok && keyVar != "" && id.Name == keyVar {
+		return extractMapKeySpacedSubtests(fset, rel, cl)
+	}
+	sel, ok := arg.(*ast.SelectorExpr)
+	if ok && valVar != "" && exprIdentName(sel.X) == valVar {
+		return extractSliceFieldSpacedSubtests(fset, rel, cl, sel.Sel.Name)
+	}
+	return nil
+}
+
+func findSpacedRunsInRange(fset *token.FileSet, rel string, rs *ast.RangeStmt, byVar map[string]*ast.CompositeLit) []SpacedSubtest {
+	cl := resolveRangeTableLit(rs.X, byVar)
+	if cl == nil || rs.Body == nil {
+		return nil
+	}
+	keyVar := exprIdentName(rs.Key)
+	valVar := exprIdentName(rs.Value)
+	var out []SpacedSubtest
+	ast.Inspect(rs.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if ok && isTestingRunCall(call) {
+			out = append(out, spacedSubtestsForRunArg(fset, rel, call.Args[0], keyVar, valVar, cl)...)
+		}
+		return true
+	})
+	return out
+}
+
+func findTableSpacedSubtestsInFile(fset *token.FileSet, rel string, file *ast.File) []SpacedSubtest {
+	var out []SpacedSubtest
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+			continue
+		}
+		byVar := collectAnyTableLitsByVar(fn.Body)
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if rs, ok := n.(*ast.RangeStmt); ok {
+				out = append(out, findSpacedRunsInRange(fset, rel, rs, byVar)...)
+			}
+			return true
+		})
+	}
+	return out
+}
+
+func spacedSubtestFromNode(fset *token.FileSet, rel string, n ast.Node) (SpacedSubtest, bool) {
+	call, ok := n.(*ast.CallExpr)
+	if !ok || !isTestingRunCall(call) {
+		return SpacedSubtest{}, false
+	}
+	sub, ok := spacedSubtestFromLit(fset, rel, call.Args[0])
+	if !ok {
+		return SpacedSubtest{}, false
+	}
+	sub.Line = fset.Position(call.Pos()).Line
+	return sub, true
 }
 
 func isTestingRunCall(call *ast.CallExpr) bool {

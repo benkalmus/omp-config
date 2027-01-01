@@ -248,7 +248,7 @@ test("gate blocks new Python rule findings and guard reports them", async () => 
 		assertProjectArgs(pyrightArgs);
 		const basePyright = pyrightArgs.filter(args => args.some(arg => arg.includes("quality-rev-")));
 		const currentPyright = pyrightArgs.filter(args => args.some(arg => arg.includes("quality-index-")));
-		assert.ok(basePyright.length > 0);
+		assert.equal(basePyright.length, 0);
 		assert.ok(currentPyright.length > 0);
 
 		pyrightArgs.length = 0;

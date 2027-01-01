@@ -20,7 +20,8 @@ app.session.observe: []
 
 # Defaults pinned so an omp release cannot move them silently
 app.agents.hub: Alt+A
-app.model.select: Alt+M
+# Alt+Shift+M is the preset-oriented chord: the model hub, where p / Shift+P cycles saved presets.
+app.model.select: [Alt+M, Alt+Shift+M]
 app.plan.toggle: Alt+Shift+P
 app.history.search: Ctrl+R
 

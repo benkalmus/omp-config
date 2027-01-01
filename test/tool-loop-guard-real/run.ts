@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { MAX_LOOP_RECOVERIES } from "../../omp/.omp/agent/hooks/post/tool-loop-guard.ts";
 
 const HARNESS_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HARNESS_DIR, "../..");
@@ -13,9 +14,16 @@ const HOOK_REL = "omp/.omp/agent/hooks/post/tool-loop-guard.ts";
 const TMUX_SESSION = "loopguard";
 const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const FIXTURE = "loop guard fixture";
-const EXPECTED_RECOVERIES = 3;
+const SILENT_RESULT_TEXT = "(no output, exit code 0)";
 
-type Scenario = "arg-drift" | "alternating" | "interleaved" | "recover" | "runaway" | "subagent";
+type Scenario =
+	| "arg-drift"
+	| "alternating"
+	| "interleaved"
+	| "recover"
+	| "runaway"
+	| "silent-drift"
+	| "subagent";
 
 interface ChatMessage {
 	role?: string;
@@ -229,51 +237,72 @@ function loopBash(intent: string, comment?: number): ScriptedReply {
 	return { kind: "tool", name: "bash", arguments: { command, i: intent } };
 }
 
+// silentPipeline grows the exclusion list each call, so the arguments differ while the command head and the empty result stay the same.
+function silentPipeline(call: number): ScriptedReply {
+	const exclusions = Array.from({ length: call }, (_, term) => `term${term}`).join("|");
+	return {
+		kind: "tool",
+		name: "bash",
+		arguments: {
+			command: `journalctl --user -u loop-guard-fixture --no-pager -o cat 2>/dev/null | grep -v 'No entries' | grep -viE '${exclusions}' | tail -20`,
+			i: `checking fixture logs pass ${call}`,
+		},
+	};
+}
+
+function subagentReply(state: ScriptState, sawRecovery: boolean, isChild: boolean): ScriptedReply {
+	if (!isChild) {
+		if (state.calls === 1) {
+			return {
+				kind: "tool",
+				name: "task",
+				arguments: {
+					agent: "task",
+					name: "ChildLoop",
+					task: "CHILD LOOP TASK: read note.txt repeatedly and report done.",
+					solutionSpace: "one fix: follow the child task",
+				},
+			};
+		}
+		return { kind: "text", text: "done" };
+	}
+	if (sawRecovery) return { kind: "text", text: "done" };
+	if (state.childCalls <= 12) return loopBash("reading note");
+	return { kind: "text", text: "done" };
+}
+
+function interleavedReply(call: number): ScriptedReply {
+	if (call <= 5) return loopBash("checking note");
+	if (call === 6) return { kind: "tool", name: "read", arguments: { path: "note.txt" } };
+	if (call <= 14) return loopBash("checking note");
+	return { kind: "text", text: "done" };
+}
+
+function alternatingReply(call: number): ScriptedReply {
+	if (call <= 16) {
+		return call % 2 === 1
+			? loopBash("checking note")
+			: { kind: "tool", name: "read", arguments: { path: "note.txt" } };
+	}
+	return { kind: "text", text: "done" };
+}
+
 function scriptedReply(
 	scenario: Scenario,
 	state: ScriptState,
 	sawRecovery: boolean,
 	isChild: boolean,
 ): ScriptedReply {
-	if (scenario === "subagent") {
-		if (!isChild) {
-			if (state.calls === 1) {
-				return {
-					kind: "tool",
-					name: "task",
-					arguments: {
-						agent: "task",
-						name: "ChildLoop",
-						task: "CHILD LOOP TASK: read note.txt repeatedly and report done.",
-						solutionSpace: "one fix: follow the child task",
-					},
-				};
-			}
-			return { kind: "text", text: "done" };
-		}
-		if (sawRecovery) return { kind: "text", text: "done" };
-		if (state.childCalls <= 12) return loopBash("reading note");
-		return { kind: "text", text: "done" };
-	}
+	if (scenario === "subagent") return subagentReply(state, sawRecovery, isChild);
 	if (sawRecovery && scenario !== "runaway") return { kind: "text", text: "done" };
 	const call = state.calls;
-	if (scenario === "interleaved") {
-		if (call <= 5) return loopBash("checking note");
-		if (call === 6) return { kind: "tool", name: "read", arguments: { path: "note.txt" } };
-		if (call <= 14) return loopBash("checking note");
-		return { kind: "text", text: "done" };
-	}
+	if (scenario === "silent-drift") return call <= 20 ? silentPipeline(call) : { kind: "text", text: "done" };
+	if (scenario === "interleaved") return interleavedReply(call);
 	if (scenario === "arg-drift") {
 		if (call <= 14) return loopBash(`checking pass ${call}`, call);
 		return { kind: "text", text: "done" };
 	}
-	if (scenario === "alternating") {
-		if (call <= 16) {
-			if (call % 2 === 1) return loopBash("checking note");
-			return { kind: "tool", name: "read", arguments: { path: "note.txt" } };
-		}
-		return { kind: "text", text: "done" };
-	}
+	if (scenario === "alternating") return alternatingReply(call);
 	if (scenario === "recover") {
 		if (call <= 12) return loopBash("reading note");
 		return { kind: "text", text: "done" };
@@ -485,7 +514,7 @@ function resolveExtensionPath(
 
 function createRunDir(outDir: string | undefined, scenario: Scenario): string {
 	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-	const runDir = outDir ? resolve(outDir) : join(HARNESS_DIR, "runs", `${stamp}-${scenario}`);
+	const runDir = outDir ? resolve(outDir) : join(tmpdir(), "omp-loop-guard-runs", `${stamp}-${scenario}`);
 	mkdirSync(runDir, { recursive: true });
 	return runDir;
 }
@@ -553,6 +582,13 @@ async function settleSession(
 	}
 }
 
+const REPRODUCED_FIXTURE_THRESHOLDS: Partial<Record<Scenario, number>> = {
+	interleaved: 8,
+	"arg-drift": 10,
+	alternating: 12,
+	"silent-drift": 8,
+};
+
 function evaluate(scenario: Scenario, messages: SessionMessage[], sessionsDir: string): ScenarioResult["status"] {
 	if (scenario === "subagent") {
 		const childFile = findChildSessionPath(sessionsDir);
@@ -589,27 +625,19 @@ function evaluate(scenario: Scenario, messages: SessionMessage[], sessionsDir: s
 			message.role === "user" && message.attribution === "agent" && message.text.includes(RECOVERY_MARKER),
 	).length;
 	const done = messages.some(message => message.role === "assistant" && message.text.includes("done"));
+	const resultMarker = scenario === "silent-drift" ? SILENT_RESULT_TEXT : FIXTURE;
 	const fixtureResults = messages
 		.map((message, index) => ({ message, index }))
-		.filter(({ message }) => message.role === "toolResult" && message.text.includes(FIXTURE));
+		.filter(({ message }) => message.role === "toolResult" && message.text.includes(resultMarker));
 	const afterRecovery =
 		recoveryIndex < 0
 			? fixtureResults.length
 			: fixtureResults.filter(({ index }) => index > recoveryIndex).length;
 	const recovered = recoveryCount >= 1 && afterRecovery === 0 && done;
-	if (scenario === "interleaved") {
+	const threshold = REPRODUCED_FIXTURE_THRESHOLDS[scenario];
+	if (threshold !== undefined) {
 		if (recovered) return "clean";
-		if (recoveryCount === 0 && fixtureResults.length >= 8) return "reproduced";
-		return "inconclusive";
-	}
-	if (scenario === "arg-drift") {
-		if (recovered) return "clean";
-		if (recoveryCount === 0 && fixtureResults.length >= 10) return "reproduced";
-		return "inconclusive";
-	}
-	if (scenario === "alternating") {
-		if (recovered) return "clean";
-		if (recoveryCount === 0 && fixtureResults.length >= 12) return "reproduced";
+		if (recoveryCount === 0 && fixtureResults.length >= threshold) return "reproduced";
 		return "inconclusive";
 	}
 	if (scenario === "recover") {
@@ -617,7 +645,7 @@ function evaluate(scenario: Scenario, messages: SessionMessage[], sessionsDir: s
 		if (recoveryCount === 0 && !done && fixtureResults.length >= 4) return "reproduced";
 		return "inconclusive";
 	}
-	if (recoveryCount === EXPECTED_RECOVERIES && !done) return "clean";
+	if (recoveryCount === MAX_LOOP_RECOVERIES && !done) return "clean";
 	if (recoveryCount === 0 && !done && fixtureResults.length >= 4) return "reproduced";
 	return "inconclusive";
 }
@@ -675,7 +703,7 @@ async function main(): Promise<void> {
 		},
 	});
 	const scenario = values.scenario as Scenario;
-	if (!["arg-drift", "alternating", "interleaved", "recover", "runaway", "subagent"].includes(scenario)) {
+	if (!["arg-drift", "alternating", "interleaved", "recover", "runaway", "silent-drift", "subagent"].includes(scenario)) {
 		throw new Error(`Unknown scenario: ${scenario}`);
 	}
 	const runDir = createRunDir(values.out as string | undefined, scenario);

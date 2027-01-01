@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/printer"
 	"go/token"
+	"go/types"
 	"math"
 	"path/filepath"
 	"sort"
@@ -18,6 +19,7 @@ type dupOptions struct {
 	ifaceExcludeDirs []string
 	minFileCog       int
 	splitFileCog     int
+	baseFileStats    map[string]FileStat
 }
 
 var dupStdlibNoise = map[string]bool{
@@ -44,6 +46,7 @@ var stdInterfaceMethods = map[string]bool{
 type dupSpan struct {
 	pos, end token.Pos
 	tokens   []string
+	ngrams   map[string]bool
 	callees  map[string]bool
 }
 
@@ -61,31 +64,36 @@ type dupFuncSig struct {
 }
 
 type dupFunc struct {
-	qual  string
-	bare  string
-	recv  string
-	file  string
-	line  int
-	stmts int
-	cyc   int
-	sig   dupFuncSig
+	qual    string
+	bare    string
+	recv    string
+	file    string
+	line    int
+	endLine int
+	stmts   int
+	cyc     int
+	ngrams  map[string]bool
+	sig     dupFuncSig
 }
 
 type dupStruct struct {
-	name    string
-	file    string
-	line    int
-	fnames  map[string]bool
-	ftypes  map[string]bool
-	embeds  map[string]bool
-	methods map[string]bool
-	kind    string // "struct" | "config" | "error" | "mock"
+	name        string
+	file        string
+	line        int
+	endLine     int
+	fnames      map[string]bool
+	typedFields map[string]bool
+	ftypes      map[string]bool
+	embeds      map[string]bool
+	methods     map[string]bool
+	kind        string // "struct" | "config" | "error" | "mock"
 }
 
 type dupIface struct {
 	name    string
 	file    string
 	line    int
+	endLine int
 	methods map[string]bool
 }
 
@@ -93,6 +101,7 @@ type dupEnum struct {
 	typeName string
 	file     string
 	line     int
+	endLine  int
 	values   map[string]bool
 }
 
@@ -187,13 +196,15 @@ func (c *dupCorpus) indexFuncDecl(rel string, d *ast.FuncDecl, isTest bool) {
 		}
 	}
 	c.funcs = append(c.funcs, dupFunc{
-		qual:  qual,
-		bare:  d.Name.Name,
-		recv:  recv,
-		file:  rel,
-		line:  c.fset.Position(d.Pos()).Line,
-		stmts: len(d.Body.List),
-		cyc:   calcCyclomatic(d.Body),
+		qual:    qual,
+		bare:    d.Name.Name,
+		recv:    recv,
+		file:    rel,
+		line:    c.fset.Position(d.Pos()).Line,
+		endLine: c.fset.Position(d.End()).Line,
+		stmts:   len(d.Body.List),
+		cyc:     calcCyclomatic(d.Body),
+		ngrams:  dupNgrams(toks, 3),
 		sig: dupFuncSig{
 			tokens:      toks,
 			callees:     callees,
@@ -238,10 +249,13 @@ func (c *dupCorpus) indexEnumSpec(rel string, vs *ast.ValueSpec) {
 		return
 	}
 	key := dupTypeKey(rel, tn)
+	endLine := c.fset.Position(vs.End()).Line
 	ep := c.enums[key]
 	if ep == nil {
-		ep = &dupEnum{typeName: tn, file: rel, line: c.fset.Position(vs.Pos()).Line, values: map[string]bool{}}
+		ep = &dupEnum{typeName: tn, file: rel, line: c.fset.Position(vs.Pos()).Line, endLine: endLine, values: map[string]bool{}}
 		c.enums[key] = ep
+	} else if endLine > ep.endLine {
+		ep.endLine = endLine
 	}
 	for i, val := range vs.Values {
 		if bl, ok := val.(*ast.BasicLit); ok {
@@ -252,6 +266,34 @@ func (c *dupCorpus) indexEnumSpec(rel string, vs *ast.ValueSpec) {
 	}
 }
 
+func formatFieldTypeList(fl *ast.FieldList) string {
+	if fl == nil || len(fl.List) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(fl.List))
+	for _, f := range fl.List {
+		tstr := types.ExprString(f.Type)
+		n := max(len(f.Names), 1)
+		for range n {
+			parts = append(parts, tstr)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func ifaceMethodSig(name string, expr ast.Expr) string {
+	ft, ok := expr.(*ast.FuncType)
+	if !ok {
+		return name
+	}
+	params := formatFieldTypeList(ft.Params)
+	results := formatFieldTypeList(ft.Results)
+	if results == "" {
+		return name + "(" + params + ")"
+	}
+	return name + "(" + params + ")" + results
+}
+
 func (c *dupCorpus) indexIfaceSpec(rel string, ts *ast.TypeSpec, it *ast.InterfaceType) {
 	if it.Methods == nil || c.isIfaceExcluded(rel) {
 		return
@@ -259,7 +301,7 @@ func (c *dupCorpus) indexIfaceSpec(rel string, ts *ast.TypeSpec, it *ast.Interfa
 	meths := map[string]bool{}
 	for _, fl := range it.Methods.List {
 		for _, nm := range fl.Names {
-			meths[nm.Name] = true
+			meths[ifaceMethodSig(nm.Name, fl.Type)] = true
 		}
 	}
 	if len(meths) >= 2 {
@@ -267,6 +309,7 @@ func (c *dupCorpus) indexIfaceSpec(rel string, ts *ast.TypeSpec, it *ast.Interfa
 			name:    ts.Name.Name,
 			file:    rel,
 			line:    c.fset.Position(ts.Pos()).Line,
+			endLine: c.fset.Position(ts.End()).Line,
 			methods: meths,
 		})
 	}
@@ -312,22 +355,28 @@ func classifyStructKind(nm string, isTestDoublePath bool) string {
 	return "struct"
 }
 
-func collectStructFields(fields []*ast.Field) (map[string]bool, map[string]bool, map[string]bool) {
-	fnames, ftypes, embeds := map[string]bool{}, map[string]bool{}, map[string]bool{}
+func collectStructFields(fields []*ast.Field) (map[string]bool, map[string]bool, map[string]bool, map[string]bool) {
+	fnames := map[string]bool{}
+	typedFields := map[string]bool{}
+	ftypes := map[string]bool{}
+	embeds := map[string]bool{}
 	for _, fl := range fields {
 		tn := dupTypeName(fl.Type)
+		normType := strings.ToLower(strings.ReplaceAll(types.ExprString(fl.Type), " ", ""))
 		if tn != "" && tn != "string" && tn != "int" && tn != "bool" {
 			ftypes[tn] = true
 		}
 		if len(fl.Names) == 0 && tn != "" {
 			fnames[tn] = true
 			embeds[tn] = true
+			typedFields[strings.ToLower(tn)+":"+normType] = true
 		}
 		for _, id := range fl.Names {
 			fnames[id.Name] = true
+			typedFields[strings.ToLower(id.Name)+":"+normType] = true
 		}
 	}
-	return fnames, ftypes, embeds
+	return fnames, typedFields, ftypes, embeds
 }
 
 func (c *dupCorpus) indexStructSpec(rel string, ts *ast.TypeSpec, st *ast.StructType, isTest bool, isTestDoublePath bool) {
@@ -338,16 +387,27 @@ func (c *dupCorpus) indexStructSpec(rel string, ts *ast.TypeSpec, st *ast.Struct
 	if isTest && kind != "mock" {
 		return
 	}
-	fnames, ftypes, embeds := collectStructFields(st.Fields.List)
+	fnames, typedFields, ftypes, embeds := collectStructFields(st.Fields.List)
 	c.structs = append(c.structs, dupStruct{
-		name:   ts.Name.Name,
-		file:   rel,
-		line:   c.fset.Position(ts.Pos()).Line,
-		fnames: fnames,
-		ftypes: ftypes,
-		embeds: embeds,
-		kind:   kind,
+		name:        ts.Name.Name,
+		file:        rel,
+		line:        c.fset.Position(ts.Pos()).Line,
+		endLine:     c.fset.Position(ts.End()).Line,
+		fnames:      fnames,
+		typedFields: typedFields,
+		ftypes:      ftypes,
+		embeds:      embeds,
+		kind:        kind,
 	})
+}
+
+func mergeEmbeddedStructFields(dst *dupStruct, emb dupStruct) {
+	for ef := range emb.fnames {
+		dst.fnames[ef] = true
+	}
+	for tf := range emb.typedFields {
+		dst.typedFields[tf] = true
+	}
 }
 
 func (c *dupCorpus) finalizeStructs() {
@@ -364,9 +424,7 @@ func (c *dupCorpus) finalizeStructs() {
 		pkgDir := filepath.Dir(c.structs[i].file)
 		for embName := range c.structs[i].embeds {
 			if emb, ok := byKey[pkgDir+":"+embName]; ok {
-				for ef := range emb.fnames {
-					c.structs[i].fnames[ef] = true
-				}
+				mergeEmbeddedStructFields(&c.structs[i], emb)
 			}
 		}
 	}
@@ -394,19 +452,27 @@ func isParallelMethodCandidate(a, b dupFunc) bool {
 	return len(a.sig.tokens) >= 2 && len(b.sig.tokens) >= 2
 }
 
+func isHighParallelOverlap(ov2, ovSel float64, interCall, interSel int) bool {
+	return (ov2 >= 0.60 && (interCall >= 1 || interSel >= 2)) || (ovSel >= 0.65 && interSel >= 3)
+}
+
 func evalParallelMethodDup(a, b dupFunc) (RuleFinding, bool) {
-	if !isParallelMethodCandidate(a, b) {
+	if !isParallelMethodCandidate(a, b) || areSiblingDelegatingWrappers(a, b) {
 		return RuleFinding{}, false
 	}
 	ov2, _ := dupOverlap(dupBigrams(a.sig.tokens), dupBigrams(b.sig.tokens))
 	_, interCall := dupOverlap(a.sig.callees, b.sig.callees)
 	ovSel, interSel := dupOverlap(a.sig.selectors, b.sig.selectors)
-	msg := fmt.Sprintf("parallel receiver methods %s (%s) and %s (%s) duplicate logic", a.qual, a.file, b.qual, b.file)
-	if (ov2 >= 0.60 && (interCall >= 1 || interSel >= 2)) || (ovSel >= 0.65 && interSel >= 3) {
-		return makeDupFinding(a.file, a.line, "error:parallel-method", a.qual, b.qual, msg), true
+	ov := max(ov2, ovSel)
+	spanA := dupFindingSpan(a.file, a.line, a.endLine)
+	spanB := dupFindingSpan(b.file, b.line, b.endLine)
+	if isHighParallelOverlap(ov2, ovSel, interCall, interSel) {
+		msg := fmt.Sprintf("parallel receiver methods %s (%s) and %s (%s) duplicate logic (overlap=%.2f); double-check whether shared logic can be extracted without changing error contracts or log levels", a.qual, a.file, b.qual, b.file, ov)
+		return makeDupFinding(spanA, spanB, "advisory:parallel-method", a.qual, b.qual, msg), true
 	}
 	if ov2 >= 0.40 || (ovSel >= 0.50 && interSel >= 2) {
-		return makeDupFinding(a.file, a.line, "advisory:parallel-method", a.qual, b.qual, msg), true
+		msg := fmt.Sprintf("parallel receiver methods %s (%s) and %s (%s) duplicate logic (overlap=%.2f); double-check whether shared setup can be extracted", a.qual, a.file, b.qual, b.file, ov)
+		return makeDupFinding(spanA, spanB, "advisory:parallel-method", a.qual, b.qual, msg), true
 	}
 	return RuleFinding{}, false
 }
@@ -416,7 +482,7 @@ func evalFuncAdvisoryDup(a, b dupFunc) (RuleFinding, bool) {
 	jCall := dupJaccard(a.sig.callees, b.sig.callees)
 	if interCall >= 3 && jCall >= 0.50 && ovCall >= 0.65 {
 		msg := fmt.Sprintf("sibling helpers %s (%s) and %s (%s) share %d domain callees (jaccard=%.2f)", a.qual, a.file, b.qual, b.file, interCall, jCall)
-		return makeDupFinding(a.file, a.line, "advisory:shared-callees", a.qual, b.qual, msg), true
+		return makeDupFinding(dupFindingSpan(a.file, a.line, a.endLine), dupFindingSpan(b.file, b.line, b.endLine), "advisory:shared-callees", a.qual, b.qual, msg), true
 	}
 	return RuleFinding{}, false
 }
@@ -444,26 +510,26 @@ func evalFuncTokenDup(a, b dupFunc) (RuleFinding, bool) {
 	if areSiblingDelegatingWrappers(a, b) {
 		return RuleFinding{}, false
 	}
-	ga, gb := dupNgrams(a.sig.tokens, 3), dupNgrams(b.sig.tokens, 3)
-	_, interCall := dupOverlap(a.sig.callees, b.sig.callees)
-	if interCall < 1 {
-		return RuleFinding{}, false
-	}
+	ga, gb := a.ngrams, b.ngrams
+	spanA := dupFindingSpan(a.file, a.line, a.endLine)
+	spanB := dupFindingSpan(b.file, b.line, b.endLine)
 	if jTok := dupJaccard(ga, gb); jTok >= 0.42 {
 		msg := fmt.Sprintf("duplicated function logic: %s (%s) and %s (%s) share 3-gram jaccard=%.2f", a.qual, a.file, b.qual, b.file, jTok)
-		return makeDupFinding(a.file, a.line, "advisory:similar-function", a.qual, b.qual, msg), true
+		return makeDupFinding(spanA, spanB, "advisory:similar-function", a.qual, b.qual, msg), true
 	}
 	if ovTok, interTok := dupOverlap(ga, gb); ovTok >= 0.55 && interTok >= 4 {
 		msg := fmt.Sprintf("duplicated branch skeleton: %s (%s) and %s (%s) share 3-gram overlap=%.2f", a.qual, a.file, b.qual, b.file, ovTok)
-		return makeDupFinding(a.file, a.line, "advisory:shared-skeleton", a.qual, b.qual, msg), true
+		return makeDupFinding(spanA, spanB, "advisory:shared-skeleton", a.qual, b.qual, msg), true
 	}
 	return RuleFinding{}, false
 }
 
 func evalFuncPairDup(a, b dupFunc) (RuleFinding, bool) {
+	spanA := dupFindingSpan(a.file, a.line, a.endLine)
+	spanB := dupFindingSpan(b.file, b.line, b.endLine)
 	if a.sig.exactBody != "" && a.sig.exactBody == b.sig.exactBody {
 		msg := fmt.Sprintf("exact duplicate function body: %s (%s) and %s (%s)", a.qual, a.file, b.qual, b.file)
-		return makeDupFinding(a.file, a.line, "error:exact-body", a.qual, b.qual, msg), true
+		return makeDupFinding(spanA, spanB, "error:exact-body", a.qual, b.qual, msg), true
 	}
 	if f, ok := evalParallelMethodDup(a, b); ok {
 		return f, true
@@ -471,12 +537,15 @@ func evalFuncPairDup(a, b dupFunc) (RuleFinding, bool) {
 	if len(a.sig.tokens) < 4 || len(b.sig.tokens) < 4 {
 		return RuleFinding{}, false
 	}
+	if _, interCall := dupOverlap(a.sig.callees, b.sig.callees); interCall < 1 {
+		return RuleFinding{}, false
+	}
 	if f, ok := evalFuncTokenDup(a, b); ok {
 		return f, true
 	}
 	if subOv, ok := bestSubSpanOverlap(a.sig.spans, b.sig.spans); ok {
 		msg := fmt.Sprintf("duplicated loop/guard block: %s (%s) and %s (%s) share subblock overlap=%.2f", a.qual, a.file, b.qual, b.file, subOv)
-		return makeDupFinding(a.file, a.line, "advisory:shared-block", a.qual, b.qual, msg), true
+		return makeDupFinding(spanA, spanB, "advisory:shared-block", a.qual, b.qual, msg), true
 	}
 	return evalFuncAdvisoryDup(a, b)
 }
@@ -485,23 +554,29 @@ func subSpanMatches(ov float64, inter, sc int) bool {
 	return (sc >= 2 && ov >= 0.65 && inter >= 3) || (sc >= 1 && ov >= 0.80 && inter >= 5)
 }
 
+func evalSubSpanPair(sa, sb dupSpan) float64 {
+	if len(sb.ngrams) < 2 || len(sb.callees) == 0 {
+		return 0
+	}
+	_, sc := dupOverlap(sa.callees, sb.callees)
+	if sc < 1 {
+		return 0
+	}
+	ov, inter := dupOverlap(sa.ngrams, sb.ngrams)
+	if subSpanMatches(ov, inter, sc) {
+		return ov
+	}
+	return 0
+}
+
 func bestSubSpanOverlap(saList, sbList []dupSpan) (float64, bool) {
 	best := 0.0
 	for _, sa := range saList {
-		sga := dupNgrams(sa.tokens, 3)
-		if len(sga) < 2 {
+		if len(sa.ngrams) < 2 || len(sa.callees) == 0 {
 			continue
 		}
 		for _, sb := range sbList {
-			sgb := dupNgrams(sb.tokens, 3)
-			if len(sgb) < 2 {
-				continue
-			}
-			_, sc := dupOverlap(sa.callees, sb.callees)
-			if sc < 1 {
-				continue
-			}
-			if ov, inter := dupOverlap(sga, sgb); subSpanMatches(ov, inter, sc) && ov > best {
+			if ov := evalSubSpanPair(sa, sb); ov > best {
 				best = ov
 			}
 		}
@@ -637,25 +712,31 @@ func (c *dupCorpus) findStructDuplicates() []RuleFinding {
 }
 
 func evalSpecialStructDup(a, b dupStruct) (RuleFinding, bool) {
+	spanA := dupFindingSpan(a.file, a.line, a.endLine)
+	spanB := dupFindingSpan(b.file, b.line, b.endLine)
 	if a.kind == "mock" && b.kind == "mock" {
 		if ov, inter := dupOverlap(a.methods, b.methods); ov >= 0.70 && inter >= 2 {
 			msg := fmt.Sprintf("duplicate test double: %s (%s) and %s (%s) share %d methods; reuse shared testutils/testhelpers", a.name, a.file, b.name, b.file, inter)
-			return makeDupFinding(a.file, a.line, "error:duplicate-mock", a.name, b.name, msg), true
+			return makeDupFinding(spanA, spanB, "error:duplicate-mock", a.name, b.name, msg), true
 		}
 	}
 	if a.kind == "error" && b.kind == "error" && len(a.fnames) >= 2 && len(b.fnames) >= 2 {
 		if jF := dupJaccard(a.fnames, b.fnames); jF >= 0.60 {
 			msg := fmt.Sprintf("duplicate custom error struct: %s (%s) and %s (%s) share field jaccard=%.2f", a.name, a.file, b.name, b.file, jF)
-			return makeDupFinding(a.file, a.line, "error:duplicate-error", a.name, b.name, msg), true
+			return makeDupFinding(spanA, spanB, "error:duplicate-error", a.name, b.name, msg), true
 		}
 	}
 	return RuleFinding{}, false
 }
 
-func countNonMetaShared(a, b map[string]bool) int {
+func countNonMetaTypedShared(a, b map[string]bool) int {
 	n := 0
 	for k := range a {
-		if b[k] && !genericMetaFields[k] {
+		if !b[k] {
+			continue
+		}
+		fname, _, _ := strings.Cut(k, ":")
+		if !genericMetaFields[fname] {
 			n++
 		}
 	}
@@ -663,21 +744,23 @@ func countNonMetaShared(a, b map[string]bool) int {
 }
 
 func isNameBoostedStructMatch(a, b dupStruct, nonMeta int, ovF, jT float64) bool {
-	return nonMeta >= 2 && dupJaroWinkler(a.name, b.name) >= 0.82 && (ovF >= 0.45 || jT >= 0.50)
+	return nonMeta >= 3 && dupJaroWinkler(a.name, b.name) >= 0.82 && (ovF >= 0.45 || jT >= 0.50)
 }
 
 func evalStructShapeDup(a, b dupStruct) (RuleFinding, bool) {
-	jF := dupJaccard(a.fnames, b.fnames)
-	ovF, interF := dupOverlap(a.fnames, b.fnames)
-	nonMeta := countNonMetaShared(a.fnames, b.fnames)
+	jTyped := dupJaccard(a.typedFields, b.typedFields)
+	ovTyped, interTyped := dupOverlap(a.typedFields, b.typedFields)
+	nonMetaTyped := countNonMetaTypedShared(a.typedFields, b.typedFields)
 	jT := dupJaccard(a.ftypes, b.ftypes)
-	if nonMeta >= 2 && jF >= 0.60 {
-		msg := fmt.Sprintf("duplicated struct shape: %s (%s) and %s (%s) share %d fields (jaccard=%.2f)", a.name, a.file, b.name, b.file, interF, jF)
-		return makeDupFinding(a.file, a.line, "error:duplicate-struct", a.name, b.name, msg), true
+	spanA := dupFindingSpan(a.file, a.line, a.endLine)
+	spanB := dupFindingSpan(b.file, b.line, b.endLine)
+	if nonMetaTyped >= 3 && jTyped >= 0.65 {
+		msg := fmt.Sprintf("duplicated struct shape: %s (%s) and %s (%s) share %d fields (jaccard=%.2f); double-check whether they share one domain lifecycle before unifying", a.name, a.file, b.name, b.file, interTyped, jTyped)
+		return makeDupFinding(spanA, spanB, "advisory:duplicate-struct", a.name, b.name, msg), true
 	}
-	if nonMeta >= 6 || (nonMeta >= 2 && ovF >= 0.55 && interF >= 3) || isNameBoostedStructMatch(a, b, nonMeta, ovF, jT) {
-		msg := fmt.Sprintf("similar structs %s (%s) and %s (%s) share %d fields; verify whether one can be unified", a.name, a.file, b.name, b.file, interF)
-		return makeDupFinding(a.file, a.line, "advisory:similar-struct", a.name, b.name, msg), true
+	if nonMetaTyped >= 6 || (nonMetaTyped >= 3 && ovTyped >= 0.60 && interTyped >= 4) || isNameBoostedStructMatch(a, b, nonMetaTyped, ovTyped, jT) {
+		msg := fmt.Sprintf("similar structs %s (%s) and %s (%s) share %d fields; verify whether one can be unified", a.name, a.file, b.name, b.file, interTyped)
+		return makeDupFinding(spanA, spanB, "advisory:similar-struct", a.name, b.name, msg), true
 	}
 	return RuleFinding{}, false
 }
@@ -692,7 +775,7 @@ func (c *dupCorpus) evalStructPairDup(a, b dupStruct) (RuleFinding, bool) {
 	if f, ok := evalSpecialStructDup(a, b); ok {
 		return f, true
 	}
-	if min(len(a.fnames), len(b.fnames)) < 2 || a.kind == "mock" || b.kind == "mock" {
+	if min(len(a.typedFields), len(b.typedFields)) < 3 || a.kind == "mock" || b.kind == "mock" {
 		return RuleFinding{}, false
 	}
 	return evalStructShapeDup(a, b)
@@ -708,27 +791,36 @@ func (c *dupCorpus) evalParamBagDup(st dupStruct) (RuleFinding, bool) {
 		}
 		if ov, inter := dupOverlap(st.fnames, fn.sig.paramNames); inter >= 4 && ov >= 0.75 {
 			msg := fmt.Sprintf("struct %s mirrors %d/%d parameters of %s", st.name, inter, len(fn.sig.paramNames), fn.qual)
-			return makeDupFinding(st.file, st.line, "advisory:param-bag-mirror", st.name, fn.qual, msg), true
+			return makeDupFinding(dupFindingSpan(st.file, st.line, st.endLine), dupFindingSpan(fn.file, fn.line, fn.endLine), "advisory:param-bag-mirror", st.name, fn.qual, msg), true
 		}
 	}
 	return RuleFinding{}, false
 }
 
 type dupNamedSet struct {
-	name  string
-	file  string
-	line  int
-	items map[string]bool
+	name    string
+	file    string
+	line    int
+	endLine int
+	items   map[string]bool
 }
 
-func findNamedSetDuplicates(list []dupNamedSet, sevSignal, msgFmt string) []RuleFinding {
+func findNamedSetDuplicates(list []dupNamedSet, signal, exactMsgFmt, partialMsgFmt string) []RuleFinding {
 	var out []RuleFinding
 	for i := range list {
 		for j := i + 1; j < len(list); j++ {
 			a, b := list[i], list[j]
-			if ov, inter := dupOverlap(a.items, b.items); ov >= 0.70 && inter >= 2 {
-				msg := fmt.Sprintf(msgFmt, a.name, a.file, b.name, b.file, inter)
-				out = append(out, makeDupFinding(a.file, a.line, sevSignal, a.name, b.name, msg))
+			ov, inter := dupOverlap(a.items, b.items)
+			spanA := dupFindingSpan(a.file, a.line, a.endLine)
+			spanB := dupFindingSpan(b.file, b.line, b.endLine)
+			if len(a.items) == len(b.items) && inter == len(a.items) && inter >= 2 {
+				msg := fmt.Sprintf(exactMsgFmt, a.name, a.file, b.name, b.file, inter)
+				out = append(out, makeDupFinding(spanA, spanB, "error:"+signal, a.name, b.name, msg))
+				continue
+			}
+			if ov >= 0.70 && inter >= 2 {
+				msg := fmt.Sprintf(partialMsgFmt, a.name, a.file, b.name, b.file, inter, ov)
+				out = append(out, makeDupFinding(spanA, spanB, "advisory:"+signal, a.name, b.name, msg))
 			}
 		}
 	}
@@ -741,16 +833,21 @@ func (c *dupCorpus) findInterfaceDuplicates() []RuleFinding {
 	}
 	sets := make([]dupNamedSet, 0, len(c.ifaces))
 	for _, it := range c.ifaces {
-		sets = append(sets, dupNamedSet{name: it.name, file: it.file, line: it.line, items: it.methods})
+		sets = append(sets, dupNamedSet{name: it.name, file: it.file, line: it.line, endLine: it.endLine, items: it.methods})
 	}
-	return findNamedSetDuplicates(sets, "error:duplicate-interface", "overlapping interfaces %s (%s) and %s (%s) share %d methods; consolidate in a shared interfaces package")
+	return findNamedSetDuplicates(
+		sets,
+		"duplicate-interface",
+		"overlapping interfaces %s (%s) and %s (%s) share %d methods (jaccard=1.00); consolidate in a shared interfaces package",
+		"overlapping interfaces %s (%s) and %s (%s) share %d methods (overlap=%.2f); double-check whether these belong in a shared definition",
+	)
 }
 
 func (c *dupCorpus) findEnumDuplicates() []RuleFinding {
 	var sets []dupNamedSet
 	for _, ep := range c.enums {
 		if len(ep.values) >= 2 {
-			sets = append(sets, dupNamedSet{name: ep.typeName, file: ep.file, line: ep.line, items: ep.values})
+			sets = append(sets, dupNamedSet{name: ep.typeName, file: ep.file, line: ep.line, endLine: ep.endLine, items: ep.values})
 		}
 	}
 	sort.Slice(sets, func(i, j int) bool {
@@ -759,30 +856,44 @@ func (c *dupCorpus) findEnumDuplicates() []RuleFinding {
 		}
 		return sets[i].file < sets[j].file
 	})
-	return findNamedSetDuplicates(sets, "error:duplicate-enum", "duplicate enum constant sets %s (%s) and %s (%s) share %d values")
+	return findNamedSetDuplicates(
+		sets,
+		"duplicate-enum",
+		"duplicate enum constant sets %s (%s) and %s (%s) share %d values (jaccard=1.00)",
+		"duplicate enum constant sets %s (%s) and %s (%s) share %d values (overlap=%.2f); double-check whether these belong in a shared definition",
+	)
 }
 
 func dupTypeKey(rel, name string) string {
 	return filepath.Dir(rel) + ":" + name
 }
 
-func makeDupFinding(file string, line int, sevSignal, symA, symB, msg string) RuleFinding {
+func dupFindingSpan(file string, startLine, endLine int) FindingSpan {
+	if endLine < startLine {
+		endLine = startLine
+	}
+	return FindingSpan{
+		File:      file,
+		StartLine: startLine,
+		EndLine:   endLine,
+	}
+}
+
+func makeDupFinding(spanA, spanB FindingSpan, sevSignal, symA, symB, msg string) RuleFinding {
 	sev, signal, _ := strings.Cut(sevSignal, ":")
 	pair := []string{symA, symB}
 	sort.Strings(pair)
-	val := 1
-	if sev == "error" {
-		val = 2
-	}
 	return RuleFinding{
-		File:     file,
-		Line:     line,
+		File:     spanA.File,
+		Line:     spanA.StartLine,
 		Rule:     "dup-code",
 		Message:  msg,
 		Source:   "astcheck:dup-code:" + signal,
 		Severity: sev,
 		Symbol:   "pair:" + pair[0] + "|" + pair[1],
-		Value:    val,
+		Value:    1,
+		SpanA:    &spanA,
+		SpanB:    &spanB,
 	}
 }
 
@@ -1086,7 +1197,7 @@ func dupExtractSpans(body *ast.BlockStmt) []dupSpan {
 	add := func(pos, end token.Pos, node ast.Node) {
 		t, c, _, _ := dupTokenize(node)
 		if len(t) >= 4 {
-			spans = append(spans, dupSpan{pos: pos, end: end, tokens: t, callees: c})
+			spans = append(spans, dupSpan{pos: pos, end: end, tokens: t, ngrams: dupNgrams(t, 3), callees: c})
 		}
 	}
 	ast.Inspect(body, func(n ast.Node) bool {

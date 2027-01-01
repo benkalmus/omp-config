@@ -1,11 +1,14 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { posix } from "node:path";
-import { normalizePath, type LanguageAdapter, type AnalyzeRequest, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
+import { boundedDeadlineTimeout, normalizePath, resolveExecutable, type LanguageAdapter, type AnalyzeRequest, type RawFuncMetric, type SnapshotSettings } from "../adapters.ts";
+import { isExecTimeout } from "../index-compile.ts";
 import {
 	AnalysisError,
 	makeQualityReport,
+	type FileBudgetStat,
 	type QualityReport,
 	type FunctionMetric,
+	type ProdTypeInfo,
 	type SingleUseItem,
 	type SubtestItem,
 	type DirectiveItem,
@@ -34,8 +37,9 @@ interface RawSymbol {
 	name: string;
 }
 
-interface RawReport {
+type RawReport = Record<string, unknown> & {
 	production_lines?: number;
+	file_stats?: Record<string, FileBudgetStat>;
 	functions?: RawFuncMetric[];
 	test_functions?: RawSymbol[];
 	single_use_structs?: RawSingleUse[];
@@ -44,10 +48,11 @@ interface RawReport {
 	test_skips?: DirectiveItem[];
 	dead_unexported?: RawSymbol[];
 	rule_findings?: RuleFinding[];
-}
+};
 
 const goAdapter: LanguageAdapter = {
 	id: "go",
+	recursiveUnits: false,
 	extensions: [".go"],
 
 	ignores(path: string): boolean {
@@ -94,18 +99,20 @@ const goAdapter: LanguageAdapter = {
 			}
 		}
 		if (req.fileFilter) args.push("-file", req.fileFilter);
+		const timeout = boundedDeadlineTimeout(req.deadlineMs, req.referenceConfig?.analysisTimeoutMs ?? 30_000);
+		const startedAt = Date.now();
 		let res: { code: number; stdout: string; stderr?: string };
 		try {
-		res = await pi.exec("astcheck", args, { cwd: req.cwd });
-	} catch (err) {
-		throw new AnalysisError("astcheck", err instanceof Error ? err.message : String(err), "astcheck analyze");
-	}
-	if (res.code !== 0 || !res.stdout) {
-		const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
-		const detail =
-			stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
-		throw new AnalysisError("astcheck", detail, "astcheck analyze", res.code);
-	}
+			res = await pi.exec(resolveExecutable("astcheck") ?? "astcheck", args, { cwd: req.cwd, timeout });
+		} catch (err) {
+			const detail = err instanceof Error ? err.message : String(err);
+			throw new AnalysisError("astcheck", detail, "astcheck analyze", undefined, isExecTimeout(-1, detail, Date.now() - startedAt, timeout));
+		}
+		if (res.code !== 0 || !res.stdout) {
+			const stderr = typeof res.stderr === "string" ? res.stderr.trim() : "";
+			const detail = stderr || res.stdout.trim().split("\n")[0] || `exit code ${res.code}`;
+			throw new AnalysisError("astcheck", detail, "astcheck analyze", res.code, isExecTimeout(res.code, detail, Date.now() - startedAt, timeout));
+		}
 		return mapReport(parseGoReport(res.stdout));
 	},
 };
@@ -123,6 +130,7 @@ function mapReport(parsed: RawReport): QualityReport {
 		file: fn.file,
 		name: fn.name,
 		line: fn.line,
+		...(fn.lines !== undefined ? { lines: fn.lines } : {}),
 		cyclomatic: fn.cyclomatic ?? 0,
 		cognitive: fn.cognitive ?? 0,
 		paramCount: fn.param_count ?? 0,
@@ -177,10 +185,14 @@ function mapReport(parsed: RawReport): QualityReport {
 		symbol: item.symbol,
 		caller: item.caller,
 		value: item.value,
+		...(item.spanA ? { spanA: item.spanA } : {}),
+		...(item.spanB ? { spanB: item.spanB } : {}),
 	}));
 	return {
 		...makeQualityReport({
 			productionLines: parsed.production_lines ?? 0,
+			fileStats: parsed.file_stats,
+			prodTypes: mapRawProdTypes(parsed.prod_types),
 			metadata: {
 				language: "go",
 				analyzer: "astcheck",
@@ -201,4 +213,26 @@ function mapReport(parsed: RawReport): QualityReport {
 	};
 }
 
+function optionalStringList(val: unknown): string[] | undefined {
+	return Array.isArray(val) && val.length > 0 ? (val as string[]) : undefined;
+}
+
+function toProdTypeInfo(item: Record<string, unknown>): ProdTypeInfo {
+	const statusFields = optionalStringList(item.status_fields);
+	const bases = optionalStringList(item.bases);
+	return {
+		file: String(item.file ?? ""),
+		line: Number(item.line ?? 1),
+		name: String(item.name ?? ""),
+		exported: Boolean(item.exported),
+		fields: Number(item.fields ?? 0),
+		methods: Array.isArray(item.methods) ? (item.methods as string[]) : [],
+		...(statusFields ? { statusFields } : {}),
+		...(bases ? { bases } : {}),
+	};
+}
+
+function mapRawProdTypes(raw: unknown): ProdTypeInfo[] | undefined {
+	return Array.isArray(raw) ? raw.map(toProdTypeInfo) : undefined;
+}
 export { goAdapter };

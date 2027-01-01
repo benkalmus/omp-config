@@ -3,21 +3,42 @@ import { createHash } from "node:crypto";
 
 export const IDENTICAL_CALL_LIMIT = 4;
 export const UNCHANGED_RESULT_LIMIT = 6;
-export const MAX_LOOP_RECOVERIES = 3;
+export const MAX_LOOP_RECOVERIES = 10;
 export const OBSERVATION_WINDOW = 20;
 export const READ_STREAK_DISCOVERY_LIMIT = 18;
+export const READ_LINES_DISCOVERY_LIMIT = 3000;
 export const READ_STREAK_IMPL_LIMIT = 12;
+export const READ_LINES_IMPL_LIMIT = 1800;
+export const UNVERIFIED_EDIT_STREAK_LIMIT = 16;
+export const MULTI_FILE_EDIT_STREAK_LIMIT = 12;
+export const UNTESTED_MULTI_FILE_CALL_LIMIT = 45;
+export const POST_GREEN_COMMIT_MIN_CALLS = 35;
+const POST_GREEN_COOLDOWN_CALLS = 10;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
 const MUTATING_FILE_TOOLS: Record<string, boolean> = { edit: true, write: true };
+const CODE_FILE_EXT_RE = /\.(?:go|py|tsx?|jsx?|mjs|cjs|rs)$/i;
+// Split so edit-tool header sanitization cannot insert U+200B into the literal prefix.
+const EDIT_OPEN_PREFIX = "@" + "@:open ";
+const VERIFY_CMD_RE =
+	/\b(?:go\s+(?:build|test|vet)|pytest|pyright|ruff|mypy|tsc|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:build|test|check|lint|typecheck))|cargo\s+(?:check|build|test)|make\s+(?:test|check|build|lint))\b/;
+const COMMIT_CMD_RE = /\b(?:git\s+(?:-C\s+\S+\s+)*commit\b|commit\.draft\s*\(|\.\s*commit\s*\()/;
+const TEST_SUITE_CMD_RE =
+	/\b(?:go\s+test|pytest|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+test)|cargo\s+test|make\s+test)\b/;
+const COMPILE_ONLY_TEST_RE = /-run\s+['"]?\^\$['"]?/;
+const TEST_FAIL_OUTPUT_RE = /(?:^|\n)\s*(?:---\s*FAIL:|FAIL\s+\S+|FAILED\b)/;
 const READONLY_TOOLS = new Set(["read", "grep", "glob", "find", "lsp", "ast_grep"]);
 const READONLY_BASH_CMDS = new Set([
 	"find", "fd", "rg", "grep", "ls", "ag", "ack",
 	"cat", "sed", "head", "tail", "awk", "wc", "nl", "bat", "less", "more", "stat", "file", "tree", "cut",
+	"journalctl", "astcheck", "pycheck", "tscheck", "shcheck", "jq", "which", "command", "type", "true",
 ]);
 const READONLY_GIT_SUBCMDS = new Set([
 	"status", "diff", "log", "show", "blame", "grep", "rev-parse", "ls-files", "ls-tree",
+]);
+const READONLY_SUBAGENTS = new Set([
+	"scout", "architect", "challenger", "reviewer", "security-reviewer", "critic-behavior", "critic-style",
 ]);
 const RECOVERY_POLL_MS = 200;
 const RECOVERY_MAX_POLLS = 75;
@@ -28,6 +49,7 @@ interface Observation {
 	shapeKey: string;
 	identicalKey: string;
 	resultHash: string;
+	familyKey: string;
 	countsResult: boolean;
 }
 
@@ -39,7 +61,12 @@ interface GuardState {
 	recoveries: number;
 	pendingRecovery: string | null;
 	readStreak: number;
+	readStreakLines: number;
+	readCallsSinceNudge: number;
+	readLinesSinceNudge: number;
 	hasEdited: boolean;
+	editStreak: number;
+	editedFiles: Set<string>;
 }
 
 interface ToolObservation {
@@ -75,8 +102,49 @@ export function createGuardState(): GuardState {
 		recoveries: 0,
 		pendingRecovery: null,
 		readStreak: 0,
+		readStreakLines: 0,
+		readCallsSinceNudge: 0,
+		readLinesSinceNudge: 0,
 		hasEdited: false,
+		editStreak: 0,
+		editedFiles: new Set(),
 	};
+}
+
+function resetReadStreak(state: GuardState): void {
+	state.readStreak = 0;
+	state.readStreakLines = 0;
+	state.readCallsSinceNudge = 0;
+	state.readLinesSinceNudge = 0;
+}
+
+interface DriftTracker {
+	postEditCalls: number;
+	callsSinceTest: number;
+	callsSinceGreenNudge: number;
+	editedFiles: Set<string>;
+	hasCommitted: boolean;
+}
+
+const driftByState = new WeakMap<GuardState, DriftTracker>();
+
+function newDriftTracker(): DriftTracker {
+	return {
+		postEditCalls: 0,
+		callsSinceTest: 0,
+		callsSinceGreenNudge: POST_GREEN_COOLDOWN_CALLS,
+		editedFiles: new Set(),
+		hasCommitted: false,
+	};
+}
+
+function getDriftTracker(state: GuardState): DriftTracker {
+	let tracker = driftByState.get(state);
+	if (!tracker) {
+		tracker = newDriftTracker();
+		driftByState.set(state, tracker);
+	}
+	return tracker;
 }
 
 function resetRunState(state: GuardState): void {
@@ -85,8 +153,11 @@ function resetRunState(state: GuardState): void {
 	state.blockedShapes.clear();
 	state.recoveries = 0;
 	state.pendingRecovery = null;
-	state.readStreak = 0;
+	resetReadStreak(state);
 	state.hasEdited = false;
+	state.editStreak = 0;
+	state.editedFiles.clear();
+	driftByState.set(state, newDriftTracker());
 }
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
@@ -140,8 +211,8 @@ function resultText(content: unknown): string {
 }
 
 const SILENT_SUCCESS_OUTPUT = new Set(["", "(no output, exit code 0)"]);
-const READONLY_SEARCH_CMDS = new Set(["find", "fd", "rg", "grep", "ls", "ag", "ack"]);
 const SEARCH_MUTATION_RE = /(?:^|\s)(?:-exec|-execdir|-ok|-okdir|-delete)(?:\s|$)|>/;
+const SHELL_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const HARMLESS_REDIR_RE = /(?:^|\s)(?:2>&1|[12&]?>\s*\/dev\/null)(?=\s|$)/g;
 
 function bashCommandOf(input: unknown): string {
@@ -188,30 +259,159 @@ export function isReadOnlyToolCall(toolName: string, input: unknown): boolean {
 	return segments.length > 0 && segments.every(isReadOnlySegment);
 }
 
-function updateReadStreak(state: GuardState, observation: ToolObservation): string | undefined {
+function updateReadStreak(state: GuardState, observation: ToolObservation, text: string): string | undefined {
 	if (MUTATING_FILE_TOOLS[observation.toolName]) {
 		if (!observation.isError) state.hasEdited = true;
-		state.readStreak = 0;
+		resetReadStreak(state);
 		return undefined;
 	}
 	if (!isReadOnlyToolCall(observation.toolName, observation.input)) {
-		state.readStreak = 0;
+		resetReadStreak(state);
 		return undefined;
 	}
+	const lines = text ? text.split("\n").length : 0;
 	state.readStreak += 1;
-	const limit = state.hasEdited ? READ_STREAK_IMPL_LIMIT : READ_STREAK_DISCOVERY_LIMIT;
-	if (state.readStreak % limit !== 0) return undefined;
-	return `${GUARD_TAG} You have run ${state.readStreak} consecutive read-only calls. Pause and reason about your plan: choose your next concrete edit or verification step, or keep exploring if you still need specific context.`;
+	state.readStreakLines += lines;
+	state.readCallsSinceNudge += 1;
+	state.readLinesSinceNudge += lines;
+	const callLimit = state.hasEdited ? READ_STREAK_IMPL_LIMIT : READ_STREAK_DISCOVERY_LIMIT;
+	const lineLimit = state.hasEdited ? READ_LINES_IMPL_LIMIT : READ_LINES_DISCOVERY_LIMIT;
+	if (state.readCallsSinceNudge < callLimit || state.readLinesSinceNudge < lineLimit) return undefined;
+	state.readCallsSinceNudge = 0;
+	state.readLinesSinceNudge = 0;
+	return `${GUARD_TAG} You have read ${state.readStreakLines} lines across ${state.readStreak} consecutive read-only calls. Decide whether you have enough context to plan your next edit or verification step, or continue reading if specific files are still needed.`;
 }
 
-function isSilentBashSuccess(observation: ToolObservation, normalized: string): boolean {
-	if (observation.isError || observation.toolName !== "bash" || !SILENT_SUCCESS_OUTPUT.has(normalized)) {
-		return false;
+function collectRawEditPaths(input: Record<string, unknown>): string[] {
+	const raw: string[] = [];
+	if (typeof input.path === "string") raw.push(input.path);
+	if (Array.isArray(input.paths)) {
+		for (const entry of input.paths) {
+			if (typeof entry === "string") raw.push(entry);
+		}
 	}
-	const cmd = bashCommandOf(observation.input);
-	const firstToken = cmd.split(/\s+/, 1)[0] ?? "";
-	if (!READONLY_SEARCH_CMDS.has(firstToken)) return true;
-	return SEARCH_MUTATION_RE.test(cmd);
+	if (typeof input.input === "string") {
+		for (const line of input.input.split("\n")) {
+			if (line.startsWith(EDIT_OPEN_PREFIX)) raw.push(line.slice(EDIT_OPEN_PREFIX.length));
+		}
+	}
+	return raw;
+}
+
+function editedCodePathsOf(input: unknown): string[] {
+	if (!input || typeof input !== "object") return [];
+	const paths: string[] = [];
+	for (const raw of collectRawEditPaths(input as Record<string, unknown>)) {
+		const normalized = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+		if (CODE_FILE_EXT_RE.test(normalized)) paths.push(normalized);
+	}
+	return paths;
+}
+
+function matchesToolCommand(toolName: string, input: unknown, pattern: RegExp): boolean {
+	if (toolName === "bash") return pattern.test(bashCommandOf(input));
+	if (toolName !== "eval" || !input || typeof input !== "object" || !("code" in input)) return false;
+	return typeof input.code === "string" && pattern.test(input.code);
+}
+
+function isGreenTestSuiteRun(observation: ToolObservation, normalized: string): boolean {
+	if (observation.isError || TEST_FAIL_OUTPUT_RE.test(normalized)) return false;
+	return !matchesToolCommand(observation.toolName, observation.input, COMPILE_ONLY_TEST_RE);
+}
+
+function recordDriftObservation(state: GuardState, tracker: DriftTracker, observation: ToolObservation): void {
+	if (!observation.isError && MUTATING_FILE_TOOLS[observation.toolName]) {
+		for (const p of editedCodePathsOf(observation.input)) tracker.editedFiles.add(p);
+	}
+	if (state.hasEdited) {
+		tracker.postEditCalls += 1;
+		tracker.callsSinceGreenNudge += 1;
+	}
+}
+
+function evaluatePostGreenCommitNudge(
+	tracker: DriftTracker,
+	observation: ToolObservation,
+	normalized: string,
+): string | undefined {
+	tracker.callsSinceTest = 0;
+	const eligible =
+		!tracker.hasCommitted &&
+		tracker.editedFiles.size >= 3 &&
+		tracker.postEditCalls >= POST_GREEN_COMMIT_MIN_CALLS &&
+		tracker.callsSinceGreenNudge >= POST_GREEN_COOLDOWN_CALLS;
+	if (!eligible || !isGreenTestSuiteRun(observation, normalized)) return undefined;
+	tracker.callsSinceGreenNudge = 0;
+	return `${GUARD_TAG} Test suite passed across ${tracker.editedFiles.size} edited files with 0 commits recorded yet. Once all requested task files/slices are complete and [astcheck-guard] FIX items are clear, create your atomic commit now before optional polishing (if a required task slice is still pending, finish it first; if you refine afterward, re-verify and git commit --amend --no-edit).`;
+}
+
+function updateUntestedMultiFileDrift(
+	state: GuardState,
+	observation: ToolObservation,
+	normalized: string,
+): string | undefined {
+	const tracker = getDriftTracker(state);
+	recordDriftObservation(state, tracker, observation);
+	if (!state.hasEdited) return undefined;
+	if (matchesToolCommand(observation.toolName, observation.input, COMMIT_CMD_RE)) {
+		tracker.callsSinceTest = 0;
+		if (!observation.isError && !normalized.includes("[quality-gate] Blocked")) tracker.hasCommitted = true;
+		return undefined;
+	}
+	if (matchesToolCommand(observation.toolName, observation.input, TEST_SUITE_CMD_RE)) {
+		return evaluatePostGreenCommitNudge(tracker, observation, normalized);
+	}
+	tracker.callsSinceTest += 1;
+	if (tracker.editedFiles.size < 3 || tracker.callsSinceTest < UNTESTED_MULTI_FILE_CALL_LIMIT) return undefined;
+	const count = tracker.callsSinceTest;
+	tracker.callsSinceTest = 0;
+	return `${GUARD_TAG} You have run ${count} tool calls across ${tracker.editedFiles.size} edited files without running tests or committing. Finish any remaining edits in your current task slice, then run fast scoped tests on the touched package only and commit.`;
+}
+
+function updateEditStreak(state: GuardState, observation: ToolObservation): string | undefined {
+	if (matchesToolCommand(observation.toolName, observation.input, VERIFY_CMD_RE)) {
+		state.editStreak = 0;
+		state.editedFiles.clear();
+		return undefined;
+	}
+	if (observation.isError || !MUTATING_FILE_TOOLS[observation.toolName]) return undefined;
+	const codePaths = editedCodePathsOf(observation.input);
+	if (codePaths.length === 0) return undefined;
+	state.editStreak += 1;
+	for (const codePath of codePaths) state.editedFiles.add(codePath);
+	const multiFileHit = state.editStreak === MULTI_FILE_EDIT_STREAK_LIMIT && state.editedFiles.size >= 3;
+	const streakHit = state.editStreak % UNVERIFIED_EDIT_STREAK_LIMIT === 0;
+	if (!multiFileHit && !streakHit) return undefined;
+	return `${GUARD_TAG} You have made ${state.editStreak} code edits across ${state.editedFiles.size} file(s) without compiling or running tests. Finish any pending [astcheck-guard] FIX edits in your slice first, then run a fast compile/typecheck (e.g. go build / pyright / tsc — save full test suites for Phase 3).`;
+}
+
+// bashFamilyKey returns the executable of the first command segment that is neither a `cd` nor an assignment, so a `cd repo && cmd` prefix does not hide the command head.
+function taskItemAgent(item: unknown): string {
+	if (!item || typeof item !== "object") return "";
+	const raw = (item as { agent?: unknown }).agent;
+	return typeof raw === "string" ? raw.trim() : "";
+}
+
+function hasWritingTaskSubagent(input: unknown): boolean {
+	const tasks = (input as { tasks?: unknown } | null)?.tasks;
+	if (!Array.isArray(tasks) || tasks.length === 0) return false;
+	for (const item of tasks) {
+		const agent = taskItemAgent(item);
+		if (!agent || !READONLY_SUBAGENTS.has(agent)) return true;
+	}
+	return false;
+}
+
+function bashFamilyKey(input: unknown): string {
+	const cmd = bashCommandOf(input).replace(HARMLESS_REDIR_RE, " ").trim();
+	if (!cmd) return "";
+	const segments = [...cmd.matchAll(SHELL_SEP_RE)].map(match => match[0].trim()).filter(Boolean);
+	for (const segment of segments) {
+		const head = segment.split(/\s+/).find(token => !SHELL_ASSIGNMENT_RE.test(token));
+		if (head === undefined || head === "cd") continue;
+		return head;
+	}
+	return "";
 }
 
 function pushObservation(state: GuardState, observation: Observation): void {
@@ -225,6 +425,13 @@ function trip(state: GuardState, repeated: Observation[], notice: string): Guard
 	}
 	state.window = [];
 	return { stop: true, notice };
+}
+
+// countsTowardResult reports whether an identical result counts toward UNCHANGED_RESULT_LIMIT; a silent bash success counts only when its command head produced that same result more than once in the window.
+function countsTowardResult(entry: Observation, window: Observation[], resultHash: string): boolean {
+	if (entry.countsResult) return true;
+	if (entry.familyKey === "") return false;
+	return window.filter(other => other.familyKey === entry.familyKey && other.resultHash === resultHash).length >= 2;
 }
 
 function detectLoop(
@@ -241,7 +448,9 @@ function detectLoop(
 			`${toolName} repeated the same call with the same result ${sameCall.length} times`,
 		);
 	}
-	const sameResult = state.window.filter(entry => entry.countsResult && entry.resultHash === resultHash);
+	const sameResult = state.window.filter(
+		entry => entry.resultHash === resultHash && countsTowardResult(entry, state.window, resultHash),
+	);
 	if (sameResult.length >= UNCHANGED_RESULT_LIMIT) {
 		for (const entry of sameResult) {
 			state.blockedShapes.add(entry.shapeKey);
@@ -268,39 +477,44 @@ function resetOnDistinctFileEdit(state: GuardState, observation: ToolObservation
 		.map(entry => ({ ...entry, countsResult: false }));
 }
 
+function buildObservation(observation: ToolObservation, callKey: string, normalized: string): Observation {
+	const shapeKey = shapeKeyFor(observation.toolName, observation.input);
+	const prefix = observation.isError ? "error" : "ok";
+	const resultHash = createHash("sha256").update(`${prefix}\n${normalized}`).digest("hex");
+	const isMutatingFileTool = Boolean(MUTATING_FILE_TOOLS[observation.toolName]);
+	const silentSuccess =
+		observation.toolName === "bash" && !observation.isError && SILENT_SUCCESS_OUTPUT.has(normalized);
+	const familyKey = observation.toolName === "bash" ? bashFamilyKey(observation.input) : "";
+	const countsResult = isMutatingFileTool && !observation.isError ? false : !silentSuccess;
+	return {
+		toolName: observation.toolName,
+		callKey,
+		shapeKey,
+		identicalKey: `${callKey}\n${resultHash}`,
+		resultHash,
+		familyKey,
+		countsResult,
+	};
+}
+
 export function observeToolResult(state: GuardState, observation: ToolObservation): GuardDecision {
 	if (IGNORED_TOOLS.has(observation.toolName)) {
 		return { stop: false };
 	}
-	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
 	const callKey = callKeyFor(observation.toolName, observation.input);
-	const shapeKey = shapeKeyFor(observation.toolName, observation.input);
-	const prefix = observation.isError ? "error" : "ok";
-	const resultHash = createHash("sha256").update(`${prefix}\n${normalized}`).digest("hex");
-	const identicalKey = `${callKey}\n${resultHash}`;
-
 	resetOnDistinctFileEdit(state, observation, callKey);
-	const isMutatingFileTool = Boolean(MUTATING_FILE_TOOLS[observation.toolName]);
-
-	const repeatedShape = state.window.some(entry => entry.shapeKey === shapeKey);
-	const countsResult =
-		isMutatingFileTool && !observation.isError
-			? false
-			: !isSilentBashSuccess(observation, normalized) || repeatedShape;
-	pushObservation(state, {
-		toolName: observation.toolName,
-		callKey,
-		shapeKey,
-		identicalKey,
-		resultHash,
-		countsResult,
-	});
-	const loop = detectLoop(state, observation.toolName, identicalKey, resultHash);
+	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
+	const entry = buildObservation(observation, callKey, normalized);
+	pushObservation(state, entry);
+	const loop = detectLoop(state, observation.toolName, entry.identicalKey, entry.resultHash);
 	if (loop.stop) {
-		state.readStreak = 0;
+		resetReadStreak(state);
 		return loop;
 	}
-	const nudge = updateReadStreak(state, observation);
+	const readNudge = updateReadStreak(state, observation, normalized);
+	const editNudge = updateEditStreak(state, observation);
+	const driftNudge = updateUntestedMultiFileDrift(state, observation, normalized);
+	const nudge = readNudge ?? editNudge ?? driftNudge;
 	return nudge ? { stop: false, nudge } : loop;
 }
 
@@ -446,6 +660,12 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", async (event, ctx) => {
 		syncSession(state, ctx);
+		if (event.toolName === "task" && !ctx.hasUI && !isSubagent(ctx) && hasWritingTaskSubagent(event.input)) {
+			return {
+				block: true,
+				reason: `${GUARD_TAG} Headless Lean Implementer mode: do not delegate code edits to writing subagents (task/sonic) — parallel subagents fragment shared package types, bypass unit-wide [astcheck-guard] deduplication, and add multi-minute coordination overhead. Edit the target files directly in this main session.`,
+			};
+		}
 		if (!isBlockedCall(state, event.toolName, event.input)) return;
 		const summary = `blocked repeat of ${event.toolName}`;
 		return { block: true, reason: stopLoop(ctx, summary) };

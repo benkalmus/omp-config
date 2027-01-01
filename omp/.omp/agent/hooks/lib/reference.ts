@@ -1,6 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { defaultAdjudicatorConfig, parseAdjudicatorConfig, type AdjudicatorConfig } from "./adjudicator.ts";
 import { isAdvisoryCategory, type ReferenceCorpus } from "./quality.ts";
+
+export type CoverageGateMode = "off" | "advisory" | "strict";
+
+export interface TestLayersConfig {
+	unit: string[];
+	integration: string[];
+	e2e: string[];
+}
 
 export interface QualityReferenceConfig {
 	corpus: ReferenceCorpus;
@@ -20,6 +29,9 @@ export interface QualityReferenceConfig {
 	minNewFileCognitive: number;
 	splitFileCognitive: number;
 	maxFileCognitive: number;
+	coverageGate: CoverageGateMode;
+	testLayers: TestLayersConfig;
+	adjudicator: AdjudicatorConfig;
 }
 
 const CONFIG_FILES = [".omp-quality.json"];
@@ -74,6 +86,9 @@ export function defaultReferenceConfig(): QualityReferenceConfig {
 		minNewFileCognitive: 12,
 		splitFileCognitive: 60,
 		maxFileCognitive: 120,
+		coverageGate: "off",
+		testLayers: { unit: [], integration: [], e2e: [] },
+		adjudicator: defaultAdjudicatorConfig(),
 	};
 }
 
@@ -115,6 +130,36 @@ function applyDupAndAdvisoryConfig(config: QualityReferenceConfig, raw: Record<s
 	config.minNewFileCognitive = boundedInt(raw.minNewFileCognitive, [0, 500], "minNewFileCognitive") ?? config.minNewFileCognitive;
 	config.splitFileCognitive = boundedInt(raw.splitFileCognitive, [0, 2000], "splitFileCognitive") ?? config.splitFileCognitive;
 	config.maxFileCognitive = boundedInt(raw.maxFileCognitive, [10, 5000], "maxFileCognitive") ?? config.maxFileCognitive;
+	config.coverageGate = parseCoverageGate(raw.coverageGate) ?? config.coverageGate;
+	config.testLayers = parseTestLayers(raw.testLayers);
+	config.adjudicator = parseAdjudicatorConfig(raw.adjudicator);
+}
+
+function parseCoverageGate(value: unknown): CoverageGateMode | undefined {
+	if (value !== undefined) {
+		return enumField(value, ["off", "advisory", "strict"] as const, "coverageGate");
+	}
+	const envVal = process.env.OMP_COVERAGE_GATE?.trim().toLowerCase();
+	if (envVal === "off" || envVal === "advisory" || envVal === "strict") return envVal;
+	return undefined;
+}
+
+function parseTestLayers(value: unknown): TestLayersConfig {
+	if (value === undefined) return { unit: [], integration: [], e2e: [] };
+	if (!value || typeof value !== "object" || Array.isArray(value)) {
+		throw new Error("testLayers must be an object with unit, integration, or e2e string arrays");
+	}
+	const obj = value as Record<string, unknown>;
+	for (const key of Object.keys(obj)) {
+		if (key !== "unit" && key !== "integration" && key !== "e2e") {
+			throw new Error(`unsupported testLayers key ${JSON.stringify(key)}`);
+		}
+	}
+	return {
+		unit: stringList(obj.unit, "testLayers.unit"),
+		integration: stringList(obj.integration, "testLayers.integration"),
+		e2e: stringList(obj.e2e, "testLayers.e2e"),
+	};
 }
 
 function boundedInt(value: unknown, bounds: readonly [number, number], field: string): number | undefined {
@@ -146,13 +191,13 @@ function analysisTimeout(value: unknown): number | undefined {
 	return Number(value);
 }
 
-function stringList(value: unknown): string[] {
+function stringList(value: unknown, field = "referenceRoots"): string[] {
 	if (value === undefined) return [];
-	if (!Array.isArray(value)) throw new Error("referenceRoots must be an array of non-empty strings");
+	if (!Array.isArray(value)) throw new Error(`${field} must be an array of non-empty strings`);
 	const items: string[] = [];
 	for (const item of value) {
 		if (typeof item !== "string" || item.trim() === "") {
-			throw new Error("referenceRoots must be an array of non-empty strings");
+			throw new Error(`${field} must be an array of non-empty strings`);
 		}
 		items.push(item.trim());
 	}

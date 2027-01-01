@@ -1,30 +1,80 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { countAddedTestLines, evaluateUnderTestedRefactor } from "../lib/coverage-fanin.ts";
+import { collectCoverageGateFindings, readGoModulePath } from "../lib/coverage-gate.ts";
+import { collectStagedConfigHardcodedPaths } from "../lib/hardcoded-paths.ts";
+import { checkHeadGoCompile, checkIndexGoCompile, isExecTimeout } from "../lib/index-compile.ts";
+import {
+	diffInternalImportsForFile,
+	extractNewExportsForFile,
+	isProdOverExportCandidate,
+	type NewExportedSymbol,
+} from "../lib/lang-exports-imports.ts";
+import { shAdapter } from "../lib/adapters/sh.ts";
+import { isExtensionlessCandidate, parseShellShebang } from "../lib/shebang.ts";
 import {
 	adapterForPath,
 	adapterReferenceSpecs,
-	isHandledPath,
-	listAdapters,
+	boundedDeadlineTimeout,
+	findRepoToolSourceDir,
+	isDeadlineBelow,
+	resolveExecutable,
 	type AnalyzeRequest,
 	type LanguageAdapter,
 } from "../lib/adapters.ts";
 import {
+	AnalysisError,
+	clusterAdvisoryDupFindings,
 	diffReports,
 	evaluateCombinedRefactorDelta,
 	evaluateGateDelta,
+	extractHighConfidenceAdvisories,
 	formatFindings,
 	makeQualityReport,
+	maxRefactorCyclomaticDelta,
 	parseGateMode,
+	rankAndCapAdvisories,
 	shouldBlock,
+	softRefactorCyclomaticDelta,
 	type GateFinding,
 	type GateMode,
 	type QualityDelta,
+	type QualityReport,
 	type RuleFinding,
 } from "../lib/quality.ts";
-import { defaultReferenceConfig, parseReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
+import {
+	adjudicateNewFindings,
+	adjudicatorUnavailableReason,
+	resolveAdjudicatorConfigRoot,
+	writeAdjudicatorModeConfig,
+	type AdjudicatorMode,
+} from "../lib/adjudicator.ts";
+import { collectDiffAddedSymbols } from "../lib/topology-resolver.ts";
+import {
+	defaultReferenceConfig,
+	loadReferenceConfig,
+	parseReferenceConfig,
+	type QualityReferenceConfig,
+} from "../lib/reference.ts";
 import { diffTestCases, extractTestCases, formatTestCaseDiff, type TestCaseEntry } from "../lib/test-cases.ts";
 import { isAdvisoryCategory } from "../lib/quality.ts";
+import {
+	extractScopedAddPaths,
+	isAmendReplacingMessage,
+	isAmendWithoutMessage,
+	isGitCommitCommand,
+	resolveTargetDetails,
+	resolveTargetDir,
+	unresolvedCommitDirError,
+	usesStagedIndex,
+} from "../lib/git-target.ts";
+import {
+	extractAllCommentWordSets,
+	findDroppedRationaleComments,
+	isRationaleCodeFile,
+} from "../lib/rationale-comments.ts";
 import {
 	canonicalize,
 	resolveGitRoot,
@@ -33,143 +83,64 @@ import {
 	type UnitSnapshotSpec,
 } from "../lib/snapshot.ts";
 
+export { extractScopedAddPaths, isGitCommitCommand, resolveTargetDir, usesStagedIndex };
+
 const GATE_TAG = "[quality-gate]";
-const GIT_VAL = `(?:"[^"]*"|'[^']*'|[^\\s"'])+`;
-const GIT_OPT = `(?:-[Cc]\\s+${GIT_VAL}|--(?:git-dir|work-tree|namespace)\\s+${GIT_VAL}|--[\\w-]+(?:=${GIT_VAL})?|-[A-Za-z])`;
-const GIT_COMMIT_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*commit(?=\\s|$)`);
-const GIT_COMMIT_ALL_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*commit\\b[^\\n&|;]*(?:\\s-[a-zA-Z]*a[a-zA-Z]*\\b|\\s--all\\b)`);
-const GIT_ADD_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*add(?=\\s|$)`);
-const EVAL_COMMIT_RE = new RegExp(`\\.commit\\s*\\(|["']git["']\\s*,[^\\n\\]]*["']commit["']|\\bgit\\s+(?:${GIT_OPT}\\s+)*commit(?=\\s|$)`);
+const DEFAULT_COMMIT_GATE_BUDGET_MS = 24_000;
 const NO_TESTS_TRAILER_RE = /\bNo-Tests:\s*\S+/i;
 const ALLOW_TEST_EDIT_RE = /\bAllow-Test-Edit:\s*\S+/i;
 const ALLOW_SLICING_RE = /\bAllow-Slicing:\s*\S+/i;
 const ALLOW_THIN_PKG_RE = /\bAllow-Thin-Package:\s*\S+/i;
 const ALLOW_EXPORT_RE = /\bAllow-Export:\s*\S+/i;
+const ALLOW_COMMENT_DROP_RE = /\bAllow-Comment-Drop:\s*\S+/i;
 const COMMIT_FILE_FLAG_RE = /(?:^|\s)(?:-F|--file)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/;
-const LEADING_CD_RE = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*(?:&&|;|\n)/;
-const GIT_C_DIR_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*-C\\s+(?:"([^"]+)"|'([^']+)'|(\\S+))\\s+(?:${GIT_OPT}\\s+)*commit(?=\\s|$)`);
-const GIT_ADD_SEGMENT_RE = new RegExp(`\\bgit\\s+(?:${GIT_OPT}\\s+)*add\\s+([^&|;\\n]+)`, "g");
 
-interface TouchedUnit {
+export interface TouchedUnit {
 	adapter: LanguageAdapter;
 	relDir: string;
 }
 
-export function isGitCommitCommand(toolName: string, input: unknown): boolean {
-	if (!input || typeof input !== "object") return false;
-	if (toolName === "bash" && "command" in input) {
-		return GIT_COMMIT_RE.test(String(input.command ?? ""));
-	}
-	if (toolName === "eval" && "code" in input) {
-		return EVAL_COMMIT_RE.test(String(input.code ?? ""));
-	}
-	return false;
+// hasAncestorUnit reports whether another unit of the same adapter already covers this unit's directory tree; the root unit "." covers everything.
+function hasAncestorUnit(unit: TouchedUnit, units: TouchedUnit[]): boolean {
+	if (!unit.adapter.recursiveUnits) return false;
+	return units.some(other => {
+		if (other.adapter.id !== unit.adapter.id || other.relDir === unit.relDir) return false;
+		return unit.relDir.startsWith(other.relDir === "." ? "" : `${other.relDir}/`);
+	});
 }
 
-export function usesStagedIndex(toolName: string, input: unknown): boolean {
-	if (toolName !== "bash" || !input || typeof input !== "object" || !("command" in input)) {
-		return false;
-	}
-	const cmd = String(input.command ?? "");
-	if (GIT_COMMIT_ALL_RE.test(cmd) || GIT_ADD_RE.test(cmd)) {
-		return false;
-	}
-	return true;
+export function dropNestedUnits(units: TouchedUnit[]): TouchedUnit[] {
+	return units.filter(unit => !hasAncestorUnit(unit, units));
 }
 
-function applyInputCwd(dir: string, input: object): string {
-	if ("cwd" in input && typeof input.cwd === "string" && input.cwd.trim()) {
-		return resolve(dir, input.cwd.trim());
-	}
-	return dir;
+export function resolveCommitGateDeadlineMs(startedAtMs: number): number | undefined {
+	const raw = process.env.OMP_COMMIT_GATE_TIMEOUT_MS?.trim();
+	if (raw === "0") return undefined;
+	if (raw && /^\d+$/.test(raw) && Number(raw) > 0) return startedAtMs + Number(raw);
+	return startedAtMs + DEFAULT_COMMIT_GATE_BUDGET_MS;
 }
 
-function applyMatch(dir: string, match: RegExpExecArray | null): string {
-	const target = match?.[1] ?? match?.[2] ?? match?.[3];
-	return target ? resolve(dir, target) : dir;
+function deadlineSkipFinding(pkg: string, checkName: string): GateFinding {
+	return {
+		pkg,
+		severity: "advisory",
+		category: "gate-deadline-skipped",
+		message: `skipped ${checkName} (commit gate deadline reached)`,
+	};
 }
 
-export function resolveTargetDir(toolName: string, input: unknown, fallbackCwd: string): string {
-	let dir = fallbackCwd;
-	if (!input || typeof input !== "object") return dir;
-	dir = applyInputCwd(dir, input);
-	if (toolName !== "bash" || !("command" in input)) return dir;
-	const cmd = String(input.command ?? "");
-	dir = applyMatch(dir, LEADING_CD_RE.exec(cmd));
-	return applyMatch(dir, GIT_C_DIR_RE.exec(cmd));
+function isSnapshotDeadlineError(msg?: string): boolean {
+	return msg === "snapshot timed out (commit gate deadline reached)";
 }
 
-function tokenizeArgs(raw: string): string[] {
-	const tokens: string[] = [];
-	const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-	for (const m of raw.matchAll(re)) {
-		const tok = m[1] ?? m[2] ?? m[3];
-		if (tok) tokens.push(tok);
-	}
-	return tokens;
-}
-
-const BROAD_ADD_FLAGS: Record<string, true> = { "-A": true, "--all": true, "-u": true, "--update": true, "-p": true, "--patch": true };
-
-function classifyPreDashToken(tok: string): "broad" | "skip" | "path" {
-	if (!tok.startsWith("-")) return "path";
-	return BROAD_ADD_FLAGS[tok] ? "broad" : "skip";
-}
-
-function isBroadAddPath(tok: string): boolean {
-	return tok === "." || tok === "./" || tok === "/" || /[*?[\]$`{~]/.test(tok);
-}
-
-function parseAddSegment(segment: string): string[] | null {
-	const paths: string[] = [];
-	const tokens = tokenizeArgs(segment);
-	const dashIdx = tokens.indexOf("--");
-	const preDash = dashIdx >= 0 ? tokens.slice(0, dashIdx) : tokens;
-	const postDash = dashIdx >= 0 ? tokens.slice(dashIdx + 1) : [];
-	for (const tok of preDash) {
-		const kind = classifyPreDashToken(tok);
-		if (kind === "broad") return null;
-		if (kind === "skip") continue;
-		if (isBroadAddPath(tok)) return null;
-		paths.push(tok);
-	}
-	for (const tok of postDash) {
-		if (isBroadAddPath(tok)) return null;
-		paths.push(tok);
-	}
-	return paths.length > 0 ? paths : null;
-}
-
-function extractBashCommand(toolName: string, input: unknown): string | null {
-	if (toolName !== "bash" || !input || typeof input !== "object" || !("command" in input)) {
-		return null;
-	}
-	return String(input.command ?? "");
-}
-
-export function extractScopedAddPaths(toolName: string, input: unknown): string[] | null {
-	const cmd = extractBashCommand(toolName, input);
-	if (cmd === null || GIT_COMMIT_ALL_RE.test(cmd) || !GIT_ADD_RE.test(cmd)) return null;
-
-	const paths: string[] = [];
-	for (const m of cmd.matchAll(GIT_ADD_SEGMENT_RE)) {
-		const segment = parseAddSegment(m[1] ?? "");
-		if (!segment) return null;
-		paths.push(...segment);
-	}
-	return paths.length > 0 ? paths : null;
-}
-
-
-function collectTouchedUnits(files: string[]): TouchedUnit[] {
-	const units = new Map<string, TouchedUnit>();
-	for (const adapter of listAdapters()) {
-		for (const relDir of adapter.collectUnits(files)) {
-			const key = `${adapter.id}|${relDir}`;
-			if (!units.has(key)) units.set(key, { adapter, relDir });
-		}
-	}
-	return [...units.values()];
+interface CommitScope {
+	repoRoot: string;
+	baseRev: string;
+	testCompareRev?: string;
+	source: "index" | "worktree";
+	commitText: string;
+	startedAtMs?: number;
+	deadlineMs?: number;
 }
 
 function sortUnits(units: Map<string, TouchedUnit>): TouchedUnit[] {
@@ -179,10 +150,20 @@ function sortUnits(units: Map<string, TouchedUnit>): TouchedUnit[] {
 	});
 }
 
-function addUnits(units: Map<string, TouchedUnit>, touchedPaths: string[]): void {
-	for (const unit of collectTouchedUnits(touchedPaths)) {
-		const key = `${unit.adapter.id}|${unit.relDir}`;
-		if (!units.has(key)) units.set(key, unit);
+function resolveTouchedPath(repoRoot: string, rel: string): string {
+	const abs = join(repoRoot, ...rel.split("/"));
+	return existsSync(abs) ? abs : rel;
+}
+
+function addUnits(units: Map<string, TouchedUnit>, touchedPaths: string[], repoRoot?: string): void {
+	for (const raw of touchedPaths) {
+		const probe = repoRoot ? resolveTouchedPath(repoRoot, raw) : raw;
+		const adapter = adapterForPath(probe);
+		if (!adapter) continue;
+		const relDir = dirname(raw.replace(/\\/g, "/"));
+		const unitRel = relDir === "." ? "." : relDir;
+		const key = `${adapter.id}|${unitRel}`;
+		if (!units.has(key)) units.set(key, { adapter, relDir: unitRel });
 	}
 }
 
@@ -212,20 +193,40 @@ function appendRenamePaths(files: string[], rawPath: string): void {
 	}
 }
 
-async function listStagedGitFiles(pi: ExtensionAPI, repoRoot: string): Promise<{ files: string[]; error?: string }> {
-	const res = await execGitLines(pi, repoRoot, ["diff", "--cached", "--name-only", "--diff-filter=ACMRD"]);
+async function listStagedGitFiles(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	baseRev = "HEAD",
+): Promise<{ files: string[]; error?: string }> {
+	const args = ["diff", "--cached", "--name-only", "--diff-filter=ACMRD"];
+	if (baseRev && baseRev !== "HEAD") args.push(baseRev);
+	const res = await execGitLines(pi, repoRoot, args);
 	if (res.error) return { files: [], error: res.error };
 	const files: string[] = [];
 	for (const line of res.lines) appendRenamePaths(files, line.trim());
 	return { files };
 }
 
-async function listWorkingGitFiles(pi: ExtensionAPI, repoRoot: string): Promise<{ files: string[]; error?: string }> {
+async function listWorkingGitFiles(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	baseRev = "HEAD",
+): Promise<{ files: string[]; error?: string }> {
 	const res = await execGitLines(pi, repoRoot, ["status", "--porcelain", "--untracked-files=all"]);
 	if (res.error) return { files: [], error: res.error };
-	const files: string[] = [];
-	for (const line of res.lines) appendRenamePaths(files, line.slice(3).trim());
-	return { files };
+	const seen = new Set<string>();
+	const collect = (raw: string): void => {
+		const tmp: string[] = [];
+		appendRenamePaths(tmp, raw);
+		for (const item of tmp) seen.add(item);
+	};
+	for (const line of res.lines) collect(line.slice(3).trim());
+	if (baseRev && baseRev !== "HEAD") {
+		const committed = await execGitLines(pi, repoRoot, ["diff", "--name-only", "--diff-filter=ACMRD", baseRev]);
+		if (committed.error) return { files: [], error: committed.error };
+		for (const line of committed.lines) collect(line.trim());
+	}
+	return { files: [...seen] };
 }
 
 function relToRoot(canonRoot: string, canonTarget: string, rawAdd: string): string | null {
@@ -235,12 +236,18 @@ function relToRoot(canonRoot: string, canonTarget: string, rawAdd: string): stri
 	return rel;
 }
 
-function addDirtyUnder(units: Map<string, TouchedUnit>, matchedFiles: Set<string>, dirtyFiles: string[], rel: string): boolean {
+function addDirtyUnder(
+	units: Map<string, TouchedUnit>,
+	matchedFiles: Set<string>,
+	dirtyFiles: string[],
+	rel: string,
+	repoRoot: string,
+): boolean {
 	const prefix = `${rel}/`;
 	let matched = false;
 	for (const file of dirtyFiles) {
 		if (file === rel || file.startsWith(prefix)) {
-			addUnits(units, [file]);
+			addUnits(units, [file], repoRoot);
 			matchedFiles.add(file);
 			matched = true;
 		}
@@ -253,27 +260,28 @@ async function scopedAddUnits(
 	repoRoot: string,
 	targetDir: string,
 	scopedAddPaths: string[],
+	baseRev = "HEAD",
 ): Promise<{ units: Map<string, TouchedUnit>; files: string[]; error?: string }> {
 	const units = new Map<string, TouchedUnit>();
 	const matchedFiles = new Set<string>();
 	const canonRoot = canonicalize(repoRoot);
 	const canonTarget = canonicalize(targetDir);
-	const staged = await listStagedGitFiles(pi, canonRoot);
+	const staged = await listStagedGitFiles(pi, canonRoot, baseRev);
 	if (staged.error) return { units, files: [], error: staged.error };
-	addUnits(units, staged.files);
+	addUnits(units, staged.files, canonRoot);
 	for (const f of staged.files) matchedFiles.add(f);
-	const dirty = await listWorkingGitFiles(pi, canonRoot);
+	const dirty = await listWorkingGitFiles(pi, canonRoot, baseRev);
 	if (dirty.error) return { units, files: [], error: dirty.error };
 	let needsFullDirty = false;
 	for (const rawAdd of scopedAddPaths) {
 		const rel = relToRoot(canonRoot, canonTarget, rawAdd);
-		if (rel === null || !addDirtyUnder(units, matchedFiles, dirty.files, rel)) {
+		if (rel === null || !addDirtyUnder(units, matchedFiles, dirty.files, rel, canonRoot)) {
 			needsFullDirty = true;
 			break;
 		}
 	}
 	if (needsFullDirty) {
-		addUnits(units, dirty.files);
+		addUnits(units, dirty.files, canonRoot);
 		for (const f of dirty.files) matchedFiles.add(f);
 	}
 	return { units, files: [...matchedFiles] };
@@ -285,18 +293,36 @@ async function listTouchedUnits(
 	targetDir: string,
 	source: "index" | "worktree",
 	scopedAddPaths: string[] | null,
+	baseRev = "HEAD",
 ): Promise<{ units: TouchedUnit[]; files: string[]; error?: string }> {
 	if (scopedAddPaths && scopedAddPaths.length > 0) {
-		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths);
-		return { units: sortUnits(scoped.units), files: scoped.files, error: scoped.error };
+		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths, baseRev);
+		return { units: dropNestedUnits(sortUnits(scoped.units)), files: scoped.files, error: scoped.error };
 	}
 	const listed = source === "index"
-		? await listStagedGitFiles(pi, repoRoot)
-		: await listWorkingGitFiles(pi, repoRoot);
+		? await listStagedGitFiles(pi, repoRoot, baseRev)
+		: await listWorkingGitFiles(pi, repoRoot, baseRev);
 	if (listed.error) return { units: [], files: [], error: listed.error };
 	const units = new Map<string, TouchedUnit>();
-	addUnits(units, listed.files);
-	return { units: sortUnits(units), files: listed.files };
+	addUnits(units, listed.files, repoRoot);
+	if (source === "index") await addStagedShebangUnits(pi, repoRoot, listed.files, units);
+	return { units: dropNestedUnits(sortUnits(units)), files: listed.files };
+}
+
+async function addStagedShebangUnits(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	files: string[],
+	units: Map<string, TouchedUnit>,
+): Promise<void> {
+	for (const rel of files) {
+		if (!isExtensionlessCandidate(rel)) continue;
+		const blob = await readGitObject(pi, repoRoot, `:${rel}`);
+		if (!blob || parseShellShebang(blob).dialect === null) continue;
+		const relDir = dirname(rel.replace(/\\/g, "/"));
+		const key = `${shAdapter.id}|${relDir}`;
+		if (!units.has(key)) units.set(key, { adapter: shAdapter, relDir });
+	}
 }
 
 function isHandledTestFile(repoRel: string): boolean {
@@ -311,26 +337,44 @@ async function readGitObject(pi: ExtensionAPI, repoRoot: string, spec: string): 
 	return res.code === 0 ? res.stdout : null;
 }
 
-async function readCurrentTestSource(pi: ExtensionAPI, repoRoot: string, rel: string, stagedOnly: boolean): Promise<string | null> {
-	if (stagedOnly) return readGitObject(pi, repoRoot, `:${rel}`);
-	const abs = join(repoRoot, ...rel.split("/"));
+async function readCurrentTestSource(pi: ExtensionAPI, scope: CommitScope, rel: string): Promise<string | null> {
+	if (scope.source === "index") return readGitObject(pi, scope.repoRoot, `:${rel}`);
+	const abs = join(scope.repoRoot, ...rel.split("/"));
 	return existsSync(abs) ? readFileSync(abs, "utf8") : null;
+}
+
+async function execGitTrimmed(pi: ExtensionAPI, repoRoot: string, args: string[]): Promise<string> {
+	const res = await pi.exec("git", args, { cwd: repoRoot }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	return res.code === 0 ? res.stdout.trim() : "";
+}
+
+async function resolveSessionBaseRev(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	sessionBaseByRepo: Map<string, string>,
+): Promise<string> {
+	const existing = sessionBaseByRepo.get(repoRoot);
+	if (existing) return existing;
+	const sha = await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", "HEAD"]);
+	if (!sha) return "HEAD";
+	sessionBaseByRepo.set(repoRoot, sha);
+	return sha;
 }
 
 async function collectCommitTestCaseDiff(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	files: string[],
-	stagedOnly: boolean,
 ): Promise<{ summary: string; signature: string } | null> {
 	const testFiles = files.filter(isHandledTestFile);
 	if (testFiles.length === 0) return null;
+	const compareRev = scope.testCompareRev ?? scope.baseRev;
 	const beforeAll: TestCaseEntry[] = [];
 	const afterAll: TestCaseEntry[] = [];
 	for (const rel of testFiles) {
-		const baseSrc = await readGitObject(pi, repoRoot, `HEAD:${rel}`);
+		const baseSrc = await readGitObject(pi, scope.repoRoot, `${compareRev}:${rel}`);
 		if (baseSrc !== null) beforeAll.push(...extractTestCases(rel, baseSrc));
-		const curSrc = await readCurrentTestSource(pi, repoRoot, rel, stagedOnly);
+		const curSrc = await readCurrentTestSource(pi, scope, rel);
 		if (curSrc !== null) afterAll.push(...extractTestCases(rel, curSrc));
 	}
 	const diff = diffTestCases(beforeAll, afterAll);
@@ -339,19 +383,20 @@ async function collectCommitTestCaseDiff(
 	return { summary, signature: diff.signature };
 }
 
-const MAX_REFACTOR_CYCLOMATIC_DELTA = 14;
-
-
 function checkSlicingPause(reports: Array<{ pkg: string; diff: QualityDelta }>): string | null {
 	let totalCyc = 0;
 	let totalCog = 0;
+	let totalHotspots = 0;
 	for (const { diff } of reports) {
 		totalCyc += diff.delta.total_cyclomatic;
 		totalCog += diff.delta.total_cognitive;
+		totalHotspots += diff.delta.hotspot_count;
 	}
-	if (totalCyc <= MAX_REFACTOR_CYCLOMATIC_DELTA || totalCog >= 0) return null;
+	const softMax = softRefactorCyclomaticDelta(totalCog);
+	const hardMax = maxRefactorCyclomaticDelta(totalCog, totalHotspots);
+	if (totalCog >= 0 || totalCyc <= softMax || totalCyc > hardMax) return null;
 	return (
-		`${GATE_TAG} Micro-helper slicing check: total_cyclomatic grew +${totalCyc} (max +${MAX_REFACTOR_CYCLOMATIC_DELTA}) while total_cognitive dropped ${totalCog}.\n` +
+		`${GATE_TAG} Micro-helper slicing check: total_cyclomatic grew +${totalCyc} (max +${softMax}) while total_cognitive dropped ${totalCog}.\n` +
 		`Consolidate single-caller micro-helpers and unify duplicate branches, or include "Allow-Slicing: <reason>" in the commit message.`
 	);
 }
@@ -377,10 +422,9 @@ function extractCommitText(rawInput: unknown, targetDir: string): string {
 
 async function checkMissingTestPause(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	files: string[],
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
-	stagedOnly: boolean,
 ): Promise<string | null> {
 	const prodFiles = files.filter(f => adapterForPath(f) !== null && !isHandledTestFile(f));
 	if (prodFiles.length === 0) return null;
@@ -391,7 +435,7 @@ async function checkMissingTestPause(
 		absCyc += Math.abs(diff.delta.total_cyclomatic);
 	}
 	if (absCog < 5 && absCyc < 5) return null;
-	if (await hasRealTestCaseUpdate(pi, repoRoot, files, stagedOnly)) return null;
+	if (await hasRealTestCaseUpdate(pi, scope, files)) return null;
 	const sorted = [...prodFiles].sort();
 	return (
 		`${GATE_TAG} Missing-test check: ${sorted.length} production file(s) changed with 0 added/updated test cases (${sorted.slice(0, 4).join(", ")}).\n` +
@@ -401,15 +445,13 @@ async function checkMissingTestPause(
 
 async function checkTestConfirmations(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	files: string[],
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
-	stagedOnly: boolean,
-	commitText: string,
 ): Promise<string[]> {
 	const msgs: string[] = [];
-	if (!ALLOW_TEST_EDIT_RE.test(commitText)) {
-		const tcCheck = await collectCommitTestCaseDiff(pi, repoRoot, files, stagedOnly);
+	if (!ALLOW_TEST_EDIT_RE.test(scope.commitText)) {
+		const tcCheck = await collectCommitTestCaseDiff(pi, scope, files);
 		if (tcCheck) {
 			msgs.push(
 				`${GATE_TAG} Test-case change check: ${tcCheck.summary}\n` +
@@ -417,8 +459,8 @@ async function checkTestConfirmations(
 			);
 		}
 	}
-	if (!NO_TESTS_TRAILER_RE.test(commitText)) {
-		const noTestMsg = await checkMissingTestPause(pi, repoRoot, files, reports, stagedOnly);
+	if (!NO_TESTS_TRAILER_RE.test(scope.commitText)) {
+		const noTestMsg = await checkMissingTestPause(pi, scope, files, reports);
 		if (noTestMsg) msgs.push(noTestMsg);
 	}
 	return msgs;
@@ -426,23 +468,21 @@ async function checkTestConfirmations(
 
 async function checkStructureConfirmations(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	files: string[],
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
-	stagedOnly: boolean,
-	commitText: string,
 ): Promise<string[]> {
 	const msgs: string[] = [];
-	if (!ALLOW_SLICING_RE.test(commitText)) {
+	if (!ALLOW_SLICING_RE.test(scope.commitText)) {
 		const sliceMsg = checkSlicingPause(reports);
 		if (sliceMsg) msgs.push(sliceMsg);
 	}
-	if (!ALLOW_THIN_PKG_RE.test(commitText)) {
-		const thinPkgMsg = await checkThinNewPackagePause(pi, repoRoot, files, reports);
+	if (!ALLOW_THIN_PKG_RE.test(scope.commitText)) {
+		const thinPkgMsg = await checkThinNewPackagePause(pi, scope, files, reports);
 		if (thinPkgMsg) msgs.push(thinPkgMsg);
 	}
-	if (!ALLOW_EXPORT_RE.test(commitText)) {
-		const overExpMsg = await checkOverExportedPause(pi, repoRoot, files, stagedOnly);
+	if (!ALLOW_EXPORT_RE.test(scope.commitText)) {
+		const overExpMsg = await checkOverExportedPause(pi, scope, files);
 		if (overExpMsg) msgs.push(overExpMsg);
 	}
 	return msgs;
@@ -450,15 +490,13 @@ async function checkStructureConfirmations(
 
 async function checkCommitConfirmations(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	listed: { files: string[]; error?: string },
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
-	stagedOnly: boolean,
-	commitText: string,
 ): Promise<string | null> {
 	if (listed.error) return null;
-	const testMsgs = await checkTestConfirmations(pi, repoRoot, listed.files, reports, stagedOnly, commitText);
-	const structMsgs = await checkStructureConfirmations(pi, repoRoot, listed.files, reports, stagedOnly, commitText);
+	const testMsgs = await checkTestConfirmations(pi, scope, listed.files, reports);
+	const structMsgs = await checkStructureConfirmations(pi, scope, listed.files, reports);
 	const msgs = [...testMsgs, ...structMsgs];
 	return msgs.length > 0 ? msgs.join("\n") : null;
 }
@@ -480,16 +518,15 @@ function hasUnmatchedTestCase(beforeCases: TestCaseEntry[], afterCases: TestCase
 
 async function hasRealTestCaseUpdate(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	files: string[],
-	stagedOnly: boolean,
 ): Promise<boolean> {
 	for (const rel of files.filter(isHandledTestFile)) {
-		const curSrc = await readCurrentTestSource(pi, repoRoot, rel, stagedOnly);
+		const curSrc = await readCurrentTestSource(pi, scope, rel);
 		if (curSrc === null) continue;
 		const afterCases = extractTestCases(rel, curSrc);
 		if (afterCases.length === 0) continue;
-		const baseSrc = (await readGitObject(pi, repoRoot, `HEAD:${rel}`)) ?? "";
+		const baseSrc = (await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:${rel}`)) ?? "";
 		if (hasUnmatchedTestCase(extractTestCases(rel, baseSrc), afterCases)) return true;
 	}
 	return false;
@@ -497,14 +534,12 @@ async function hasRealTestCaseUpdate(
 
 async function checkHardMissingTests(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	files: string[],
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
-	source: "index" | "worktree",
-	commitText: string,
 ): Promise<GateFinding[]> {
 	if (process.env.OMP_GATE_ALLOW_NO_TESTS === "1") return [];
-	if (NO_TESTS_TRAILER_RE.test(commitText)) return [];
+	if (NO_TESTS_TRAILER_RE.test(scope.commitText)) return [];
 	const prodFiles = files.filter(f => adapterForPath(f) !== null && !isHandledTestFile(f));
 	if (prodFiles.length === 0) return [];
 	let absCog = 0;
@@ -514,7 +549,7 @@ async function checkHardMissingTests(
 		absCyc += Math.abs(diff.delta.total_cyclomatic);
 	}
 	if (absCog < 10 && absCyc < 10) return [];
-	if (await hasRealTestCaseUpdate(pi, repoRoot, files, source === "index")) return [];
+	if (await hasRealTestCaseUpdate(pi, scope, files)) return [];
 	return [
 		{
 			pkg: ".",
@@ -526,10 +561,14 @@ async function checkHardMissingTests(
 	];
 }
 
+function isGoProdFile(rel: string): boolean {
+	return rel.endsWith(".go") && !rel.endsWith("_test.go");
+}
+
 function groupGoProdDirs(files: string[]): string[] {
 	const dirs = new Set<string>();
 	for (const rel of files) {
-		if (rel.endsWith(".go") && !rel.endsWith("_test.go")) {
+		if (isGoProdFile(rel)) {
 			const dir = dirname(rel);
 			if (dir !== ".") dirs.add(dir);
 		}
@@ -537,22 +576,45 @@ function groupGoProdDirs(files: string[]): string[] {
 	return [...dirs];
 }
 
+async function isSharedLeafNewPackage(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	files: string[],
+	dir: string,
+	diff: QualityDelta,
+): Promise<boolean> {
+	if (diff.functions.added.length < 1 || diff.delta.total_cognitive < 3) return false;
+	const modPath = readGoModulePath(scope.repoRoot);
+	if (!modPath) return false;
+	const targetImport = `${modPath}/${dir}`;
+	const importers = new Set<string>();
+	for (const rel of files.filter(isGoProdFile)) {
+		const pkgDir = dirname(rel);
+		if (pkgDir === dir || importers.has(pkgDir)) continue;
+		const src = await readCurrentTestSource(pi, scope, rel);
+		if (src && extractGoImports(src).has(targetImport)) importers.add(pkgDir);
+	}
+	return importers.size >= 2;
+}
+
 async function checkThinNewPackagePause(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	files: string[],
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
 ): Promise<string | null> {
 	const newPkgs: string[] = [];
 	const byPkg = new Map(reports.map(r => [r.pkg, r.diff]));
 	for (const dir of groupGoProdDirs(files)) {
-		const headRes = await pi.exec("git", ["ls-tree", "--name-only", "HEAD", "--", dir], { cwd: repoRoot });
-		if (headRes.code === 0 && headRes.stdout.trim() !== "") continue;
+		const headRes = await execGitLines(pi, scope.repoRoot, ["ls-tree", "--name-only", scope.baseRev, "--", dir]);
+		if (!headRes.error && headRes.lines.some(line => line.trim() !== "")) continue;
 		const diff = byPkg.get(dir);
 		if (!diff) continue;
-		const prodLines = diff.delta.production_lines;
+		const totalCog = diff.delta.total_cognitive;
 		const funcs = diff.functions.added.length;
-		if (funcs <= 2 || prodLines < 40) newPkgs.push(`${dir} (${funcs} func(s), ${prodLines} prod lines)`);
+		if (funcs > 2 && totalCog >= 12) continue;
+		if (await isSharedLeafNewPackage(pi, scope, files, dir, diff)) continue;
+		newPkgs.push(`${dir} (${funcs} func(s), total_cognitive=${totalCog})`);
 	}
 	if (newPkgs.length === 0) return null;
 	return (
@@ -561,61 +623,129 @@ async function checkThinNewPackagePause(
 	);
 }
 
-function goPackageNameOf(src: string): string | null {
-	const m = /^package\s+([A-Za-z_]\w*)/m.exec(src);
-	return m && m[1] !== "main" ? m[1] : null;
-}
-
-function newExportedGoSymbols(curSrc: string, baseSrc: string): string[] {
-	const decls = [
-		...[...curSrc.matchAll(/^func\s+([A-Z]\w*)\s*\(/gm)].map(m => m[1]),
-		...[...curSrc.matchAll(/^type\s+([A-Z]\w*)\b/gm)].map(m => m[1]),
-	];
-	return [...new Set(decls)].filter(sym => !new RegExp(`^(?:func|type)\\s+${sym}\\b`, "m").test(baseSrc));
-}
-
 async function hasExternalGoCaller(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	pkgDir: string,
 	qualified: string,
-	stagedOnly: boolean,
 ): Promise<boolean> {
-	const grepArgs = ["grep", "-l", ...(stagedOnly ? [] : ["--untracked"]), "-F", qualified, "--", "*.go"];
-	const grepRes = await pi.exec("git", grepArgs, { cwd: repoRoot });
-	return grepRes.stdout.split("\n").map(s => s.trim()).some(s => s && dirname(s) !== pkgDir);
+	const grepArgs = ["grep", "-l", ...(scope.source === "index" ? [] : ["--untracked"]), "-F", qualified, "--", "*.go"];
+	const grepRes = await execGitLines(pi, scope.repoRoot, grepArgs);
+	return grepRes.lines.map(s => s.trim()).some(s => s && dirname(s) !== pkgDir);
+}
+
+async function readPkgGoFuncSigs(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	pkgDir: string,
+	pkgName: string,
+	files: string[],
+): Promise<Array<{ qualified: string; sig: string }>> {
+	const rels = new Set(files.filter(f => isGoProdFile(f) && dirname(f) === pkgDir));
+	const absDir = join(scope.repoRoot, ...pkgDir.split("/"));
+	if (existsSync(absDir)) {
+		for (const name of readdirSync(absDir)) {
+			if (isGoProdFile(name)) rels.add(`${pkgDir}/${name}`);
+		}
+	}
+	const sigs: Array<{ qualified: string; sig: string }> = [];
+	for (const rel of rels) {
+		const src = await readCurrentTestSource(pi, scope, rel);
+		if (!src) continue;
+		for (const m of src.matchAll(/^func\s+([A-Z]\w*)([\s\S]*?)\{\s*$/gm)) {
+			sigs.push({ qualified: `${pkgName}.${m[1]}`, sig: m[2] });
+		}
+	}
+	return sigs;
+}
+
+async function isSymbolExternallyUsed(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	pkgDir: string,
+	pkgName: string,
+	sym: NewExportedSymbol,
+	files: string[],
+): Promise<boolean> {
+	if (await hasExternalGoCaller(pi, scope, pkgDir, `${pkgName}.${sym.name}`)) return true;
+	if (sym.kind !== "type") return false;
+	const pkgFuncs = await readPkgGoFuncSigs(pi, scope, pkgDir, pkgName, files);
+	const typeRe = new RegExp(`\\b${sym.name}\\b`);
+	for (const fn of pkgFuncs) {
+		if (typeRe.test(fn.sig) && await hasExternalGoCaller(pi, scope, pkgDir, fn.qualified)) return true;
+	}
+	return false;
+}
+
+function grepPathspecsForLang(lang: NewExportedSymbol["lang"]): string[] {
+	if (lang === "go") return ["*.go"];
+	if (lang === "python") return ["*.py", "*.pyi"];
+	return ["*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"];
+}
+
+async function hasExternalModuleCaller(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	sym: NewExportedSymbol,
+): Promise<boolean> {
+	const pathspecs = grepPathspecsForLang(sym.lang);
+	const lsArgs = [
+		"ls-files",
+		...(scope.source === "index" ? ["--cached"] : ["--cached", "--others", "--exclude-standard"]),
+		"--",
+		...pathspecs,
+	];
+	const lsRes = await execGitLines(pi, scope.repoRoot, lsArgs);
+	const peerFiles = lsRes.lines.map(s => s.trim()).filter(s => s && s !== sym.file);
+	// A single-module repo has no peer files to import from, so module exports are its public boundary.
+	if (peerFiles.length === 0) return true;
+	const grepArgs = [
+		"grep",
+		"-l",
+		...(scope.source === "index" ? [] : ["--untracked"]),
+		"-w",
+		sym.name,
+		"--",
+		...pathspecs,
+	];
+	const grepRes = await execGitLines(pi, scope.repoRoot, grepArgs);
+	return grepRes.lines.map(s => s.trim()).some(s => s && s !== sym.file);
+}
+
+async function isNewExportExternallyUsed(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	sym: NewExportedSymbol,
+	files: string[],
+): Promise<boolean> {
+	if (sym.lang !== "go") return hasExternalModuleCaller(pi, scope, sym);
+	const pkgName = sym.qualified.split(".")[0];
+	return isSymbolExternallyUsed(pi, scope, sym.unitDir, pkgName, sym, files);
 }
 
 async function checkOverExportedPause(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	files: string[],
-	stagedOnly: boolean,
 ): Promise<string | null> {
 	const overExported: string[] = [];
-	for (const rel of files.filter(f => f.endsWith(".go") && !f.endsWith("_test.go") && dirname(f) !== ".")) {
-		const curSrc = await readCurrentTestSource(pi, repoRoot, rel, stagedOnly);
-		const pkgName = curSrc ? goPackageNameOf(curSrc) : null;
-		if (!curSrc || !pkgName) continue;
-		const baseSrc = (await readGitObject(pi, repoRoot, `HEAD:${rel}`)) ?? "";
-		for (const sym of newExportedGoSymbols(curSrc, baseSrc)) {
-			if (!(await hasExternalGoCaller(pi, repoRoot, dirname(rel), `${pkgName}.${sym}`, stagedOnly))) {
-				overExported.push(`${rel}: ${pkgName}.${sym}`);
+	const prodFiles = files.filter(isProdOverExportCandidate);
+	for (const rel of prodFiles) {
+		const curSrc = await readCurrentTestSource(pi, scope, rel);
+		if (!curSrc) continue;
+		const baseSrc = (await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:${rel}`)) ?? "";
+		for (const sym of extractNewExportsForFile(rel, baseSrc, curSrc)) {
+			if (sym.lang === "go" && sym.kind === "value") continue;
+			if (!(await isNewExportExternallyUsed(pi, scope, sym, files))) {
+				overExported.push(`${rel}: ${sym.qualified}`);
 			}
 		}
 	}
 	if (overExported.length === 0) return null;
 	return (
-		`${GATE_TAG} Over-exported symbol check: ${overExported.slice(0, 6).join(", ")} have 0 external package callers.\n` +
+		`${GATE_TAG} Over-exported symbol check: ${overExported.slice(0, 6).join(", ")} have 0 external callers.\n` +
 		`Unexport internal helpers/types or include "Allow-Export: <reason>" in the commit message.`
 	);
-}
-
-function readGoModulePath(repoRoot: string): string | null {
-	const goMod = join(repoRoot, "go.mod");
-	if (!existsSync(goMod)) return null;
-	const m = /^module\s+(\S+)/m.exec(readFileSync(goMod, "utf8"));
-	return m ? m[1] : null;
 }
 
 function extractGoImports(src: string): Set<string> {
@@ -629,31 +759,23 @@ function extractGoImports(src: string): Set<string> {
 	return imps;
 }
 
-function diffInternalImports(rel: string, baseSrc: string, curSrc: string, modPath: string): string[] {
-	const baseImps = extractGoImports(baseSrc);
-	const added: string[] = [];
-	for (const imp of extractGoImports(curSrc)) {
-		if (imp.startsWith(`${modPath}/`) && !baseImps.has(imp)) added.push(`${rel}: ${imp}`);
-	}
-	return added;
-}
 
 async function collectRepoScopeAdvisories(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	files: string[],
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
-	stagedOnly: boolean,
 ): Promise<GateFinding[]> {
-	const modPath = readGoModulePath(repoRoot);
 	const isRefactor = reports.reduce((s, r) => s + r.diff.delta.total_cognitive, 0) < 0;
-	if (!modPath || !isRefactor) return [];
+	if (!isRefactor) return [];
+	const goModPath = readGoModulePath(scope.repoRoot);
 	const newImports: string[] = [];
-	for (const rel of files.filter(f => f.endsWith(".go") && !f.endsWith("_test.go"))) {
-		const curSrc = await readCurrentTestSource(pi, repoRoot, rel, stagedOnly);
+	for (const rel of files) {
+		if (isHandledTestFile(rel)) continue;
+		const curSrc = await readCurrentTestSource(pi, scope, rel);
 		if (!curSrc) continue;
-		const baseSrc = (await readGitObject(pi, repoRoot, `HEAD:${rel}`)) ?? "";
-		newImports.push(...diffInternalImports(rel, baseSrc, curSrc, modPath));
+		const baseSrc = (await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:${rel}`)) ?? "";
+		newImports.push(...diffInternalImportsForFile(rel, baseSrc, curSrc, { goModPath, repoRoot: scope.repoRoot }));
 	}
 	if (newImports.length === 0) return [];
 	return [{
@@ -665,11 +787,31 @@ async function collectRepoScopeAdvisories(
 	}];
 }
 
-function collectSpecs(units: TouchedUnit[], repoRoot: string): UnitSnapshotSpec[] {
+function extensionlessBasenamesByDir(files: string[]): Map<string, string[]> {
+	const byDir = new Map<string, string[]>();
+	for (const raw of files) {
+		const norm = raw.replace(/\\/g, "/");
+		const base = basename(norm);
+		if (!base || base.includes(".")) continue;
+		const dir = dirname(norm);
+		const list = byDir.get(dir) ?? [];
+		if (!list.includes(base)) list.push(base);
+		byDir.set(dir, list);
+	}
+	return byDir;
+}
+
+function collectSpecs(units: TouchedUnit[], repoRoot: string, files: string[] = []): UnitSnapshotSpec[] {
 	const specByKey = new Map<string, UnitSnapshotSpec>();
+	const extraByDir = extensionlessBasenamesByDir(files);
 	for (const unit of units) {
 		for (const spec of adapterReferenceSpecs(unit.adapter, repoRoot, unit.relDir)) {
-			specByKey.set(`${spec.relDir}|${spec.shallow ? "shallow" : "full"}|${spec.extensions.join(",")}`, spec);
+			const extra = extraByDir.get(spec.relDir);
+			const includeBasenames = extra
+				? [...new Set([...(spec.includeBasenames ?? []), ...extra])]
+				: spec.includeBasenames;
+			const next = includeBasenames ? { ...spec, includeBasenames } : spec;
+			specByKey.set(`${next.relDir}|${next.shallow ? "shallow" : "full"}|${next.extensions.join(",")}`, next);
 		}
 	}
 	return [...specByKey.values()];
@@ -679,25 +821,28 @@ async function tryAnalyze(
 	pi: ExtensionAPI,
 	unit: TouchedUnit,
 	req: Parameters<LanguageAdapter["analyze"]>[1],
-): Promise<{ report?: Awaited<ReturnType<LanguageAdapter["analyze"]>>; error?: string }> {
+): Promise<{ report?: Awaited<ReturnType<LanguageAdapter["analyze"]>>; error?: string; timedOut?: boolean }> {
 	try {
 		const report = await unit.adapter.analyze(pi, req);
 		return { report };
 	} catch (err) {
-		return { error: err instanceof Error ? err.message : String(err) };
+		return {
+			error: err instanceof Error ? err.message : String(err),
+			timedOut: err instanceof AnalysisError ? err.timedOut : false,
+		};
 	}
 }
 
-function unitError(unit: TouchedUnit, message: string): GateFinding {
-	return { pkg: unit.relDir, severity: "universal", message };
+function timeoutOrUniversalError(pkg: string, checkName: string, message: string, timedOut = false): GateFinding {
+	return timedOut ? deadlineSkipFinding(pkg, checkName) : { pkg, severity: "universal", message };
 }
 
 function downgradeAdvisory(
 	findings: GateFinding[],
-	adapterId: string,
+	_adapterId: string,
 	referenceConfig: QualityReferenceConfig,
 ): GateFinding[] {
-	if (!["python", "ts"].includes(adapterId) || referenceConfig.enforcement === "block") {
+	if (referenceConfig.enforcement === "block") {
 		return findings;
 	}
 	const blocking = new Set(referenceConfig.blockingCategories);
@@ -713,6 +858,8 @@ function buildUnitRequest(
 	snapshotRoot: string,
 	repoRoot: string,
 	referenceConfig: QualityReferenceConfig,
+	deadlineMs?: number,
+	externalDiagnosticSources?: ReadonlySet<string>,
 ): AnalyzeRequest {
 	const fullCorpus = referenceConfig.corpus !== "unit";
 	return {
@@ -722,67 +869,186 @@ function buildUnitRequest(
 		referenceRoot: fullCorpus ? snapshotRoot : undefined,
 		referenceCorpus: referenceConfig.corpus,
 		referenceConfig,
+		deadlineMs,
+		externalDiagnosticSources,
 	};
 }
 
-async function analyzeUnit(
-	pi: ExtensionAPI,
+function summarizeBaseUnitTests(
+	baseUnitDir: string,
 	unit: TouchedUnit,
-	baseRoot: string,
-	currentRoot: string,
-	repoRoot: string,
+	baseReport: { testFunctions?: unknown[] },
+): { hasBaseTests: boolean; baseTestFiles: string[] } {
+	const baseTestFiles = existsSync(baseUnitDir)
+		? readdirSync(baseUnitDir)
+				.filter(name => unit.adapter.isTestFile(name))
+				.map(name => (unit.relDir === "." ? name : `${unit.relDir}/${name}`))
+		: [];
+	const hasBaseTests = (baseReport.testFunctions?.length ?? 0) > 0 || baseTestFiles.length > 0;
+	return { hasBaseTests, baseTestFiles };
+}
+
+function recordAnalyzedUnit(
+	unitRelDir: string,
+	result: { findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] },
+	findings: GateFinding[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	baseTestedPkgs: Set<string>,
+	baseTestFiles: Set<string>,
+): void {
+	findings.push(...result.findings);
+	reports.push(...result.reports);
+	if (result.hasBaseTests) baseTestedPkgs.add(unitRelDir);
+	for (const tf of result.baseTestFiles) baseTestFiles.add(tf);
+}
+
+function reconcileSkippedExternalChecks(
+	baseReport: QualityReport,
+	currentReport: QualityReport,
+): { effectiveCurrent: QualityReport; skippedChecks: string[] } {
+	const baseSkipped = new Set(baseReport.metadata?.skippedChecks ?? []);
+	const skippedChecks = [...new Set([...(currentReport.metadata?.skippedChecks ?? []), ...baseSkipped])];
+	if (baseSkipped.size === 0) return { effectiveCurrent: currentReport, skippedChecks };
+	return {
+		effectiveCurrent: {
+			...currentReport,
+			ruleFindings: currentReport.ruleFindings.filter(f => !f.source || !baseSkipped.has(f.source)),
+		},
+		skippedChecks,
+	};
+}
+
+async function evaluateUnitReports(
+	unit: TouchedUnit,
+	dirs: { baseUnitDir: string; currentUnitDir: string; repoRoot: string; deadlineMs?: number },
+	baseReport: QualityReport,
+	currentReport: QualityReport,
 	referenceConfig: QualityReferenceConfig,
-): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }> }> {
-	const parts = unit.relDir.split("/");
-	const checkPath = referenceConfig.corpus !== "unit" ? join(currentRoot, ...parts) : resolve(repoRoot, unit.relDir);
-	if (!existsSync(checkPath)) return { findings: [], reports: [] };
-
-	const base = await tryAnalyze(pi, unit, buildUnitRequest(join(baseRoot, ...parts), baseRoot, repoRoot, referenceConfig));
-	if (base.error || !base.report) return { findings: [unitError(unit, base.error ?? "base analyze failed")], reports: [] };
-
-	const current = await tryAnalyze(pi, unit, buildUnitRequest(join(currentRoot, ...parts), currentRoot, repoRoot, referenceConfig));
-	if (current.error || !current.report) return { findings: [unitError(unit, current.error ?? "current analyze failed")], reports: [] };
-
-	const diff = diffReports(base.report, current.report);
+): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] }> {
+	const { effectiveCurrent, skippedChecks } = reconcileSkippedExternalChecks(baseReport, currentReport);
+	const diff = diffReports(baseReport, effectiveCurrent, {
+		splitFileCognitive: referenceConfig.splitFileCognitive,
+	});
+	diff.added_rule_findings = await adjudicateNewFindings(diff.added_rule_findings, {
+		config: referenceConfig.adjudicator,
+		snapshotDir: dirs.currentUnitDir,
+		fallbackDir: resolve(dirs.repoRoot, unit.relDir),
+		deadlineMs: dirs.deadlineMs,
+		addedSymbols: collectDiffAddedSymbols(baseReport, effectiveCurrent, diff.functions.added),
+	});
 	const unitFindings = downgradeAdvisory(
 		evaluateGateDelta(unit.relDir, diff, {
 			advisoryMinScore: referenceConfig.advisoryMinScore,
 			advisoryMaxItems: referenceConfig.advisoryMaxItems,
 			maxFileCognitive: referenceConfig.maxFileCognitive,
+			splitFileCognitive: referenceConfig.splitFileCognitive,
 		}),
 		unit.adapter.id,
 		referenceConfig,
 	);
-	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }] };
+	if (skippedChecks.length > 0) {
+		unitFindings.push(deadlineSkipFinding(unit.relDir, skippedChecks.join(", ")));
+	}
+	const { hasBaseTests, baseTestFiles } = summarizeBaseUnitTests(dirs.baseUnitDir, unit, baseReport);
+	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }], hasBaseTests, baseTestFiles };
+}
+
+async function analyzeUnit(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	unit: TouchedUnit,
+	baseRoot: string,
+	currentRoot: string,
+	referenceConfig: QualityReferenceConfig,
+): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] }> {
+	const parts = unit.relDir.split("/");
+	const checkPath = referenceConfig.corpus !== "unit" ? join(currentRoot, ...parts) : resolve(scope.repoRoot, unit.relDir);
+	if (!existsSync(checkPath)) return { findings: [], reports: [], hasBaseTests: false, baseTestFiles: [] };
+	if (isDeadlineBelow(scope.deadlineMs, 1_500)) {
+		return {
+			findings: [deadlineSkipFinding(unit.relDir, `${unit.adapter.id} unit analysis`)],
+			reports: [],
+			hasBaseTests: false,
+			baseTestFiles: [],
+		};
+	}
+
+	const currentUnitDir = join(currentRoot, ...parts);
+	const current = await tryAnalyze(
+		pi,
+		unit,
+		buildUnitRequest(currentUnitDir, currentRoot, scope.repoRoot, referenceConfig, scope.deadlineMs),
+	);
+	if (current.error || !current.report) {
+		return {
+			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} analysis`, current.error ?? "current analyze failed", current.timedOut)],
+			reports: [],
+			hasBaseTests: false,
+			baseTestFiles: [],
+		};
+	}
+
+	const extSources = new Set(current.report.ruleFindings.map(f => f.source).filter((s): s is string => Boolean(s)));
+	const baseUnitDir = join(baseRoot, ...parts);
+	const base = await tryAnalyze(
+		pi,
+		unit,
+		buildUnitRequest(baseUnitDir, baseRoot, scope.repoRoot, referenceConfig, scope.deadlineMs, extSources),
+	);
+	if (base.error || !base.report) {
+		return {
+			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} base analysis`, base.error ?? "base analyze failed", base.timedOut)],
+			reports: [],
+			hasBaseTests: false,
+			baseTestFiles: [],
+		};
+	}
+
+	return evaluateUnitReports(
+		unit,
+		{ baseUnitDir, currentUnitDir, repoRoot: scope.repoRoot, deadlineMs: scope.deadlineMs },
+		base.report,
+		current.report,
+		referenceConfig,
+	);
 }
 
 async function analyzeCommit(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	units: TouchedUnit[],
-	source: "index" | "worktree",
-): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }> }> {
-	const specs = collectSpecs(units, repoRoot);
+	files: string[] = [],
+): Promise<{
+	findings: GateFinding[];
+	reports: Array<{ pkg: string; diff: QualityDelta }>;
+	crossAdvisories: RuleFinding[];
+	referenceConfig: QualityReferenceConfig;
+	baseTestedPkgs: Set<string>;
+	baseTestFiles: Set<string>;
+}> {
+	const specs = collectSpecs(units, scope.repoRoot, files);
 
 	let baseSnapshot: SnapshotResult;
 	let currentSnapshot: SnapshotResult;
 	try {
-		baseSnapshot = await snapshotUnits(pi, repoRoot, { kind: "rev", rev: "HEAD" }, specs);
-		currentSnapshot = await snapshotUnits(pi, repoRoot, { kind: source }, specs);
+		baseSnapshot = await snapshotUnits(pi, scope.repoRoot, { kind: "rev", rev: scope.baseRev }, specs, scope.deadlineMs);
+		currentSnapshot = await snapshotUnits(pi, scope.repoRoot, { kind: scope.source }, specs, scope.deadlineMs);
 	} catch (err) {
 		const detail = err instanceof Error ? err.message : String(err);
-		const findings = units.map(unit => ({
-			pkg: unit.relDir,
-			severity: "universal" as const,
-			message: `snapshot failed (${detail})`,
-		}));
-		return { findings, reports: [] };
+		const findings = isSnapshotDeadlineError(detail)
+			? [deadlineSkipFinding(".", "commit-snapshot")]
+			: units.map(unit => ({
+				pkg: unit.relDir,
+				severity: "universal" as const,
+				message: `snapshot failed (${detail})`,
+			}));
+		return { findings, reports: [], crossAdvisories: [], referenceConfig: defaultReferenceConfig(), baseTestedPkgs: new Set(), baseTestFiles: new Set() };
 	}
 
-	const headCfgRaw = await readGitObject(pi, repoRoot, "HEAD:.omp-quality.json");
+	const headCfgRaw = await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:.omp-quality.json`);
 	let referenceConfig: QualityReferenceConfig;
 	try {
-		referenceConfig = headCfgRaw ? parseReferenceConfig(JSON.parse(headCfgRaw) as Record<string, unknown>) : defaultReferenceConfig();
+		referenceConfig = parseReferenceConfig(headCfgRaw ? (JSON.parse(headCfgRaw) as Record<string, unknown>) : {});
 	} catch (err) {
 		baseSnapshot.cleanup();
 		currentSnapshot.cleanup();
@@ -790,23 +1056,38 @@ async function analyzeCommit(
 		return {
 			findings: [{ pkg: ".", severity: "universal", message: `invalid HEAD:.omp-quality.json (${detail})` }],
 			reports: [],
+			crossAdvisories: [],
+			referenceConfig: defaultReferenceConfig(),
+			baseTestedPkgs: new Set(),
+			baseTestFiles: new Set(),
 		};
 	}
 	const findings: GateFinding[] = [];
 	const reports: Array<{ pkg: string; diff: QualityDelta }> = [];
+	const crossAdvisories: RuleFinding[] = [];
+	const baseTestedPkgs = new Set<string>();
+	const baseTestFiles = new Set<string>();
 	try {
 		for (const unit of units) {
-			const result = await analyzeUnit(pi, unit, baseSnapshot.root, currentSnapshot.root, repoRoot, referenceConfig);
-			findings.push(...result.findings);
-			reports.push(...result.reports);
+			const result = await analyzeUnit(pi, scope, unit, baseSnapshot.root, currentSnapshot.root, referenceConfig);
+			recordAnalyzedUnit(unit.relDir, result, findings, reports, baseTestedPkgs, baseTestFiles);
 		}
-		const crossDup = await collectCrossPackageGoDupFindings(pi, repoRoot, units, source === "index", referenceConfig);
-		findings.push(...crossDup);
+		const crossRoots: CrossPkgRoots = {
+			repoRoot: scope.repoRoot,
+			baseRoot: baseSnapshot.root,
+			currentRoot: currentSnapshot.root,
+			baseRev: scope.baseRev,
+			deadlineMs: scope.deadlineMs,
+		};
+		const crossDup = await collectCrossPackageGoDupFindings(pi, crossRoots, units, scope.source === "index", referenceConfig);
+		const nonGoCrossDup = await collectNonGoCrossUnitDupFindings(pi, crossRoots, units, referenceConfig);
+		findings.push(...crossDup.findings, ...nonGoCrossDup.findings);
+		crossAdvisories.push(...crossDup.advisoryRules, ...nonGoCrossDup.advisoryRules);
 	} finally {
 		baseSnapshot.cleanup();
 		currentSnapshot.cleanup();
 	}
-	return { findings, reports };
+	return { findings, reports, crossAdvisories, referenceConfig, baseTestedPkgs, baseTestFiles };
 }
 
 function commonParentDir(dirs: string[]): string {
@@ -821,14 +1102,9 @@ function commonParentDir(dirs: string[]): string {
 	return common.length === 0 ? "." : common.join("/");
 }
 
-function crossPackageGoScanDir(units: TouchedUnit[]): string | null {
-	const goDirs = units.filter(u => u.adapter.id === "go").map(u => u.relDir);
-	if (goDirs.length === 0) return null;
-	if (goDirs.length === 1) {
-		const slash = goDirs[0].lastIndexOf("/");
-		return slash > 0 ? goDirs[0].slice(0, slash) : null;
-	}
-	return commonParentDir(goDirs);
+function isCloseCrossDupLCA(lca: string, goDirs: string[]): boolean {
+	const prefix = lca === "." ? "" : `${lca}/`;
+	return goDirs.every(d => d === lca || (d.startsWith(prefix) && !d.slice(prefix.length).includes("/")));
 }
 
 interface CrossPkgDiffPayload {
@@ -836,76 +1112,334 @@ interface CrossPkgDiffPayload {
 	after_rule_findings?: RuleFinding[];
 }
 
-async function runCrossPackageAstcheck(
-	pi: ExtensionAPI,
-	repoRoot: string,
-	lca: string,
-	stagedOnly: boolean,
-	cfg: QualityReferenceConfig,
-): Promise<{ parsed?: CrossPkgDiffPayload; error?: string }> {
+interface CrossPkgRoots {
+	repoRoot: string;
+	baseRoot: string;
+	currentRoot: string;
+	baseRev: string;
+	deadlineMs?: number;
+}
+
+function crossDupConfigArgs(cfg: QualityReferenceConfig): string[] {
 	const args = [
-		"-dir",
-		lca,
-		"-diff",
-		"HEAD",
 		`-dup-interfaces=${cfg.dupInterfaces}`,
 		`-dup-configs=${cfg.dupConfigs}`,
 		`-min-file-cog=${cfg.minNewFileCognitive}`,
 		`-split-file-cog=${cfg.splitFileCognitive}`,
 	];
-	if (stagedOnly) args.push("-staged");
 	if (cfg.dupInterfaceExcludeDirs.length > 0) args.push("-dup-iface-exclude", cfg.dupInterfaceExcludeDirs.join(","));
+	return args;
+}
+
+async function execJsonTool<T>(
+	pi: ExtensionAPI,
+	cmd: string,
+	args: string[],
+	cwd: string,
+	timeout: number,
+): Promise<{ parsed?: T; error?: string; timedOut?: boolean }> {
+	const startedAt = Date.now();
 	let res: { code: number; stdout: string; stderr?: string };
 	try {
-		res = await pi.exec("astcheck", args, { cwd: repoRoot, timeout: cfg.analysisTimeoutMs });
+		res = await pi.exec(cmd, args, { cwd, timeout });
 	} catch (err) {
-		return { error: err instanceof Error ? err.message : String(err) };
+		const error = err instanceof Error ? err.message : String(err);
+		return { error, timedOut: isExecTimeout(-1, error, Date.now() - startedAt, timeout) };
 	}
+	const elapsedMs = Date.now() - startedAt;
 	if (res.code !== 0 || !res.stdout.trim()) {
 		const detail = (res.stderr || res.stdout || "empty output").trim();
-		return { error: `${detail}; exit=${res.code}` };
+		return { error: `${detail}; exit=${res.code}`, timedOut: isExecTimeout(res.code, detail, elapsedMs, timeout) };
 	}
 	try {
-		return { parsed: JSON.parse(res.stdout) as CrossPkgDiffPayload };
+		return { parsed: JSON.parse(res.stdout) as T };
 	} catch {
 		return { error: "returned invalid JSON" };
 	}
 }
 
+function execAstcheckJson<T>(
+	pi: ExtensionAPI,
+	args: string[],
+	cwd: string,
+	timeout: number,
+): Promise<{ parsed?: T; error?: string; timedOut?: boolean }> {
+	return execJsonTool<T>(pi, resolveExecutable("astcheck") ?? "astcheck", args, cwd, timeout);
+}
+
+const CROSS_DUP_FULL_TIMEOUT_MS = 8_000;
+
+async function runCrossPackageAstcheck(
+	pi: ExtensionAPI,
+	roots: CrossPkgRoots,
+	lca: string,
+	stagedOnly: boolean,
+	cfg: QualityReferenceConfig,
+): Promise<{ parsed?: CrossPkgDiffPayload; error?: string; timedOut?: boolean }> {
+	const args = ["-dir", lca, "-diff", roots.baseRev, ...crossDupConfigArgs(cfg)];
+	if (stagedOnly) args.push("-staged");
+	const capMs = Math.min(cfg.analysisTimeoutMs, CROSS_DUP_FULL_TIMEOUT_MS);
+	return execAstcheckJson<CrossPkgDiffPayload>(pi, args, roots.repoRoot, boundedDeadlineTimeout(roots.deadlineMs, capMs));
+}
+
+async function runSnapshotCrossDup(
+	pi: ExtensionAPI,
+	roots: CrossPkgRoots,
+	lca: string,
+	cfg: QualityReferenceConfig,
+): Promise<{ parsed?: CrossPkgDiffPayload; error?: string; timedOut?: boolean }> {
+	const cfgArgs = crossDupConfigArgs(cfg);
+	const timeout = boundedDeadlineTimeout(roots.deadlineMs, cfg.analysisTimeoutMs);
+	const baseDir = lca === "." ? roots.baseRoot : join(roots.baseRoot, lca);
+	const curDir = lca === "." ? roots.currentRoot : join(roots.currentRoot, lca);
+	const before = existsSync(baseDir)
+		? await execAstcheckJson<{ rule_findings?: RuleFinding[] }>(pi, ["-dir", baseDir, ...cfgArgs], roots.repoRoot, timeout)
+		: { parsed: { rule_findings: [] } };
+	if (before.error) return { error: before.error, timedOut: before.timedOut };
+	const after = existsSync(curDir)
+		? await execAstcheckJson<{ rule_findings?: RuleFinding[] }>(pi, ["-dir", curDir, ...cfgArgs], roots.repoRoot, timeout)
+		: { parsed: { rule_findings: [] } };
+	if (after.error) return { error: after.error, timedOut: after.timedOut };
+	return {
+		parsed: {
+			before_rule_findings: before.parsed?.rule_findings ?? [],
+			after_rule_findings: after.parsed?.rule_findings ?? [],
+		},
+	};
+}
+
+function resolveCrossDupLCA(goDirs: string[]): string | null {
+	if (goDirs.length === 0) return null;
+	if (goDirs.length === 1) return goDirs[0].includes("/") ? dirname(goDirs[0]) : null;
+	return commonParentDir(goDirs);
+}
+
+async function runScopedCrossDup(
+	pi: ExtensionAPI,
+	roots: CrossPkgRoots,
+	lca: string,
+	goDirs: string[],
+	stagedOnly: boolean,
+	cfg: QualityReferenceConfig,
+): Promise<{ result: { parsed?: CrossPkgDiffPayload; error?: string; timedOut?: boolean }; scopeNotes: GateFinding[] }> {
+	if (isCloseCrossDupLCA(lca, goDirs)) {
+		const full = await runCrossPackageAstcheck(pi, roots, lca, stagedOnly, cfg);
+		if (!full.timedOut) {
+			return { result: full, scopeNotes: [] };
+		}
+	}
+	const scopeNotes: GateFinding[] = [{
+		pkg: lca,
+		severity: "advisory",
+		category: "cross-pkg-scope",
+		message: `cross-package dup scan under ${lca} scoped to ${goDirs.length} touched package(s)`,
+	}];
+	return { result: await runSnapshotCrossDup(pi, roots, lca, cfg), scopeNotes };
+}
+
+function buildCrossAdvisoryFinding(lca: string, amber: RuleFinding[], cfg: QualityReferenceConfig): GateFinding | null {
+	if (amber.length === 0) return null;
+	const clustered = clusterAdvisoryDupFindings(amber);
+	const { shown, omitted } = rankAndCapAdvisories(clustered, {
+		advisoryMinScore: cfg.advisoryMinScore,
+		advisoryMaxItems: cfg.advisoryMaxItems,
+	});
+	if (shown.length === 0) return null;
+	const details = shown.map(
+		item => `${item.file}:${item.line} [${item.score}%] ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`,
+	);
+	if (omitted > 0) details.push(`(+${omitted} lower-priority advisories omitted)`);
+	return {
+		pkg: lca,
+		severity: "advisory",
+		category: "rule-advisory",
+		message: `+${clustered.length} cross-package advisory duplicate(s) under ${lca}`,
+		details,
+	};
+}
+
 async function collectCrossPackageGoDupFindings(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	roots: CrossPkgRoots,
 	units: TouchedUnit[],
 	stagedOnly: boolean,
 	cfg: QualityReferenceConfig,
-): Promise<GateFinding[]> {
-	const lca = crossPackageGoScanDir(units);
-	if (!lca) return [];
-	const result = await runCrossPackageAstcheck(pi, repoRoot, lca, stagedOnly, cfg);
+): Promise<{ findings: GateFinding[]; advisoryRules: RuleFinding[] }> {
+	const goDirs = units.filter(u => u.adapter.id === "go").map(u => u.relDir);
+	const lca = resolveCrossDupLCA(goDirs);
+	if (!lca) return { findings: [], advisoryRules: [] };
+	if (isDeadlineBelow(roots.deadlineMs, 2_000)) {
+		return { findings: [deadlineSkipFinding(lca, "cross-pkg-dup")], advisoryRules: [] };
+	}
+	const { result, scopeNotes } = await runScopedCrossDup(pi, roots, lca, goDirs, stagedOnly, cfg);
 	if (result.error || !result.parsed) {
-		return [{ pkg: lca, severity: "universal", message: `cross-package astcheck failed (${result.error ?? "no output"})` }];
+		const msg = `cross-package astcheck failed (${result.error ?? "no output"})`;
+		return { findings: [timeoutOrUniversalError(lca, "cross-pkg-dup", msg, result.timedOut)], advisoryRules: [] };
 	}
 	const onlyDup = (items?: RuleFinding[]) => (items ?? []).filter(f => f.rule === "dup-code");
 	const makeEmpty = (ruleFindings: RuleFinding[]) => makeQualityReport({
 		productionLines: 0, functions: [], singleUse: [], spacedSubtests: [], suppressions: [], testSkips: [], deadPrivate: [], ruleFindings,
 	});
-	const added = diffReports(
+	const rawAdded = diffReports(
 		makeEmpty(onlyDup(result.parsed.before_rule_findings)),
 		makeEmpty(onlyDup(result.parsed.after_rule_findings)),
 	).added_rule_findings;
+	const added = await adjudicateNewFindings(rawAdded, {
+		config: cfg.adjudicator,
+		snapshotDir: lca === "." ? roots.currentRoot : join(roots.currentRoot, lca),
+		fallbackDir: lca === "." ? roots.repoRoot : join(roots.repoRoot, lca),
+		deadlineMs: roots.deadlineMs,
+	});
 	const red = added.filter(f => f.severity !== "advisory" && f.severity !== "commit-hint");
-	if (red.length === 0) return [];
-	return [{
-		pkg: lca,
-		severity: "universal",
-		category: "rule",
-		message: `+${red.length} cross-package duplicate(s) under ${lca}`,
-		details: red.slice(0, 6).map(f => `${f.file}:${f.line} ${f.message}`),
-	}];
+	const amber = added.filter(f => f.severity === "advisory");
+	const findings: GateFinding[] = [];
+	if (red.length > 0) {
+		findings.push({
+			pkg: lca,
+			severity: "universal",
+			category: "rule",
+			message: `+${red.length} cross-package duplicate(s) under ${lca}`,
+			details: red.slice(0, 6).map(f => `${f.file}:${f.line} ${f.message}`),
+		});
+	}
+	const advFinding = buildCrossAdvisoryFinding(lca, amber, cfg);
+	if (advFinding) findings.push(advFinding);
+	findings.push(...scopeNotes);
+	return { findings, advisoryRules: amber };
 }
 
-const MAX_ADVISORY_BLOCKS_PER_SESSION = 1;
-const MIN_ADVISORIES_TO_PAUSE = 2;
+function crossDupCommandForAdapter(adapterId: string): { cmd: string; prefixArgs: string[] } | null {
+	if (adapterId === "python") {
+		return { cmd: resolveExecutable("pycheck") ?? "pycheck", prefixArgs: [] };
+	}
+	if (adapterId === "sh") {
+		return { cmd: resolveExecutable("shcheck") ?? "shcheck", prefixArgs: [] };
+	}
+	if (adapterId === "ts") {
+		const tscheckDir = findRepoToolSourceDir("tscheck", "tscheck.js");
+		const script = tscheckDir ? join(tscheckDir, "tscheck.js") : resolveExecutable("tscheck");
+		return script ? { cmd: "node", prefixArgs: [script] } : null;
+	}
+	return null;
+}
+
+function isCrossDirDupFinding(item: RuleFinding): boolean {
+	if (item.rule !== "dup-code" || !item.spanA || !item.spanB) return false;
+	return dirname(item.spanA.file.replace(/\\/g, "/")) !== dirname(item.spanB.file.replace(/\\/g, "/"));
+}
+
+interface NonGoCrossDupResult {
+	before?: RuleFinding[];
+	after?: RuleFinding[];
+	error?: string;
+	timedOut?: boolean;
+}
+
+async function runAdapterSnapshotCrossDup(
+	pi: ExtensionAPI,
+	roots: CrossPkgRoots,
+	adapterId: string,
+	lca: string,
+	cfg: QualityReferenceConfig,
+): Promise<NonGoCrossDupResult> {
+	const spec = crossDupCommandForAdapter(adapterId);
+	if (!spec) return { before: [], after: [] };
+	const timeout = boundedDeadlineTimeout(roots.deadlineMs, Math.min(cfg.analysisTimeoutMs, CROSS_DUP_FULL_TIMEOUT_MS));
+	const baseDir = lca === "." ? roots.baseRoot : join(roots.baseRoot, lca);
+	const curDir = lca === "." ? roots.currentRoot : join(roots.currentRoot, lca);
+	type RawOut = { ruleFindings?: RuleFinding[]; rule_findings?: RuleFinding[] };
+	const runSide = async (dir: string): Promise<{ items?: RuleFinding[]; error?: string; timedOut?: boolean }> => {
+		if (!existsSync(dir)) return { items: [] };
+		const res = await execJsonTool<RawOut>(
+			pi,
+			spec.cmd,
+			[...spec.prefixArgs, "-dir", dir, `-dup-configs=${cfg.dupConfigs}`],
+			roots.repoRoot,
+			timeout,
+		);
+		if (res.error || !res.parsed) return { error: res.error ?? "no output", timedOut: res.timedOut };
+		return { items: (res.parsed.ruleFindings ?? res.parsed.rule_findings ?? []).filter(isCrossDirDupFinding) };
+	};
+	const before = await runSide(baseDir);
+	if (before.error || !before.items) return { error: before.error, timedOut: before.timedOut };
+	const after = await runSide(curDir);
+	if (after.error || !after.items) return { error: after.error, timedOut: after.timedOut };
+	return { before: before.items, after: after.items };
+}
+
+function emptyDupReport(ruleFindings: RuleFinding[]): QualityReport {
+	return makeQualityReport({
+		productionLines: 0,
+		functions: [],
+		singleUse: [],
+		spacedSubtests: [],
+		suppressions: [],
+		testSkips: [],
+		deadPrivate: [],
+		ruleFindings,
+	});
+}
+
+async function evaluateOneNonGoCrossDup(
+	pi: ExtensionAPI,
+	roots: CrossPkgRoots,
+	adapterId: string,
+	dirs: string[],
+	cfg: QualityReferenceConfig,
+): Promise<{ findings: GateFinding[]; advisoryRules: RuleFinding[] }> {
+	const lca = commonParentDir(dirs);
+	const checkName = `${adapterId}-cross-pkg-dup`;
+	if (isDeadlineBelow(roots.deadlineMs, 2_000)) {
+		return { findings: [deadlineSkipFinding(lca, checkName)], advisoryRules: [] };
+	}
+	const pair = await runAdapterSnapshotCrossDup(pi, roots, adapterId, lca, cfg);
+	if (pair.error || !pair.before || !pair.after) {
+		const msg = `cross-package ${adapterId} dup scan failed (${pair.error ?? "no output"})`;
+		return { findings: [timeoutOrUniversalError(lca, checkName, msg, pair.timedOut)], advisoryRules: [] };
+	}
+	const rawAdded = diffReports(emptyDupReport(pair.before), emptyDupReport(pair.after)).added_rule_findings;
+	const added = await adjudicateNewFindings(rawAdded, {
+		config: cfg.adjudicator,
+		snapshotDir: lca === "." ? roots.currentRoot : join(roots.currentRoot, lca),
+		fallbackDir: lca === "." ? roots.repoRoot : join(roots.repoRoot, lca),
+		deadlineMs: roots.deadlineMs,
+	});
+	const red = added.filter(f => f.severity !== "advisory" && f.severity !== "commit-hint");
+	const amber = added.filter(f => f.severity === "advisory");
+	const findings: GateFinding[] = [];
+	if (red.length > 0) {
+		findings.push({
+			pkg: lca,
+			severity: "universal",
+			category: "rule",
+			message: `+${red.length} cross-package duplicate(s) under ${lca}`,
+			details: red.slice(0, 6).map(f => `${f.file}:${f.line} ${f.message}`),
+		});
+	}
+	const adv = buildCrossAdvisoryFinding(lca, amber, cfg);
+	if (adv) findings.push(adv);
+	return { findings, advisoryRules: amber };
+}
+
+async function collectNonGoCrossUnitDupFindings(
+	pi: ExtensionAPI,
+	roots: CrossPkgRoots,
+	units: TouchedUnit[],
+	cfg: QualityReferenceConfig,
+): Promise<{ findings: GateFinding[]; advisoryRules: RuleFinding[] }> {
+	const findings: GateFinding[] = [];
+	const advisoryRules: RuleFinding[] = [];
+	for (const adapterId of ["python", "ts", "sh"]) {
+		const dirs = units.filter(u => u.adapter.id === adapterId).map(u => u.relDir);
+		if (dirs.length < 2) continue;
+		const res = await evaluateOneNonGoCrossDup(pi, roots, adapterId, dirs, cfg);
+		findings.push(...res.findings);
+		advisoryRules.push(...res.advisoryRules);
+	}
+	return { findings, advisoryRules };
+}
+
+const HIGH_CONFIDENCE_ADVISORY_MIN_SCORE = 80;
 
 function collectCommitHintLines(reports: Array<{ pkg: string; diff: QualityDelta }>): string[] {
 	const eager: string[] = [];
@@ -931,49 +1465,355 @@ export function formatCommitHints(reports: Array<{ pkg: string; diff: QualityDel
 
 function maybeBlockAdvisoryReview(
 	mode: GateMode,
-	used: number,
-	findings: GateFinding[],
+	reviewedKeys: Set<string>,
+	dirtyState: DirtyExitState,
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	crossAdvisories: RuleFinding[],
 ): string | null {
-	if (mode === "advisory" || used >= MAX_ADVISORY_BLOCKS_PER_SESSION) return null;
-	const lines = [
-		...findings.filter(f => f.severity === "advisory").map(f => `  - [${f.pkg}] ${f.message}`),
-		...collectCommitHintLines(reports),
+	if (mode === "advisory") return null;
+	const candidates = [
+		...extractHighConfidenceAdvisories(reports, HIGH_CONFIDENCE_ADVISORY_MIN_SCORE),
+		...extractHighConfidenceAdvisories(crossAdvisories, HIGH_CONFIDENCE_ADVISORY_MIN_SCORE),
 	];
-	if (lines.length < MIN_ADVISORIES_TO_PAUSE) return null;
+	const unseen = [];
+	const seenNow = new Set<string>();
+	for (const item of candidates) {
+		if (reviewedKeys.has(item.key) || seenNow.has(item.key)) continue;
+		seenNow.add(item.key);
+		unseen.push(item);
+	}
+	for (const item of unseen) reviewedKeys.add(item.key);
+	if (unseen.length === 0 || dirtyState.advisoryPausePending) return null;
+	dirtyState.advisoryPausePending = true;
 	return (
-		`${GATE_TAG} Advisory review (capped at ${MAX_ADVISORY_BLOCKS_PER_SESSION} pause/session; ${lines.length} advisories):\n` +
-		`${lines.join("\n")}\n` +
-		`Address what improves clarity or retry git commit to proceed.`
+		`${GATE_TAG} Advisory review (${unseen.length} high-confidence advisory finding(s) >= ${HIGH_CONFIDENCE_ADVISORY_MIN_SCORE}%):\n` +
+		`${unseen.map(item => item.line).join("\n")}\n` +
+		`Double-check each finding above; address what improves clarity or retry git commit to proceed.`
 	);
+}
+
+function cog2ProdFiles(pkg: string, diff: QualityDelta): string[] {
+	const out = new Set<string>();
+	const qualify = (f: string) => (pkg === "." || f.startsWith(`${pkg}/`) ? f : `${pkg}/${f}`);
+	for (const fn of diff.functions.added) {
+		if (fn.cognitive >= 2) out.add(qualify(fn.file));
+	}
+	for (const ch of diff.functions.changed) {
+		if (ch.after.cognitive >= 2) out.add(qualify(ch.after.file));
+	}
+	return [...out];
+}
+
+function appendUntestedAdvisory(
+	pkg: string,
+	prodFile: string,
+	symbol: string,
+	message: string,
+	findings: GateFinding[],
+	advisoryRules: RuleFinding[],
+): void {
+	advisoryRules.push({
+		rule: "untested-caller-package",
+		file: prodFile,
+		line: 1,
+		message,
+		source: "quality-gate:untested-caller-package",
+		severity: "advisory",
+		symbol,
+		value: 1,
+	});
+	findings.push({
+		pkg,
+		severity: "advisory",
+		category: "rule-advisory",
+		message: `[86%] untested-caller-package: ${message}`,
+		details: [`${prodFile}:1 ${message}`],
+	});
+}
+
+function appendUntestedPairedGoFiles(
+	pkg: string,
+	prodFiles: string[],
+	touchedFileSet: Set<string>,
+	baseTestFiles: Set<string>,
+	findings: GateFinding[],
+	advisoryRules: RuleFinding[],
+): void {
+	for (const prodFile of prodFiles) {
+		if (!prodFile.endsWith(".go") || prodFile.endsWith("_test.go")) continue;
+		const pairedTest = `${prodFile.slice(0, -3)}_test.go`;
+		if (!baseTestFiles.has(pairedTest) || touchedFileSet.has(pairedTest)) continue;
+		const message = `${prodFile} modified cognitive>=2 production functions without updating paired test file ${pairedTest}; add focused dash-case boundary/error table cases in ${pairedTest} so modified paths do not rely solely on pre-existing tests`;
+		appendUntestedAdvisory(pkg, prodFile, pairedTest, message, findings, advisoryRules);
+	}
+}
+
+function collectUntestedCallerPackageFindings(
+	scope: CommitScope,
+	units: TouchedUnit[],
+	files: string[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	baseTestedPkgs: Set<string>,
+	baseTestFiles: Set<string>,
+): { findings: GateFinding[]; advisoryRules: RuleFinding[] } {
+	if (NO_TESTS_TRAILER_RE.test(scope.commitText)) return { findings: [], advisoryRules: [] };
+	const unitByPkg = new Map(units.map(u => [u.relDir, u]));
+	const touchedFileSet = new Set(files);
+	const findings: GateFinding[] = [];
+	const advisoryRules: RuleFinding[] = [];
+	for (const { pkg, diff } of reports) {
+		if (!baseTestedPkgs.has(pkg)) continue;
+		const prodFiles = cog2ProdFiles(pkg, diff);
+		if (prodFiles.length === 0) continue;
+		const unit = unitByPkg.get(pkg);
+		const touchedTest = files.some(
+			rel => isHandledTestFile(rel) && (unit ? unit.adapter.collectUnits([rel]).includes(pkg) : dirname(rel) === pkg),
+		);
+		if (!touchedTest) {
+			const message = `package ${pkg} modified cognitive>=2 production functions without updating any tests in ${pkg}; add focused dash-case caller-boundary/failure-path table tests in ${pkg} rather than testing only a leaf helper`;
+			appendUntestedAdvisory(pkg, prodFiles[0], pkg, message, findings, advisoryRules);
+			continue;
+		}
+		appendUntestedPairedGoFiles(pkg, prodFiles, touchedFileSet, baseTestFiles, findings, advisoryRules);
+	}
+	return { findings, advisoryRules };
+}
+
+async function collectDroppedRationaleFindings(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	files: string[],
+): Promise<{ findings: GateFinding[]; advisoryRules: RuleFinding[] }> {
+	if (ALLOW_COMMENT_DROP_RE.test(scope.commitText)) return { findings: [], advisoryRules: [] };
+	const candidates = files.filter(rel => isRationaleCodeFile(rel) || isExtensionlessCandidate(rel));
+	if (candidates.length === 0) return { findings: [], advisoryRules: [] };
+	const currentByFile = new Map<string, string>();
+	const allCurrentWordSets: Set<string>[] = [];
+	for (const rel of candidates) {
+		const curSrc = await readCurrentTestSource(pi, scope, rel);
+		if (curSrc === null || !isRationaleCodeFile(rel, curSrc)) continue;
+		currentByFile.set(rel, curSrc);
+		allCurrentWordSets.push(...extractAllCommentWordSets(rel, curSrc));
+	}
+	const findings: GateFinding[] = [];
+	const advisoryRules: RuleFinding[] = [];
+	for (const rel of currentByFile.keys()) {
+		const baseSrc = await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:${rel}`);
+		if (baseSrc === null) continue;
+		const pkg = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : ".";
+		for (const item of findDroppedRationaleComments(rel, baseSrc, allCurrentWordSets)) {
+			const message = `domain/rationale comment from HEAD was removed ("${item.preview}") — preserve non-obvious invariant/why comments or add Allow-Comment-Drop: <reason>`;
+			advisoryRules.push({
+				rule: "dropped-rationale-comment",
+				file: rel,
+				line: item.line,
+				message,
+				source: "quality-gate:dropped-rationale-comment",
+				severity: "advisory",
+				symbol: `${rel}:${item.line}`,
+				value: 1,
+			});
+			findings.push({
+				pkg,
+				severity: "advisory",
+				category: "rule-advisory",
+				message: `[83%] dropped-rationale-comment: ${rel}:${item.line} ${message}`,
+				details: [`${rel}:${item.line} ${message}`],
+			});
+		}
+	}
+	return { findings, advisoryRules };
+}
+
+async function collectNonGoUnderTestedRefactor(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	files: string[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	analyzed: { nonGoPkgs: Set<string>; baseTestedPkgs: Set<string>; referenceConfig: QualityReferenceConfig },
+): Promise<{ findings: GateFinding[]; advisoryRules: RuleFinding[] }> {
+	const gateMode = analyzed.referenceConfig.coverageGate;
+	if (gateMode === "off" || analyzed.nonGoPkgs.size === 0) return { findings: [], advisoryRules: [] };
+	const diffArgs = scope.source === "index" ? ["diff", "--cached", "-U0", scope.baseRev] : ["diff", "-U0", scope.baseRev];
+	const diffRes = await pi.exec("git", diffArgs, { cwd: scope.repoRoot }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	const addedTestLines = countAddedTestLines(
+		diffRes.code === 0 ? diffRes.stdout : "",
+		scope.repoRoot,
+		files.filter(isHandledTestFile),
+	);
+	const findings: GateFinding[] = [];
+	const advisoryRules: RuleFinding[] = [];
+	for (const { pkg, diff } of reports) {
+		if (!analyzed.nonGoPkgs.has(pkg)) continue;
+		const hit = evaluateUnderTestedRefactor(pkg, diff.delta.total_cognitive, addedTestLines, analyzed.baseTestedPkgs.has(pkg), gateMode);
+		if (!hit) continue;
+		findings.push(hit.finding);
+		if (hit.ruleFinding.severity === "advisory") advisoryRules.push(hit.ruleFinding);
+	}
+	return { findings, advisoryRules };
+}
+
+function shouldSkipCoverageForDeadline(
+	goPkgs: string[],
+	referenceConfig: QualityReferenceConfig,
+	deadlineMs?: number,
+): boolean {
+	return referenceConfig.coverageGate !== "off" && goPkgs.length > 0 && isDeadlineBelow(deadlineMs, 4_000);
 }
 
 async function collectCommitGateFindings(
 	pi: ExtensionAPI,
-	repoRoot: string,
+	scope: CommitScope,
 	listed: { units: TouchedUnit[]; files: string[]; error?: string },
-	source: "index" | "worktree",
-	commitText: string,
-): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }> } | null> {
+	mode: GateMode,
+): Promise<{
+	findings: GateFinding[];
+	reports: Array<{ pkg: string; diff: QualityDelta }>;
+	crossAdvisories: RuleFinding[];
+} | null> {
 	if (listed.error) {
-		return { findings: [{ pkg: ".", severity: "universal", message: listed.error }], reports: [] };
+		return { findings: [{ pkg: ".", severity: "universal", message: listed.error }], reports: [], crossAdvisories: [] };
 	}
-	if (listed.units.length === 0) return null;
-	const analyzed = await analyzeCommit(pi, repoRoot, listed.units, source);
+	const configHardcodedPaths = await collectStagedConfigHardcodedPaths(pi, scope, listed.files);
+	if (listed.units.length === 0) {
+		if (configHardcodedPaths.length === 0) return null;
+		return { findings: configHardcodedPaths, reports: [], crossAdvisories: [] };
+	}
+	const analyzed = await analyzeCommit(pi, scope, listed.units, listed.files);
 	const reports = analyzed.reports;
-	const missingTests = await checkHardMissingTests(pi, repoRoot, listed.files, reports, source, commitText);
-	const repoAdvisories = await collectRepoScopeAdvisories(pi, repoRoot, listed.files, reports, source === "index");
+	const missingTests = await checkHardMissingTests(pi, scope, listed.files, reports);
+	const repoAdvisories = await collectRepoScopeAdvisories(pi, scope, listed.files, reports);
+	const untestedPkg = collectUntestedCallerPackageFindings(scope, listed.units, listed.files, reports, analyzed.baseTestedPkgs, analyzed.baseTestFiles);
+	const droppedComments = await collectDroppedRationaleFindings(pi, scope, listed.files);
+	const goPkgs = listed.units.filter(u => u.adapter.id === "go").map(u => u.relDir);
+	const indexCompile = goPkgs.length > 0 && isDeadlineBelow(scope.deadlineMs, 2_000)
+		? [deadlineSkipFinding(goPkgs[0], "index-compile")]
+		: await checkIndexGoCompile(pi, scope, goPkgs);
+	const preCoverageFindings = [
+		...configHardcodedPaths,
+		...analyzed.findings,
+		...indexCompile,
+		...missingTests,
+		...evaluateCombinedRefactorDelta(reports),
+		...repoAdvisories,
+		...untestedPkg.findings,
+		...droppedComments.findings,
+	];
+	let coverage: { findings: GateFinding[]; advisoryRules: RuleFinding[] } = { findings: [], advisoryRules: [] };
+	if (!shouldBlock(mode, preCoverageFindings)) {
+		coverage = shouldSkipCoverageForDeadline(goPkgs, analyzed.referenceConfig, scope.deadlineMs)
+			? { findings: [deadlineSkipFinding(goPkgs[0], "coverage-gate")], advisoryRules: [] }
+			: await collectCoverageGateFindings(pi, scope, goPkgs, listed.files, reports, analyzed.referenceConfig);
+		const nonGoPkgs = new Set(listed.units.filter(u => u.adapter.id !== "go").map(u => u.relDir));
+		const nonGoRefactor = await collectNonGoUnderTestedRefactor(pi, scope, listed.files, reports, {
+			nonGoPkgs,
+			baseTestedPkgs: analyzed.baseTestedPkgs,
+			referenceConfig: analyzed.referenceConfig,
+		});
+		coverage.findings.push(...nonGoRefactor.findings);
+		coverage.advisoryRules.push(...nonGoRefactor.advisoryRules);
+	}
 	return {
-		findings: [...analyzed.findings, ...missingTests, ...evaluateCombinedRefactorDelta(reports), ...repoAdvisories],
+		findings: [...preCoverageFindings, ...coverage.findings],
 		reports,
+		crossAdvisories: [
+			...analyzed.crossAdvisories,
+			...untestedPkg.advisoryRules,
+			...droppedComments.advisoryRules,
+			...coverage.advisoryRules,
+		],
 	};
 }
 
-function formatGateBlock(mode: GateMode, ctx: { hasUI: boolean }, summary: string, hints: string): string {
+function isBlockingFinding(mode: GateMode, finding: GateFinding): boolean {
+	if (mode === "refactor") return finding.severity !== "advisory";
+	return mode === "strict" && finding.severity === "universal";
+}
+
+function partitionFindings(
+	mode: GateMode,
+	findings: GateFinding[],
+): { blocking: GateFinding[]; advisory: GateFinding[] } {
+	const blocking: GateFinding[] = [];
+	const advisory: GateFinding[] = [];
+	for (const f of findings) {
+		if (isBlockingFinding(mode, f)) blocking.push(f);
+		else advisory.push(f);
+	}
+	return { blocking, advisory };
+}
+
+const HEADLESS_RETRY_FOOTER =
+	"Do NOT re-run git commit or commit.draft() on unchanged files — retrying without code edits will fail identically. Fix the blocking findings above and retry git commit (headless mode: do not stop uncommitted, do not present Option A/B/C choices, and do not ask for a waiver; combine small helper pairs into cohesive cyc<=9/cog<=14 helpers or unify duplicates across files until the gate passes, then commit now).";
+
+const HEADLESS_PAUSE_FOOTER =
+	"Headless mode (0 hard-blocking findings — 1-shot confirmation pause): address any valid item above, or re-run your commit command now (including any required Allow-*/No-Tests trailer named above; Advisory review items are already marked reviewed and pass immediately on retry). Do not stop with an uncommitted worktree.";
+
+function formatGateBlock(
+	mode: GateMode,
+	ctx: { hasUI: boolean },
+	parts: { blockingSummary: string; advisorySummary: string; pauseBlock: string; hints: string },
+): string {
+	const sections = [`${GATE_TAG} Blocked git commit in "${mode}" mode:`, parts.blockingSummary];
+	if (parts.pauseBlock) sections.push(parts.pauseBlock);
+	if (parts.advisorySummary) {
+		sections.push(
+			`Non-blocking advisories (informational only — do NOT block git commit):\n${parts.advisorySummary}`,
+		);
+	}
 	const tail = ctx.hasUI
 		? `Fix the findings above or run "/gate advisory" to downgrade to non-blocking warnings.`
-		: `Fix the findings above and retry git commit.`;
-	return `${GATE_TAG} Blocked git commit in "${mode}" mode:\n${summary}${hints}\n${tail}`;
+		: HEADLESS_RETRY_FOOTER;
+	return `${sections.join("\n")}${parts.hints}\n${tail}`;
+}
+
+function formatPauseBlock(ctx: { hasUI: boolean }, combinedPause: string, hints: string): string {
+	if (ctx.hasUI) return `${combinedPause}${hints}`;
+	return `${combinedPause}${hints}\n${HEADLESS_PAUSE_FOOTER}`;
+}
+
+async function resolveAdvancedHeadSha(pi: ExtensionAPI, repoRoot: string, priorRev: string): Promise<string> {
+	if (!priorRev || priorRev === "HEAD") return "";
+	const headSha = await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", "HEAD"]);
+	return headSha && headSha !== priorRev ? headSha : "";
+}
+
+function filterAllowSlicingLines(raw: string): string {
+	return raw
+		.split("\n")
+		.filter(line => ALLOW_SLICING_RE.test(line))
+		.join("\n");
+}
+
+async function resolveSessionInheritance(
+	pi: ExtensionAPI,
+	repoRoot: string,
+	baseRev: string,
+	toolName: string,
+	input: unknown,
+): Promise<{ inheritedText: string; testCompareRev: string }> {
+	const headSha = await resolveAdvancedHeadSha(pi, repoRoot, baseRev);
+	if (!headSha) return { inheritedText: "", testCompareRev: baseRev };
+	if (isAmendWithoutMessage(toolName, input)) {
+		const headMsg = await execGitTrimmed(pi, repoRoot, ["log", "-1", "--format=%B", headSha]);
+		const priorRaw = await execGitTrimmed(pi, repoRoot, ["log", "--format=%B", `${baseRev}..${headSha}~1`]);
+		const priorSha = ALLOW_TEST_EDIT_RE.test(priorRaw)
+			? await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", `${headSha}~1`])
+			: "";
+		return {
+			inheritedText: [headMsg, filterAllowSlicingLines(priorRaw)].filter(Boolean).join("\n"),
+			testCompareRev: priorSha || baseRev,
+		};
+	}
+	const tipRef = isAmendReplacingMessage(toolName, input) ? `${headSha}~1` : headSha;
+	const raw = await execGitTrimmed(pi, repoRoot, ["log", "--format=%B", `${baseRev}..${tipRef}`]);
+	const tipSha = ALLOW_TEST_EDIT_RE.test(raw)
+		? await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", tipRef])
+		: "";
+	return {
+		inheritedText: filterAllowSlicingLines(raw),
+		testCompareRev: tipSha || baseRev,
+	};
 }
 
 async function resolveCommitContext(
@@ -981,30 +1821,350 @@ async function resolveCommitContext(
 	toolName: string,
 	input: unknown,
 	cwd: string,
+	sessionBaseByRepo: Map<string, string>,
 ): Promise<{
-	repoRoot: string;
-	source: "index" | "worktree";
+	scope: CommitScope;
 	listed: { units: TouchedUnit[]; files: string[]; error?: string };
-	commitText: string;
 }> {
-	const targetDir = resolveTargetDir(toolName, input, cwd);
-	const repoRoot = await resolveRepoRoot(pi, targetDir);
 	const source = usesStagedIndex(toolName, input) ? "index" : "worktree";
-	const listed = await listTouchedUnits(pi, repoRoot, targetDir, source, extractScopedAddPaths(toolName, input));
-	const commitText = extractCommitText(input, targetDir);
-	return { repoRoot, source, listed, commitText };
+	const target = resolveTargetDetails(toolName, input, cwd);
+	const dirErr = unresolvedCommitDirError(target);
+	if (dirErr) {
+		return {
+			scope: { repoRoot: ".", baseRev: "HEAD", source, commitText: "" },
+			listed: { units: [], files: [], error: dirErr },
+		};
+	}
+	const root = await resolveGitRoot(pi, target.targetDir);
+	if (!root) {
+		const msg = `cannot resolve git repository for commit directory "${target.targetDir}"`;
+		return {
+			scope: { repoRoot: ".", baseRev: "HEAD", source, commitText: "" },
+			listed: { units: [], files: [], error: msg },
+		};
+	}
+	const repoRoot = canonicalize(root);
+	const baseRev = await resolveSessionBaseRev(pi, repoRoot, sessionBaseByRepo);
+	const listed = await listTouchedUnits(
+		pi,
+		repoRoot,
+		target.targetDir,
+		source,
+		extractScopedAddPaths(toolName, input),
+		baseRev,
+	);
+	let commitText = extractCommitText(input, target.targetDir);
+	const inherited = await resolveSessionInheritance(pi, repoRoot, baseRev, toolName, input);
+	if (inherited.inheritedText) commitText = `${commitText}\n${inherited.inheritedText}`;
+	return {
+		scope: { repoRoot, baseRev, testCompareRev: inherited.testCompareRev, source, commitText },
+		listed,
+	};
 }
 
-async function resolveRepoRoot(pi: ExtensionAPI, targetDir: string): Promise<string> {
-	const root = await resolveGitRoot(pi, targetDir);
-	return root ? canonicalize(root) : canonicalize(targetDir);
+function handleAdjudicatorCommand(
+	rawArgs: string,
+	ctx: { cwd: string; ui: { notify(msg: string, level?: "info" | "warning" | "error"): void } },
+): void {
+	const trimmed = rawArgs.trim().toLowerCase();
+	const configRoot = resolveAdjudicatorConfigRoot(ctx.cwd);
+	const ref = loadReferenceConfig(configRoot);
+	if (!trimmed || trimmed === "status") {
+		const unavailable = adjudicatorUnavailableReason(ref.adjudicator);
+		const ready = unavailable ? `unavailable (${unavailable})` : "ready";
+		ctx.ui.notify(`${GATE_TAG} adjudicator mode=${ref.adjudicator.mode}, root=${configRoot}, status=${ready}`, "info");
+		return;
+	}
+	if (trimmed !== "off" && trimmed !== "shadow" && trimmed !== "suppress") {
+		ctx.ui.notify(`${GATE_TAG} unknown adjudicator mode "${trimmed}". Use: suppress | shadow | off | status`, "error");
+		return;
+	}
+	const nextMode = trimmed as AdjudicatorMode;
+	process.env.OMP_ADJUDICATOR_MODE = nextMode;
+	const cfgPath = writeAdjudicatorModeConfig(configRoot, nextMode);
+	const unavailable = adjudicatorUnavailableReason({ ...ref.adjudicator, mode: nextMode });
+	if (nextMode !== "off" && unavailable) {
+		ctx.ui.notify(`${GATE_TAG} saved adjudicator.mode="${nextMode}" in ${cfgPath}, but ${unavailable}`, "warning");
+		return;
+	}
+	ctx.ui.notify(`${GATE_TAG} adjudicator.mode="${nextMode}" active and saved in ${cfgPath}`, "info");
+}
+
+const MAX_DIRTY_STOP_CONTINUATIONS = 3;
+const MAX_NO_TOOL_DIRTY_STREAK = 2;
+const EDIT_OPEN_HEADER = "@" + "@:open ";
+
+interface DirtyExitState {
+	initialDirtyByRepo: Map<string, Map<string, string>>;
+	continuations: number;
+	noToolStreak: number;
+	commitBlockedOrPaused: boolean;
+	lastBlockHard: boolean;
+	advisoryPausePending: boolean;
+}
+
+function hashDirtyFileState(repoRoot: string, rel: string): string {
+	const abs = join(repoRoot, rel);
+	if (!existsSync(abs)) return "__missing__";
+	try {
+		return createHash("sha256").update(readFileSync(abs)).digest("hex");
+	} catch {
+		return "__unreadable__";
+	}
+}
+
+function isUnchangedInitialDirty(
+	repoRoot: string,
+	rel: string,
+	initial: ReadonlyMap<string, string> | undefined,
+): boolean {
+	if (!initial || !initial.has(rel)) return false;
+	return initial.get(rel) === hashDirtyFileState(repoRoot, rel);
+}
+
+class PendingCommitCheck {
+	repoRoot: string;
+	preCommitSha: string;
+	source: "index" | "worktree";
+	evaluatedCodeFiles: string[];
+	goPkgs: string[];
+	advisoryBody: string;
+
+	constructor(
+		scope: CommitScope,
+		preCommitSha: string,
+		evaluatedCodeFiles: string[],
+		goPkgs: string[],
+		advisoryBody: string,
+	) {
+		this.repoRoot = scope.repoRoot;
+		this.preCommitSha = preCommitSha;
+		this.source = scope.source;
+		this.evaluatedCodeFiles = evaluatedCodeFiles;
+		this.goPkgs = goPkgs;
+		this.advisoryBody = advisoryBody;
+	}
+
+	static async prepare(
+		pi: ExtensionAPI,
+		scope: CommitScope,
+		listed: { units: TouchedUnit[]; files: string[] },
+		mode: GateMode,
+		findings: GateFinding[],
+	): Promise<PendingCommitCheck> {
+		const preCommitSha = await execGitTrimmed(pi, scope.repoRoot, ["rev-parse", "--verify", "HEAD"]);
+		const advisoryBody = findings.length > 0 ? `${GATE_TAG} Advisory findings (mode=${mode}):\n${formatFindings(findings)}` : "";
+		return new PendingCommitCheck(
+			scope,
+			preCommitSha,
+			listed.files.filter(f => adapterForPath(f) !== null),
+			listed.units.filter(u => u.adapter.id === "go").map(u => u.relDir),
+			advisoryBody,
+		);
+	}
+
+	withAdvisory(tail: string): string {
+		return this.advisoryBody ? `${this.advisoryBody}\n${tail}` : tail;
+	}
+
+	async listOmittedWorktreeFiles(pi: ExtensionAPI, dirtyState: DirtyExitState): Promise<string[] | null> {
+		if (this.source !== "worktree") return [];
+		const initial = dirtyState.initialDirtyByRepo.get(this.repoRoot);
+		const candidates = this.evaluatedCodeFiles.filter(
+			f => !isUnchangedInitialDirty(this.repoRoot, f, initial),
+		);
+		if (candidates.length === 0) return [];
+		const diffRes = await pi
+			.exec("git", ["diff", "--name-only", "HEAD", "--", ...candidates], { cwd: this.repoRoot })
+			.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+		if (diffRes.code !== 0) return null;
+		const untrackedRes = await pi
+			.exec("git", ["ls-files", "--others", "--exclude-standard", "--", ...candidates], { cwd: this.repoRoot })
+			.catch(() => ({ code: 0, stdout: "", stderr: "" }));
+		const combined = `${diffRes.stdout}\n${untrackedRes.stdout}`;
+		const found = [...new Set(combined.split("\n").map(s => s.trim()).filter(Boolean))];
+		return found;
+	}
+
+	async formatOmittedOutcome(
+		pi: ExtensionAPI,
+		afterSha: string,
+		omitted: string[],
+		dirtyState: DirtyExitState,
+		hasUI = true,
+	): Promise<string> {
+		const headCompile = await checkHeadGoCompile(pi, this.repoRoot, this.goPkgs);
+		const preview = omitted.slice(0, 5).join(", ") + (omitted.length > 5 ? ", ..." : "");
+		if (headCompile.length > 0) {
+			dirtyState.commitBlockedOrPaused = true;
+			dirtyState.lastBlockHard = true;
+			const warn = `${GATE_TAG} Partial commit detected on HEAD (${afterSha.slice(0, 10)}): uncommitted hunks remain in ${omitted.length} session-edited code file(s) (${preview}); HEAD fails to compile:\n${formatFindings(headCompile)}\nInclude or stage only your omitted hunks and amend HEAD, then re-verify before finishing.`;
+			return this.withAdvisory(warn);
+		}
+		if (!hasUI) {
+			dirtyState.commitBlockedOrPaused = true;
+			dirtyState.lastBlockHard = false;
+			const headlessWarn = `${GATE_TAG} Incomplete commit on HEAD (${afterSha.slice(0, 10)}): ${omitted.length} session-created/edited code file(s) were omitted from the commit (${preview}). Include them and amend HEAD now (e.g. via commit.draft() or git add + git commit --amend --no-edit) so git status --short is clean before finishing.`;
+			return this.withAdvisory(headlessWarn);
+		}
+		dirtyState.commitBlockedOrPaused = false;
+		dirtyState.lastBlockHard = false;
+		const note = `${GATE_TAG} Note: uncommitted changes remain in ${omitted.length} code file(s) after commit on HEAD (${afterSha.slice(0, 10)}): ${preview} (keep separate if this is an intentional multi-commit split).`;
+		return this.withAdvisory(note);
+	}
+
+	async evaluate(pi: ExtensionAPI, dirtyState: DirtyExitState, hasUI = true): Promise<string | undefined> {
+		const afterSha = await resolveAdvancedHeadSha(pi, this.repoRoot, this.preCommitSha);
+		if (!afterSha) return this.advisoryBody || undefined;
+		const omitted = await this.listOmittedWorktreeFiles(pi, dirtyState);
+		if (omitted === null) {
+			return this.withAdvisory(`${GATE_TAG} Post-commit worktree diff check skipped (git diff failed).`);
+		}
+		if (omitted.length > 0) {
+			return this.formatOmittedOutcome(pi, afterSha, omitted, dirtyState, hasUI);
+		}
+		dirtyState.commitBlockedOrPaused = false;
+		dirtyState.lastBlockHard = false;
+		if (!this.advisoryBody) return undefined;
+		return this.withAdvisory(
+			`Commit verified on HEAD (${afterSha.slice(0, 10)}) — all quality gates passed and non-blocking advisories above are already accepted. Do NOT re-edit files just to chase non-blocking advisories; if all requested task slices are complete, check git status --short once and deliver your report now.`,
+		);
+	}
+}
+
+function parsePorcelainPaths(raw: string): string[] {
+	const paths: string[] = [];
+	for (const line of raw.split("\n")) {
+		const trimmed = line.trimEnd();
+		if (trimmed.length < 4) continue;
+		const payload = trimmed.slice(3).trim();
+		const arrow = payload.lastIndexOf(" -> ");
+		const rel = (arrow >= 0 ? payload.slice(arrow + 4) : payload).replace(/^"|"$/g, "");
+		if (rel && adapterForPath(rel)) paths.push(rel);
+	}
+	return paths;
+}
+
+async function listDirtyCodePaths(pi: ExtensionAPI, repoRoot: string): Promise<string[] | null> {
+	const res = await pi
+		.exec("git", ["status", "--porcelain", "--untracked-files=normal"], { cwd: repoRoot })
+		.catch(() => ({ code: 1, stdout: "", stderr: "" }));
+	if (res.code !== 0) return null;
+	return parsePorcelainPaths(res.stdout);
+}
+
+async function ensureInitialDirtyBaseline(
+	pi: ExtensionAPI,
+	cwd: string | undefined,
+	dirtyState: DirtyExitState,
+): Promise<string | null> {
+	if (!cwd) return null;
+	const root = await resolveGitRoot(pi, cwd);
+	if (!root) return null;
+	const repoRoot = canonicalize(root);
+	if (!dirtyState.initialDirtyByRepo.has(repoRoot)) {
+		const initial = (await listDirtyCodePaths(pi, repoRoot)) ?? [];
+		const hashes = new Map<string, string>();
+		for (const rel of initial) hashes.set(rel, hashDirtyFileState(repoRoot, rel));
+		dirtyState.initialDirtyByRepo.set(repoRoot, hashes);
+	}
+	return repoRoot;
+}
+
+function extractRawToolPath(toolName: string, obj: Record<string, unknown>): string {
+	if (toolName === "write" && typeof obj.path === "string") return obj.path.trim();
+	if (toolName === "edit" && typeof obj.input === "string") {
+		const line = obj.input.split("\n").find(row => row.startsWith(EDIT_OPEN_HEADER));
+		return line ? line.slice(EDIT_OPEN_HEADER.length).trim() : "";
+	}
+	return "";
+}
+
+function extractEditedDirHint(toolName: string, input: unknown, cwd?: string): string | undefined {
+	if (!input || typeof input !== "object") return undefined;
+	const rawPath = extractRawToolPath(toolName, input as Record<string, unknown>);
+	return rawPath ? dirname(resolve(cwd ?? ".", rawPath)) : undefined;
+}
+
+async function recordDirtyToolCall(
+	pi: ExtensionAPI,
+	toolName: string,
+	input: unknown,
+	ctx: { cwd?: string; hasUI?: boolean },
+	dirtyState: DirtyExitState,
+): Promise<void> {
+	dirtyState.noToolStreak = 0;
+	if (toolName === "edit" || toolName === "write") {
+		dirtyState.advisoryPausePending = false;
+		await ensureInitialDirtyBaseline(pi, ctx.cwd, dirtyState);
+		const targetDir = extractEditedDirHint(toolName, input, ctx.cwd);
+		if (targetDir && targetDir !== ctx.cwd) {
+			await ensureInitialDirtyBaseline(pi, targetDir, dirtyState);
+		}
+	}
+}
+
+function isDirtyStopEligible(
+	mode: GateMode,
+	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string } },
+	dirtyState: DirtyExitState,
+): boolean {
+	if (ctx.hasUI || ctx.agent?.kind === "sub" || mode === "off" || !ctx.cwd) return false;
+	if (!dirtyState.commitBlockedOrPaused) return false;
+	return (
+		dirtyState.continuations < MAX_DIRTY_STOP_CONTINUATIONS &&
+		dirtyState.noToolStreak < MAX_NO_TOOL_DIRTY_STREAK
+	);
+}
+
+async function listNewlyDirtyCodePaths(
+	pi: ExtensionAPI,
+	cwd: string,
+	dirtyState: DirtyExitState,
+): Promise<string[]> {
+	const root = await resolveGitRoot(pi, cwd);
+	if (!root) return [];
+	const repoRoot = canonicalize(root);
+	const initial = dirtyState.initialDirtyByRepo.get(repoRoot);
+	if (!initial) return [];
+	const current = await listDirtyCodePaths(pi, repoRoot);
+	return current ? current.filter(rel => !isUnchangedInitialDirty(repoRoot, rel, initial)) : [];
+}
+
+async function checkHeadlessDirtyStop(
+	pi: ExtensionAPI,
+	mode: GateMode,
+	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string } },
+	dirtyState: DirtyExitState,
+): Promise<{ continue: true; additionalContext: string } | undefined> {
+	if (!isDirtyStopEligible(mode, ctx, dirtyState)) return undefined;
+	const newlyDirty = await listNewlyDirtyCodePaths(pi, ctx.cwd!, dirtyState);
+	if (newlyDirty.length === 0) return undefined;
+	dirtyState.continuations += 1;
+	dirtyState.noToolStreak += 1;
+	const preview = newlyDirty.slice(0, 5).join(", ") + (newlyDirty.length > 5 ? ", ..." : "");
+	const nextStep = dirtyState.lastBlockHard
+		? "Your last commit hit HARD BLOCKERS — do NOT re-run git commit or commit.draft() on unchanged files. Edit the production files now to resolve every blocking finding reported above, run fast scoped tests, and commit before ending this headless session."
+		: "Address any valid pause item above or re-run your commit command now (including any required Allow-*/No-Tests trailer), then verify a clean tree before ending this headless session.";
+	return {
+		continue: true,
+		additionalContext: `${GATE_TAG} Uncommitted session edits remain in ${newlyDirty.length} code file(s) (${preview}) after an incomplete commit attempt. ${nextStep}`,
+	};
 }
 
 export default function qualityGate(pi: ExtensionAPI): void {
 	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE || process.env.OMP_GO_GATE_MODE || "") ?? "strict";
-	let pendingAdvisory: string | null = null;
-	let advisoryBlocksUsed = 0;
-	const confirmed = new Set<string>();
+	let pendingCommit: PendingCommitCheck | null = null;
+	const reviewedAdvisoryKeys = new Set<string>();
+	const sessionBaseByRepo = new Map<string, string>();
+	const dirtyState: DirtyExitState = {
+		initialDirtyByRepo: new Map(),
+		continuations: 0,
+		noToolStreak: 0,
+		commitBlockedOrPaused: false,
+		lastBlockHard: false,
+		advisoryPausePending: false,
+	};
 
 	pi.registerCommand("gate", {
 		description: "Configure pre-commit quality gate: /gate [advisory|strict|refactor|off|status]",
@@ -1024,44 +2184,76 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		},
 	});
 
-	pi.on("session_start", async () => {
-		pendingAdvisory = null;
-		advisoryBlocksUsed = 0;
-		confirmed.clear();
+	pi.registerCommand("adjudicator", {
+		description: "Configure ONNX dup-code adjudicator in .omp-quality.json: /adjudicator [suppress|shadow|off|status]",
+		handler: async (args, ctx) => handleAdjudicatorCommand(args, ctx),
+	});
+
+	pi.on("session_start", async (_event, ctx) => {
+		pendingCommit = null;
+		reviewedAdvisoryKeys.clear();
+		sessionBaseByRepo.clear();
+		dirtyState.initialDirtyByRepo.clear();
+		dirtyState.continuations = 0;
+		dirtyState.noToolStreak = 0;
+		dirtyState.commitBlockedOrPaused = false;
+		dirtyState.lastBlockHard = false;
+		dirtyState.advisoryPausePending = false;
+		if (ctx?.agent?.kind !== "sub") {
+			await ensureInitialDirtyBaseline(pi, ctx?.cwd, dirtyState);
+		}
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (ctx.agent?.kind === "sub" || mode === "off") return;
+		await recordDirtyToolCall(pi, event.toolName, event.input, ctx, dirtyState);
 		if (!isGitCommitCommand(event.toolName, event.input)) return;
+		const startedAtMs = Date.now();
 
-		const { repoRoot, source, listed, commitText } = await resolveCommitContext(pi, event.toolName, event.input, ctx.cwd);
-		const collected = await collectCommitGateFindings(pi, repoRoot, listed, source, commitText);
+		const { scope, listed } = await resolveCommitContext(pi, event.toolName, event.input, ctx.cwd, sessionBaseByRepo);
+		scope.startedAtMs = startedAtMs;
+		scope.deadlineMs = resolveCommitGateDeadlineMs(startedAtMs);
+		const collected = await collectCommitGateFindings(pi, scope, listed, mode);
 		if (!collected) return;
 
-		const { findings, reports } = collected;
+		const { findings, reports, crossAdvisories } = collected;
 		const hints = formatCommitHints(reports);
-		const summary = formatFindings(findings);
+		const pauseReason = mode !== "advisory" ? await checkCommitConfirmations(pi, scope, listed, reports) : null;
 		if (shouldBlock(mode, findings)) {
-			return { block: true, reason: formatGateBlock(mode, ctx, summary, hints) };
+			dirtyState.commitBlockedOrPaused = true;
+			dirtyState.lastBlockHard = true;
+			const { blocking, advisory } = partitionFindings(mode, findings);
+			return {
+				block: true,
+				reason: formatGateBlock(mode, ctx, {
+					blockingSummary: formatFindings(blocking),
+					advisorySummary: advisory.length > 0 ? formatFindings(advisory) : "",
+					pauseBlock: pauseReason ?? "",
+					hints,
+				}),
+			};
 		}
-		if (mode !== "advisory") {
-			const pauseReason = await checkCommitConfirmations(pi, repoRoot, listed, reports, source === "index", commitText);
-			if (pauseReason) return { block: true, reason: `${pauseReason}${hints}` };
+		const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, dirtyState, reports, crossAdvisories);
+		const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
+		if (combinedPause) {
+			dirtyState.commitBlockedOrPaused = true;
+			dirtyState.lastBlockHard = false;
+			return { block: true, reason: formatPauseBlock(ctx, combinedPause, hints) };
 		}
-		const advBlock = maybeBlockAdvisoryReview(mode, advisoryBlocksUsed, findings, reports);
-		if (advBlock) {
-			advisoryBlocksUsed += 1;
-			return { block: true, reason: advBlock };
-		}
-		if (findings.length > 0) {
-			pendingAdvisory = `${GATE_TAG} Advisory findings (mode=${mode}):\n${summary}`;
-		}
+		dirtyState.advisoryPausePending = false;
+		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, findings);
 	});
 
-	pi.on("tool_result", async event => {
-		if (!pendingAdvisory || !isGitCommitCommand(event.toolName, event.input)) return;
-		const note = pendingAdvisory;
-		pendingAdvisory = null;
-		return { additionalContext: note };
+	pi.on("tool_result", async (event, ctx) => {
+		if (!pendingCommit || !isGitCommitCommand(event.toolName, event.input)) return;
+		const pending = pendingCommit;
+		pendingCommit = null;
+		if (event.isError) return;
+		const note = await pending.evaluate(pi, dirtyState, Boolean(ctx?.hasUI));
+		return note ? { additionalContext: note } : undefined;
+	});
+
+	pi.on("session_stop", async (_event, ctx) => {
+		return checkHeadlessDirtyStop(pi, mode, ctx, dirtyState);
 	});
 }

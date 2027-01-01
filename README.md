@@ -10,33 +10,31 @@ cd omp-config
 make stow
 ```
 
-`make stow` also runs `make install-tools`, which installs `astcheck` and `pycheck` to `$(go env GOPATH)/bin` or `GOBIN`, and installs the pinned `typescript` dependency for `tscheck`. Keep that directory on `PATH` so the global workflow can run the analyzers in any repository. `astcheck-install` rebuilds `astcheck` when `tools/astcheck` changes, and `pycheck-install` refreshes `pycheck` when `tools/pycheck/pycheck.py` changes. Python repositories require `python3`, `ruff`, and `pyright` on `PATH` (for example `python3 -m pip install ruff pyright`); the harness does not install them.
+`make stow` also runs `make install-tools`, which installs `astcheck` and `pycheck` to `$(go env GOPATH)/bin` or `GOBIN`, and installs the pinned `typescript` dependency for `tscheck`. Keep that directory on `PATH` so the global workflow can run the analyzers in any repository. The Go hooks rebuild `astcheck` when `tools/astcheck` changes, and `pycheck-install` refreshes `pycheck` when `tools/pycheck/pycheck.py` changes. Python repositories need `python3`, `ruff`, and `pyright` on `PATH`. Run `make install-python` to install any missing ones with Homebrew, leaving existing Python, Ruff, and Pyright installs untouched; `pycheck` itself needs only the Python standard library. On other systems, install them with your package manager or `python3 -m pip install ruff pyright`; `npm install --save-dev pyright` also provides a project-local pyright binary if `node_modules/.bin` is on `PATH`. TypeScript repositories need their project dependencies installed at the repository or package root; the adapter invokes `node_modules/.bin/tsc` directly. The harness never downloads dependencies during analysis.
 
 ## Layout
 
 ```text
 omp/.config/omp-telegram/config.toml
 omp/.config/omp-telegram/env.example
+omp/.config/fish/conf.d/omp-collab.fish
+omp/.config/omp-collab/Caddyfile
+omp/.config/systemd/user/omp-collab-proxy.service
+omp/.config/systemd/user/omp-collab-relay.service
 omp/.config/systemd/user/omp-telegram.service
 omp/.omp/agent/APPEND_SYSTEM.md
 omp/.omp/agent/RULES.md
 omp/.omp/agent/WATCHDOG.md
 omp/.omp/agent/WATCHDOG.yml
 omp/.omp/agent/config.yml
-omp/.omp/agent/extensions/goal-watchdog.ts
 omp/.omp/agent/hooks/lib/adapters.ts
 omp/.omp/agent/hooks/lib/adapters/go.ts
 omp/.omp/agent/hooks/lib/adapters/python.ts
-omp/.omp/agent/hooks/lib/adapters/ts.ts
-omp/.omp/agent/hooks/lib/pycheck.ts
 omp/.omp/agent/hooks/lib/quality.ts
-omp/.omp/agent/hooks/lib/reference.ts
 omp/.omp/agent/hooks/lib/snapshot.ts
 omp/.omp/agent/hooks/post/astcheck-guard.ts
-omp/.omp/agent/hooks/post/astcheck-install.ts
 omp/.omp/agent/hooks/post/pycheck-install.ts
 omp/.omp/agent/hooks/post/quality-gate.ts
-omp/.omp/agent/hooks/post/tool-loop-guard.ts
 omp/.omp/agent/keybindings.yml
 omp/.omp/agent/agents/critic-behavior.md
 omp/.omp/agent/agents/critic-style.md
@@ -49,22 +47,12 @@ tools/pycheck/pycheck.py
 tools/tscheck/package.json
 tools/tscheck/tscheck.js
 tools/tscheck/README.md
+tools/build-collab.sh
 ```
 
 Stow links each file into `~/.omp/agent/` and `~/.config/hindsight/`. The Makefile passes `--no-folding`, so both parents stay real directories. omp writes databases and caches beside the stowed files.
 
 ## Setup
-
-### This branch: Mnemopi
-
-This branch uses Mnemopi with `llmMode: smol` and `scoping: per-project-tagged`.
-Mnemopi stores memories in local SQLite. LLM calls use omp-managed model credentials, including GitHub Copilot.
-Embeddings run locally. This setup needs no OpenRouter key or Hindsight server.
-Project memories stay scoped to the working directory. Recall also includes explicitly saved global memories.
-
-### At-home setup on `main`: Hindsight
-
-The Hindsight setup below stays intact for `main`. Keep this branch's Mnemopi overrides separate when rebasing onto `main`.
 
 omp needs only the stow in Quick start. The Hindsight memory server needs one more step, after `make stow` has linked `omp/.config/hindsight/` to `~/.config/hindsight/`:
 
@@ -151,6 +139,33 @@ Troubleshooting:
 - `omp.binary executable not found`: the unit PATH lacks the binary. `binary = "omp"` resolves through `PATH`, so point `Environment=PATH=` at the directory that holds omp on that machine.
 - Bot silent after a fresh clone: `make stow` must have linked `config.toml`, and `env` must exist with mode 0600.
 
+## Local Collab
+
+`/collab` runs through a local relay and Caddy TLS proxy on the tailnet. Nothing goes to `my.omp.sh`. Caddy listens only on `100.64.0.1:8443`; the relay listens on `127.0.0.1:7466`. `opti.local` and the LAN interface are not used.
+
+Runtime files live outside the repo under `~/.local/share/omp-collab/`: `web/`, `omp-collab-relay`, `VERSION`, and `caddy/`. The source and Bun install cache stay under `~/.cache/omp-collab-build` so rebuilds stay fast. The build follows the installed `omp` version. `make collab` reads `omp --version`, builds `web/` and the relay from the matching `v<version>` tag, writes `VERSION`, and restarts both units. Run it after every omp update.
+
+First install:
+
+```sh
+make stow
+make collab
+systemctl --user enable --now omp-collab-relay.service omp-collab-proxy.service
+```
+
+Caddy creates its local root CA on first start at `~/.local/share/omp-collab/caddy/pki/authorities/local/root.crt`. Fish sources `omp/.config/fish/conf.d/omp-collab.fish`, which exports `NODE_EXTRA_CA_CERTS` for omp because Bun does not use the system CA store. Open a new fish shell after the certificate exists.
+
+Trust the same root on Android: send `root.crt` with KDE Connect, then Settings > Security & privacy > More security settings > Encryption & credentials > Install a certificate > CA certificate > Install anyway (labels vary by OEM). Chrome trusts user CAs, so the collab page and home-screen shortcut work. Remove it later from the same screen.
+
+Run `/collab` inside an omp session. The printed link uses `https://100.64.0.1:8443/`. `collab.autoStart` is `"off"`, so only sessions where `/collab` is run are shared. A full link can prompt and interrupt; `/collab view` gives read-only links.
+
+Verify:
+
+```sh
+ss -ltnp | grep -E '7466|8443'
+curl --cacert ~/.local/share/omp-collab/caddy/pki/authorities/local/root.crt https://100.64.0.1:8443/
+```
+
 ## Runtime toggles
 
 | Setting | Effect |
@@ -163,11 +178,12 @@ Troubleshooting:
 
 ## Lean implementer loop
 
-The default loop is one main session with deterministic Go, Python, and TypeScript verification gates (`quality-gate.ts`), post-edit AST/linter feedback (`astcheck-guard.ts`), abort + auto-continue tool-loop recovery (`tool-loop-guard.ts`), and a final read-only advisor (`WATCHDOG.md`). omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
+The default loop is one main session with deterministic verification gates, post-edit Go AST feedback, a sparse mid-run advisor, and a final read-only advisor. omp has no selectable primary agent, so the main-session procedure lives in `APPEND_SYSTEM.md`.
 
 | Role | omp | Why |
 |---|---|---|
 | implementer | `~/.omp/agent/APPEND_SYSTEM.md` | Appended to the main session prompt. Task subagents and advisors do not receive it. |
+| mid-run advisor | `WATCHDOG.yml` | Read-only trajectory check every 20 primary turns; can interrupt live work with a `blocker`. |
 | final advisor | `WATCHDOG.md` + `WATCHDOG.yml` | Read-only final review attached to the main session; runs at agent-end. |
 | critic-behavior | `agents/critic-behavior.md` | Manual read-only behavior review with `bash` for test runs; not part of the default loop. |
 | critic-style | `agents/critic-style.md` | Manual style review for repositories with a `STYLE.md`. |
@@ -179,11 +195,92 @@ omp has no `permissions` block. It restricts a task agent by its `tools` list. T
 
 ### Advisor and hooks
 
-The advisor roster defines one `Final senior code advisor` with `scope: main`, `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the review priorities live in `WATCHDOG.md`.
+The advisor roster defines two entries. The `Mid-run trajectory advisor` uses `reviewMode: turn`, `reviewInterval: 20`, `syncBacklog: 1`, `maxNotesPerUpdate: 1`, and `tools: [read]`. It checks every 20 primary turns, raises `concern` for material risk, and raises `blocker` for clear wasted work or broken output so it can interrupt a live turn. The `Final senior code advisor` uses `reviewMode: agent-end`, `syncBacklog: strict`, `maxNotesPerUpdate: 2`, and `tools: [read]`. It reviews the accumulated work once at the final yield, and `strict` makes the primary wait for that final review. With the default `advisor.continueSeverity: concern`, a concern can request one continuation; a blocker can also start a turn. `modelRoles.advisor` is set in `config.yml`, and the final review priorities live in `WATCHDOG.md`.
 
-`omp/.omp/agent/hooks/post/astcheck-guard.ts` runs `astcheck -dir <package> -file <file>` after each Go `edit` or `write`. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `make install-tools` installs `astcheck`.
+`omp/.omp/agent/hooks/post/astcheck-guard.ts` runs the language adapter layer after each supported `edit` or `write`. The Go adapter in `hooks/lib/adapters/go.ts` runs `astcheck -dir <unit> -file <file> -shallow` on the working tree and compares against a `HEAD` snapshot from `hooks/lib/snapshot.ts`. The Python adapter in `hooks/lib/adapters/python.ts` runs `pycheck`, `ruff check`, and `pyright --outputjson --project <repo root>`. The TypeScript/JavaScript adapter in `hooks/lib/adapters/ts.ts` runs `tools/tscheck/tscheck.js` with the project's pinned TypeScript compiler library and adds findings from the project's local `node_modules/.bin/tsc` and ESLint binary when present. It adds `[astcheck-guard]` context only for violations or execution errors and stays silent on clean files. `omp/.omp/agent/hooks/post/pycheck-install.ts` uses `hooks/lib/pycheck.ts` to refresh `pycheck` at session start and after edits to `tools/pycheck`. `make stow` also runs `make install-tools`.
 
-`omp/.omp/agent/hooks/post/tool-loop-guard.ts` stops repeated tool-call loops. It halts a turn when the same call returns the same normalized result twice in a row (`IDENTICAL_CALL_LIMIT`) or when four consecutive calls to the same tool return the same normalized result even with different arguments (`UNCHANGED_RESULT_LIMIT`, excluding distinct successful silent non-search `bash` commands). On a stop it appends a `[tool-loop-guard]` note to the result, notifies the UI, and calls `ctx.abort()` so the model cannot re-issue the call. Run its tests with `node --test test/tool-loop-guard.test.ts`.
+`omp/.omp/agent/hooks/post/quality-gate.ts` intercepts main-session commits, maps touched files to adapter units, snapshots `HEAD` and the staged index (or working tree), and diffs normalized reports from `hooks/lib/quality.ts`. It defaults to `strict`, which blocks universal findings such as new hotspots, pass-through wrappers, single-use types, spaced subtests, new suppression directives, test skips, unused private functions, and adapter failures. Refactor-only findings warn in `strict` mode. `/gate <advisory|strict|refactor|off>` or `OMP_GATE_MODE` selects the mode.
+
+Duplicate-code findings across Go, Python, TypeScript, and Bash (`shcheck`) can be adjudicated by the repo-bundled `int8` ONNX model (`tools/adjudicator/model/`) before the guard or gate acts on them:
+
+```bash
+# 1. One-time machine setup (builds ~/.cache/omp/adjudicator/venv with Python <= 3.14, copies model, runs smoke check):
+make stow install-adjudicator
+
+# 2. Enable in any target repository (writes adjudicator.mode in <repo>/.omp-quality.json; MODE=suppress|shadow|off):
+make enable-adjudicator TARGET=/path/to/repo
+# Or toggle interactively inside omp:
+#   /adjudicator suppress | shadow | off | status
+```
+
+`adjudicator.mode` defaults to `off` (`OMP_ADJUDICATOR_MODE` overrides it per process). When the runtime venv, worker, or model is absent on a machine that has not run `make install-adjudicator`, the adjudicator disables itself cleanly and findings pass through unchanged. Offline training dependencies live separately in `tools/adjudicator/requirements-train.txt`.
+
+Python and TypeScript/JavaScript findings are blocking by default in `strict` mode:
+
+```json
+{ "enforcement": "block" }
+```
+
+Set `enforcement` to `advisory` in `.omp-quality.json` to migrate an existing repository without blocking on its current findings. An explicit advisory category list can restrict blocking further.
+
+The optional settings file also tunes analyzer behavior:
+
+```json
+{
+  "referenceCorpus": "unit",
+  "referenceRoots": ["src", "tests"],
+  "pyrightProfile": "basic",
+  "ruffProfile": "default",
+  "privateUnderscore": false,
+  "enforcement": "block",
+  "testSkipWrappers": ["stressTest"],
+  "analysisTimeoutMs": 30000,
+  "blockingCategories": [
+    "complexity",
+    "pass-through",
+    "single-use",
+    "spaced-subtest",
+    "suppression",
+    "test-skip",
+    "dead-private",
+    "rule"
+  ]
+}
+```
+
+`analysisTimeoutMs` bounds Python and TypeScript analysis. The default is 30 seconds; `0` disables the timeout. A timeout is reported as an analyzer failure with the tool name and timeout message rather than producing a partial result.
+
+`referenceCorpus` chooses the reference scope:
+
+- `unit`, the default: only touched unit files plus their direct module siblings.
+- `package`: files under the nearest project manifest, such as `pyproject.toml`, `package.json`, `tsconfig.json`, or `jsconfig.json`.
+- `repo`: explicit repository-wide reference analysis under `referenceRoots`; global packages and virtual environments remain excluded unless their directories are configured as roots.
+
+Both the base snapshot and the current corpus use the chosen reference scope. The gate reports the scope in failure output and does not silently scan `node_modules`, `.venv`, `dist`, or build output.
+
+Python and TS/JS use `block` enforcement by default in `strict` mode. All supported category findings block a commit: complexity, pass-through wrappers, single-use parameter bags, spaced subtests, suppressions, test skips, dead private symbols, and type/lint rule findings. Set `enforcement: "advisory"` and a narrower `blockingCategories` list while migrating an existing repository that already contains findings. After its cleanup commit, remove the advisory escape or widen `blockingCategories`.
+
+Pyright mode is part of the analyzer profile. Basic mode blocks errors. Strict mode also reports configured warning categories as findings. Ruff's profile is controlled by the documented `ruffProfile` value, not ambient global config.
+
+TypeScript projects are declared when they contain `tsconfig.json` or a package using TypeScript. A declared project without `node_modules/.bin/tsc` produces a hard error that names the missing compiler. External linters are not downloaded; if ESLint is configured locally and its binary is present, it supplies JSON findings. JS-only repositories do not need a TypeScript compiler unless the project manifest requires it.
+
+Python runs cover direct `.py` and `.pyi` files in each touched unit directory by default, mirroring Go's shallow package scan. Check `tools/tscheck/README.md` for analyzer output and limitations.
+
+### Pilot results and known limits
+
+Advisory scans completed without crashes over two real projects:
+
+- `llm-inference/livekit-omp`: Python analyzer reported 367 production functions and no dead-private, single-use, suppression, or test-skip findings. It reported six complexity hotspots and one pass-through wrapper; all are legacy/refactor candidates rather than new blocking proof.
+- `llm-inference/llama-swap/ui`: TypeScript analyzer reported 856 production functions and ten wrapper candidates, two single-use candidates (`SdcppJob`, `StoredConversation`), ten suppressions, and one possible dead-private candidate in framework-generated Svelte code. The Svelte sidebar finding is a known false positive because `.svelte` files are outside the TypeScript/JavaScript source contract.
+
+Both pilots were initially run advisory. The final configuration promotes Python and TS/JS findings to blocking by default, so an adoption migration in an existing repository should either clean those findings in a refactor commit or set `.omp-quality.json` to `{ "enforcement": "advisory" }` temporarily. The limitations to expect are:
+
+- TS/JS symbol references are identifier-level, not binding-resolved. Same-name symbols in unrelated files can mask dead-private candidates.
+- TS/JS does not parse Svelte component source. A symbol used only by Svelte templates can look unused.
+- Python dynamic behavior, including `getattr`, `setattr`, star imports, and importlib registration, is not resolved.
+- Cross-language reference modes require the same corpus for the base and current reports. Repo-wide checks are opt-in; ordinary post-edit analysis remains scoped.
+
+`omp/.omp/agent/hooks/post/tool-loop-guard.ts` stops repeated tool-call loops. It keeps a rolling window of the last `OBSERVATION_WINDOW` tool results: a call repeated with the same result `IDENTICAL_CALL_LIMIT` times, a result repeated `UNCHANGED_RESULT_LIMIT` times across different arguments or tools, or a cycle of distinct calls each repeating stops the turn. Counters do not reset when another tool or call is interleaved, the per-call intent field (`i`) is excluded from call identity, and digit-normalized command shapes catch drifting arguments such as changing `sed` line ranges (a silent `bash` success counts toward the unchanged-result limit only when its command head, after `cd` prefixes and assignments, produced that same result more than once in the window, and `wait` calls are ignored). Each session, including each subagent, has its own guard state, blocked calls, and recovery budget. On a trip the guard blocks the repeated calls and shapes until operator input, aborts the turn, and auto-continues by sending a user-role message with `attribution: "agent"` that quotes the last operator request, or the subagent's task prompt when it has no operator message. Auto-continue is capped at `MAX_LOOP_RECOVERIES` (10) per operator prompt or task; after the cap the guard stops the turn without another message. Run its unit tests with `node --test test/tool-loop-guard.test.ts`; real-session fake-model scenarios are in `test/tool-loop-guard-real/run.ts`.
 
 ## Keybindings
 

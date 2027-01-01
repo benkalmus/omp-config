@@ -4,10 +4,14 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import toolLoopGuard, {
 	IDENTICAL_CALL_LIMIT,
 	MAX_LOOP_RECOVERIES,
+	MULTI_FILE_EDIT_STREAK_LIMIT,
+	READ_LINES_DISCOVERY_LIMIT,
+	READ_LINES_IMPL_LIMIT,
 	READ_STREAK_DISCOVERY_LIMIT,
 	READ_STREAK_IMPL_LIMIT,
 	RECOVERY_MARKER,
 	UNCHANGED_RESULT_LIMIT,
+	UNVERIFIED_EDIT_STREAK_LIMIT,
 	createGuardState,
 	isReadOnlyToolCall,
 	observeToolResult,
@@ -330,6 +334,75 @@ test("drifting silent commands with the same shape still trip", () => {
 	assert.equal(stopped, true);
 });
 
+test("growing silent pipelines under one command head trip unchanged-result stop", () => {
+	const state = createGuardState();
+	let stopped = false;
+	for (let index = 1; index <= UNCHANGED_RESULT_LIMIT + 1; index += 1) {
+		const exclusions = Array.from({ length: index }, (_, term) => `term${term}`).join("|");
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: {
+				command: `journalctl --user -u livekit-bridge --no-pager 2>/dev/null | grep -viE '${exclusions}' | tail -20`,
+			},
+			content: emptyResult,
+			isError: false,
+		});
+		if (decision.stop) stopped = true;
+	}
+	assert.equal(stopped, true);
+});
+
+test("alternating silent commands under repeating heads trip unchanged-result stop", () => {
+	const state = createGuardState();
+	let stopped = false;
+	for (let index = 1; index <= UNCHANGED_RESULT_LIMIT * 2; index += 1) {
+		const command =
+			index % 2 === 1
+				? `journalctl --user -u livekit-bridge --no-pager | grep -v term${index} | tail -5`
+				: `rg -n --glob '!vendor' term${index} pkg | head -5`;
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: { command },
+			content: emptyResult,
+			isError: false,
+		});
+		if (decision.stop) stopped = true;
+	}
+	assert.equal(stopped, true);
+});
+
+test("cd prefixes do not hide the command head", () => {
+	const state = createGuardState();
+	let stopped = false;
+	for (let index = 1; index <= UNCHANGED_RESULT_LIMIT + 1; index += 1) {
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: {
+				command: `cd ~/repos/demo && journalctl --user -u demo --since '${index} minutes ago' | grep -v x | tail -5`,
+			},
+			content: emptyResult,
+			isError: false,
+		});
+		if (decision.stop) stopped = true;
+	}
+	assert.equal(stopped, true);
+});
+
+test("repeated silent formatting runs trip unchanged-result stop", () => {
+	const state = createGuardState();
+	let stopped = false;
+	for (let index = 1; index <= UNCHANGED_RESULT_LIMIT + 1; index += 1) {
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: { command: `gofmt -w pkg/f${index}.go` },
+			content: emptyResult,
+			isError: false,
+		});
+		if (decision.stop) stopped = true;
+	}
+	assert.equal(stopped, true);
+});
+
 test("session reset clears counts", () => {
 	const state = createGuardState();
 	const observation = {
@@ -590,6 +663,12 @@ test("classifies read-only tools and bash readers without treating mutating bash
 	assert.equal(isReadOnlyToolCall("bash", { command: "grep -i foo a.go" }), true);
 	assert.equal(isReadOnlyToolCall("bash", { command: "rg -i foo pkg/ 2>/dev/null" }), true);
 	assert.equal(isReadOnlyToolCall("bash", { command: "git log -n 5 2>&1" }), true);
+	assert.equal(
+		isReadOnlyToolCall("bash", {
+			command: "journalctl --user -u demo --no-pager 2>/dev/null | grep -v term | tail -20",
+		}),
+		true,
+	);
 
 	assert.equal(isReadOnlyToolCall("bash", { command: "sed -i '' 's/a/b/' a.go" }), false);
 	assert.equal(isReadOnlyToolCall("bash", { command: "sed -i.bak 's/a/b/' a.go" }), false);
@@ -601,60 +680,101 @@ test("classifies read-only tools and bash readers without treating mutating bash
 	assert.equal(isReadOnlyToolCall("edit", { input: "..." }), false);
 });
 
-test("nudges reflection on consecutive read streaks with lower threshold after first edit", async () => {
+function makeLines(count: number, tag: string): string {
+	return Array.from({ length: count }, (_, idx) => `${tag}-${idx}`).join("\n");
+}
+
+test("read-focus-nudge-requires-both-calls-and-lines-across-discovery-and-impl", () => {
+	// Setup
 	const state = createGuardState();
-	for (let i = 1; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
+	assert.equal(READ_STREAK_DISCOVERY_LIMIT, 18);
+	assert.equal(READ_LINES_DISCOVERY_LIMIT, 3000);
+	assert.equal(READ_STREAK_IMPL_LIMIT, 12);
+	assert.equal(READ_LINES_IMPL_LIMIT, 1800);
+
+	// 18 short reads totaling < 3000 lines (18 * 15 = 270 lines) do NOT trigger discovery nudge.
+	for (let i = 1; i <= READ_STREAK_DISCOVERY_LIMIT; i += 1) {
 		const res = observeToolResult(state, {
 			toolName: i % 2 === 0 ? "read" : "bash",
-			input: i % 2 === 0 ? { path: `f${i}.go` } : { command: `sed -n '${i}p' f.go` },
-			content: [{ type: "text", text: `line ${i}` }],
+			input: i % 2 === 0 ? { path: `short-${i}.go` } : { command: `sed -n '${i}p' f.go` },
+			content: [{ type: "text", text: makeLines(15, `short-${i}`) }],
 			isError: false,
 		});
 		assert.equal(res.stop, false);
 		assert.equal(res.nudge, undefined);
 	}
-	const discoveryNudge = observeToolResult(state, {
-		toolName: "bash",
-		input: { command: "cat final.go" },
-		content: [{ type: "text", text: "final" }],
+
+	// Crossing 3000 cumulative lines on call 19 triggers discovery nudge once.
+	const firstDiscovery = observeToolResult(state, {
+		toolName: "read",
+		input: { path: "big-discovery.go" },
+		content: [{ type: "text", text: makeLines(2730, "big") }],
 		isError: false,
 	});
-	assert.equal(discoveryNudge.stop, false);
-	assert.match(discoveryNudge.nudge ?? "", /18 consecutive read-only calls.*Pause and reason about your plan/);
+	assert.equal(firstDiscovery.stop, false);
+	assert.equal(
+		firstDiscovery.nudge,
+		"[tool-loop-guard] You have read 3000 lines across 19 consecutive read-only calls. Decide whether you have enough context to plan your next edit or verification step, or continue reading if specific files are still needed.",
+	);
 
-	// An edit resets the streak and lowers the limit to READ_STREAK_IMPL_LIMIT.
+	// Second discovery nudge requires another full window of 18 calls AND 3000 lines.
+	for (let i = 1; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
+		const res = observeToolResult(state, {
+			toolName: "read",
+			input: { path: `window2-${i}.go` },
+			content: [{ type: "text", text: makeLines(200, `w2-${i}`) }],
+			isError: false,
+		});
+		assert.equal(res.nudge, undefined);
+	}
+	const secondDiscovery = observeToolResult(state, {
+		toolName: "read",
+		input: { path: "window2-18.go" },
+		content: [{ type: "text", text: makeLines(200, "w2-18") }],
+		isError: false,
+	});
+	assert.equal(secondDiscovery.stop, false);
+	assert.equal(
+		secondDiscovery.nudge,
+		"[tool-loop-guard] You have read 6600 lines across 37 consecutive read-only calls. Decide whether you have enough context to plan your next edit or verification step, or continue reading if specific files are still needed.",
+	);
+
+	// An edit resets the streak and switches thresholds to 12 calls + 1800 lines.
 	observeToolResult(state, {
 		toolName: "edit",
 		input: { path: "f1.go" },
 		content: [{ type: "text", text: "ok" }],
 		isError: false,
 	});
-	for (let i = 1; i < READ_STREAK_IMPL_LIMIT; i += 1) {
+	for (let i = 1; i <= READ_STREAK_IMPL_LIMIT; i += 1) {
 		const res = observeToolResult(state, {
 			toolName: "bash",
-			input: { command: `grep -n foo f${i}.go` },
-			content: [{ type: "text", text: `match ${i}` }],
+			input: { command: `grep -n foo impl-${i}.go` },
+			content: [{ type: "text", text: makeLines(100, `impl-short-${i}`) }],
 			isError: false,
 		});
 		assert.equal(res.nudge, undefined);
 	}
 	const implNudge = observeToolResult(state, {
 		toolName: "read",
-		input: { path: "f99.go" },
-		content: [{ type: "text", text: "body 99" }],
+		input: { path: "impl-13.go" },
+		content: [{ type: "text", text: makeLines(600, "impl-big") }],
 		isError: false,
 	});
 	assert.equal(implNudge.stop, false);
-	assert.match(implNudge.nudge ?? "", /12 consecutive read-only calls/);
+	assert.equal(
+		implNudge.nudge,
+		"[tool-loop-guard] You have read 1800 lines across 13 consecutive read-only calls. Decide whether you have enough context to plan your next edit or verification step, or continue reading if specific files are still needed.",
+	);
 
-	// Next read does not re-fire immediately (cooldown until 24).
-	const afterNudge = observeToolResult(state, {
+	// Next read immediately after nudge does not re-fire.
+	const afterImplNudge = observeToolResult(state, {
 		toolName: "read",
-		input: { path: "f100.go" },
-		content: [{ type: "text", text: "body 100" }],
+		input: { path: "impl-14.go" },
+		content: [{ type: "text", text: makeLines(2000, "impl-after") }],
 		isError: false,
 	});
-	assert.equal(afterNudge.nudge, undefined);
+	assert.equal(afterImplNudge.nudge, undefined);
 });
 
 test("identical-call trip on read does not block different line ranges", async () => {
@@ -714,7 +834,7 @@ test("headless main sessions steer up to MAX_LOOP_RECOVERIES then abort and rese
 	}
 	assert.equal(h.aborted.length, 0);
 	assert.equal(h.sent.length, 0);
-	assert.match(last?.additionalContext ?? "", /1\/3/);
+	assert.match(last?.additionalContext ?? "", new RegExp(`1/${MAX_LOOP_RECOVERIES}`));
 
 	// Remaining retries up to MAX_LOOP_RECOVERIES steer and block without aborting.
 	for (let retry = 2; retry <= MAX_LOOP_RECOVERIES; retry += 1) {
@@ -729,4 +849,249 @@ test("headless main sessions steer up to MAX_LOOP_RECOVERIES then abort and rese
 	assert.match(runaway.reason ?? "", /Runaway tool-call loop/);
 	assert.equal(h.aborted.length, 1);
 	assert.equal(await onToolCall({ toolName: "bash", input }, h.ctx), undefined);
+});
+
+test("nudges on unverified code edit streaks and resets on bash or eval verification", () => {
+	const state = createGuardState();
+
+	// Non-code edits and failed edits do not increment editStreak.
+	for (let i = 1; i <= 4; i += 1) {
+		const md = observeToolResult(state, {
+			toolName: "edit",
+			input: { path: `docs/note${i}.md`, input: `change ${i}` },
+			content: [{ type: "text", text: "ok" }],
+			isError: false,
+		});
+		assert.equal(md.nudge, undefined);
+	}
+	const failedEdit = observeToolResult(state, {
+		toolName: "edit",
+		input: { path: "pkg/a.go", input: "bad" },
+		content: [{ type: "text", text: "failed" }],
+		isError: true,
+	});
+	assert.equal(failedEdit.nudge, undefined);
+
+	// MULTI_FILE_EDIT_STREAK_LIMIT edits across 3 code files triggers multi-file edit streak nudge.
+	const files = ["pkg/a.go", "pkg/b.go", "pkg/c.go"];
+	for (let i = 1; i < MULTI_FILE_EDIT_STREAK_LIMIT; i += 1) {
+		const res = observeToolResult(state, {
+			toolName: i % 2 === 0 ? "write" : "edit",
+			input: { path: files[(i - 1) % files.length], content: `v${i}` },
+			content: [{ type: "text", text: `ok ${i}` }],
+			isError: false,
+		});
+		assert.equal(res.stop, false);
+		assert.equal(res.nudge, undefined);
+	}
+	const multiNudge = observeToolResult(state, {
+		toolName: "edit",
+		input: { path: "./pkg/c.go", content: `v${MULTI_FILE_EDIT_STREAK_LIMIT}` },
+		content: [{ type: "text", text: `ok ${MULTI_FILE_EDIT_STREAK_LIMIT}` }],
+		isError: false,
+	});
+	assert.equal(multiNudge.stop, false);
+	assert.match(multiNudge.nudge ?? "", /12 code edits across 3 file\(s\) without compiling or running tests/);
+
+	// Verification via bash resets the streak.
+	const verifyBash = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test ./pkg/..." },
+		content: [{ type: "text", text: "ok" }],
+		isError: false,
+	});
+	assert.equal(verifyBash.nudge, undefined);
+
+	// UNVERIFIED_EDIT_STREAK_LIMIT edits across 2 code files does not trigger at 12, triggers at 16.
+	for (let i = 1; i < UNVERIFIED_EDIT_STREAK_LIMIT; i += 1) {
+		const res = observeToolResult(state, {
+			toolName: "edit",
+			input: { path: i % 2 === 0 ? "src/a.ts" : "src/b.ts", content: `s${i}` },
+			content: [{ type: "text", text: `ok ${i}` }],
+			isError: false,
+		});
+		assert.equal(res.nudge, undefined);
+	}
+	const streakNudge = observeToolResult(state, {
+		toolName: "edit",
+		input: { path: "src/a.ts", content: `s${UNVERIFIED_EDIT_STREAK_LIMIT}` },
+		content: [{ type: "text", text: `ok ${UNVERIFIED_EDIT_STREAK_LIMIT}` }],
+		isError: false,
+	});
+	assert.equal(streakNudge.stop, false);
+	assert.match(streakNudge.nudge ?? "", /16 code edits across 2 file\(s\) without compiling or running tests/);
+
+	// Verification via eval resets the streak as well.
+	observeToolResult(state, {
+		toolName: "eval",
+		input: { code: "await sh('npm run typecheck')" },
+		content: [{ type: "text", text: "ok" }],
+		isError: false,
+	});
+	const postReset = observeToolResult(state, {
+		toolName: "edit",
+		input: { path: "src/a.ts", content: "s9" },
+		content: [{ type: "text", text: "ok 9" }],
+		isError: false,
+	});
+	assert.equal(postReset.nudge, undefined);
+});
+
+test("tracks real edit tool @@open inputs across 3 files and fires multi-file edit streak nudge", () => {
+	const state = createGuardState();
+	const openPrefix = "@" + "@:open ";
+	const files = ["pkg/a.go", "pkg/b.go", "pkg/c.go"];
+	for (let i = 1; i < MULTI_FILE_EDIT_STREAK_LIMIT; i += 1) {
+		const target = files[(i - 1) % files.length];
+		const res = observeToolResult(state, {
+			toolName: "edit",
+			input: { input: `${openPrefix}${target}\n// edit ${i}` },
+			content: [{ type: "text", text: `ok ${i}` }],
+			isError: false,
+		});
+		assert.equal(res.stop, false);
+		assert.equal(res.nudge, undefined);
+	}
+	const nudge = observeToolResult(state, {
+		toolName: "edit",
+		input: { input: `${openPrefix}./pkg/c.go\n// edit ${MULTI_FILE_EDIT_STREAK_LIMIT}` },
+		content: [{ type: "text", text: `ok ${MULTI_FILE_EDIT_STREAK_LIMIT}` }],
+		isError: false,
+	});
+	assert.equal(nudge.stop, false);
+	assert.match(nudge.nudge ?? "", /12 code edits across 3 file\(s\) without compiling or running tests/);
+});
+
+test("iter26-readonly-analyzer-and-which-commands-preserve-read-streak", () => {
+	const state = createGuardState();
+	const cmds = [
+		"which go astcheck golangci-lint",
+		"astcheck -dir internal/pkg -shallow | head -60",
+		"pycheck -dir src",
+		"tscheck -dir src | jq .summary",
+		"shcheck -dir scripts",
+	];
+	for (let i = 0; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
+		const cmd = cmds[i % cmds.length];
+		const res = observeToolResult(state, {
+			toolName: "bash",
+			input: { command: cmd },
+			content: [{ type: "text", text: makeLines(170, `out-${i}`) }],
+			isError: false,
+		});
+		if (i < READ_STREAK_DISCOVERY_LIMIT - 1) {
+			assert.equal(res.nudge, undefined);
+		} else {
+			assert.match(res.nudge ?? "", /18 consecutive read-only calls/);
+		}
+	}
+});
+
+test("untested-multi-file-drift-nudges-even-after-go-build-and-resets-on-go-test", () => {
+	const state = createGuardState();
+	for (const rel of ["pkg/a.go", "pkg/b.go", "pkg/c.go"]) {
+		observeToolResult(state, {
+			toolName: "write",
+			input: { path: rel, content: "package pkg\n" },
+			content: [{ type: "text", text: `wrote ${rel}` }],
+			isError: false,
+		});
+	}
+	observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go build ./pkg/..." },
+		content: [{ type: "text", text: "build ok" }],
+		isError: false,
+	});
+	let sawNudge = false;
+	for (let i = 0; i < 52; i += 1) {
+		const isEdit = i % 5 === 4;
+		const res = observeToolResult(
+			state,
+			isEdit
+				? {
+					toolName: "edit",
+					input: { path: "pkg/a.go", input: `// step ${i}` },
+					content: [{ type: "text", text: `edited ${i}` }],
+					isError: false,
+				}
+				: {
+					toolName: "read",
+					input: { path: `pkg/other_${i}.go` },
+					content: [{ type: "text", text: `line ${i}` }],
+					isError: false,
+				},
+		);
+		if (res.nudge?.includes("without running tests or committing")) sawNudge = true;
+	}
+	assert.equal(sawNudge, true, "expected untested multi-file drift nudge across interleaved go build + read + edit");
+
+	const afterFailingTest = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test -race ./pkg/..." },
+		content: [{ type: "text", text: "--- FAIL: TestRun (0.01s)" }],
+		isError: false,
+	});
+	assert.equal(afterFailingTest.nudge, undefined, "failing test output must not fire post-green commit nudge");
+
+	const afterGreenTest = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test -race ./pkg/..." },
+		content: [{ type: "text", text: "ok pkg 0.12s" }],
+		isError: false,
+	});
+	assert.match(afterGreenTest.nudge ?? "", /Test suite passed across 3 edited files with 0 commits recorded yet/);
+
+	const secondGreenTest = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test ./pkg/..." },
+		content: [{ type: "text", text: "ok pkg 0.05s" }],
+		isError: false,
+	});
+	assert.equal(secondGreenTest.nudge, undefined, "post-green commit nudge must fire at most once");
+});
+
+test("headless-main-blocks-writing-task-subagents-while-allowing-readonly-subagents-and-ui-sessions", async () => {
+	// Setup
+	const headless = createHook("refactor injection", "main");
+	headless.ctx.hasUI = false;
+	const onHeadlessCall = headless.handlers.get("tool_call") as Handler;
+
+	const ui = createHook("refactor injection", "main");
+	ui.ctx.hasUI = true;
+	const onUiCall = ui.handlers.get("tool_call") as Handler;
+
+	// Action
+	const blockedDefault = (await onHeadlessCall(
+		{ toolName: "task", input: { context: "g", tasks: [{ task: "edit mainsearch.go", solutionSpace: "s" }] } },
+		headless.ctx,
+	)) as HookResult;
+	const blockedSonic = (await onHeadlessCall(
+		{ toolName: "task", input: { context: "g", tasks: [{ agent: "sonic", task: "edit", solutionSpace: "s" }] } },
+		headless.ctx,
+	)) as HookResult;
+	const allowedReadonly = await onHeadlessCall(
+		{
+			toolName: "task",
+			input: {
+				context: "g",
+				tasks: [
+					{ agent: "scout", task: "inspect", solutionSpace: "s" },
+					{ agent: "architect", task: "blueprint", solutionSpace: "s" },
+				],
+			},
+		},
+		headless.ctx,
+	);
+	const allowedUi = await onUiCall(
+		{ toolName: "task", input: { context: "g", tasks: [{ task: "edit mainsearch.go", solutionSpace: "s" }] } },
+		ui.ctx,
+	);
+
+	// Assert
+	assert.equal(blockedDefault.block, true);
+	assert.match(blockedDefault.reason ?? "", /do not delegate code edits to writing subagents/);
+	assert.equal(blockedSonic.block, true);
+	assert.equal(allowedReadonly, undefined);
+	assert.equal(allowedUi, undefined);
 });

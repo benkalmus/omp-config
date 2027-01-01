@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const ts = require("typescript");
+const { collectIter2RuleFindings } = require("./test_layer_rules");
 
 const VERSION = "1.0.0";
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
@@ -179,26 +180,26 @@ function resolveModuleSpecifier(specifier, fromFile, dir, fileSet, config) {
   return null;
 }
 
-class ModuleInfo {
-  constructor(file, relFile, sourceText, sourceFile) {
-    this.file = file;
-    this.relFile = relFile;
-    this.sourceText = sourceText;
-    this.sourceFile = sourceFile;
-    this.declarations = []; // { name, kind, node, qualified, exported }
-    this.exportNames = new Set(); // exported external names
-    this.localToExported = new Map(); // local name -> exported name
-    this.exportStars = []; // module specifiers
-    this.exportEquals = null;
-    this.imports = []; // { local, specifier, imported, namespace, isDefault, isNamespace }
-    this.moduleExportsObject = false;
-    this.issuesGenerated = false;
-  }
+function createModuleInfo(file, relFile, sourceText, sourceFile) {
+  return {
+    file,
+    relFile,
+    sourceText,
+    sourceFile,
+    declarations: [], // { name, kind, node, qualified, exported }
+    exportNames: new Set(), // exported external names
+    localToExported: new Map(), // local name -> exported name
+    exportStars: [], // module specifiers
+    exportEquals: null,
+    imports: [], // { local, specifier, imported, namespace, isDefault, isNamespace }
+    moduleExportsObject: false,
+    issuesGenerated: false,
+  };
+}
 
-  hasExportBoundary() {
-    return this.exportNames.size > 0 || this.moduleExportsObject ||
-      this.exportStars.length > 0 || this.localToExported.size > 0;
-  }
+function hasExportBoundary(mod) {
+  return mod.exportNames.size > 0 || mod.moduleExportsObject ||
+    mod.exportStars.length > 0 || mod.localToExported.size > 0;
 }
 
 function isFunctionLike(node) {
@@ -462,7 +463,7 @@ function markModifierExports(mod) {
 }
 
 function collectModule(file, relFile, sourceText, sourceFile) {
-  const mod = new ModuleInfo(file, relFile, sourceText, sourceFile);
+  const mod = createModuleInfo(file, relFile, sourceText, sourceFile);
   const sf = sourceFile;
   for (const statement of sf.statements) visitTopStatement(mod, statement);
   addRequireImports(mod, sf);
@@ -925,7 +926,7 @@ function declarationIsExported(mod, decl, opts) {
   }
   if (isDeclarationExported(decl.node)) return true;
   if (mod.localToExported.has(name)) return true;
-  if (!mod.hasExportBoundary() && (isJsFile(mod.relFile) || opts.underscorePrivate)) {
+  if (!hasExportBoundary(mod) && (isJsFile(mod.relFile) || opts.underscorePrivate)) {
     return !name.startsWith("_");
   }
   return false;
@@ -1441,6 +1442,7 @@ function collectAllFunctions(corpus, refCounts, occurrences, options) {
     if (isTestFile(mod.relFile)) continue;
     for (const fn of collectFunctions(mod, refCounts, occurrences, options)) {
       fn.resolvedCallees = collectResolvedCallees(fn.node, mod, corpus);
+      fn.returnsConstructed = fn.cognitive === 0 && returnsTsConstructedInstance(fn.node);
       delete fn.node;
       allFunctions.push(fn);
     }
@@ -1569,10 +1571,12 @@ function buildReport(options) {
 
   const ruleFindings = collectDesignRuleFindings({ modules, productionModules: reported.productionModules, reportedModules, allFunctions, corpus, stripUnit }, options);
   const testFunctions = collectReportedTestFunctions(reportedModules, corpus, stripUnit);
+  const prodTypes = collectUnitProdTypes(modules, unit, unitPrefix, stripUnit);
   const summary = buildSummary(reported, singleUse, modules);
   return {
     summary,
-    functions: reported.functions.map(({ id, resolvedCallees, ...rest }) => ({ ...rest, callees: resolvedCallees.length, callDepth: rest.callDepth })),
+    prodTypes,
+    functions: reported.functions.map(({ id, resolvedCallees, returnsConstructed, ...rest }) => ({ ...rest, callees: resolvedCallees.length, callDepth: rest.callDepth })),
     singleUse,
     spacedSubtests: [],
     suppressions: reported.suppressions,
@@ -1670,52 +1674,62 @@ function indexTsModeTargets(prodMods, stripUnit) {
   return targets;
 }
 
-function recordTsModeArg(key, kind, arg, callerParams, lits, localBool) {
-  const lk = tsLiteralKey(arg);
-  if (lk !== null) {
-    if (!lits.has(key)) lits.set(key, new Set());
-    lits.get(key).add(lk);
-    if (kind === "boolean") localBool.add(key);
-    return;
+function isTsForwardedModeArg(arg, callerParams) {
+  let expr = arg;
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  if (ts.isIdentifier(expr)) return callerParams.has(expr.text);
+  if (!ts.isPropertyAccessExpression(expr)) return false;
+  let root = expr.expression;
+  while (ts.isPropertyAccessExpression(root)) root = root.expression;
+  return root.kind === ts.SyntaxKind.ThisKeyword || (ts.isIdentifier(root) && callerParams.has(root.text));
+}
+
+function recordTsModeCallArgs(cname, info, call, callerParams, state) {
+  for (const p of info.params) {
+    const arg = call.arguments[p.idx];
+    if (!arg) continue;
+    const key = `${cname}:${p.idx}`;
+    const lk = tsLiteralKey(arg);
+    if (lk !== null) {
+      if (!state.lits.has(key)) state.lits.set(key, new Set());
+      state.lits.get(key).add(lk);
+    } else if (p.kind === "boolean" && !isTsForwardedModeArg(arg, callerParams)) {
+      state.computedBool.add(key);
+    }
   }
-  if (kind === "boolean" && !(ts.isIdentifier(arg) && callerParams.has(arg.text))) localBool.add(key);
 }
 
 function scanTsModeCalls(prodMods, targets) {
-  const lits = new Map();
-  const localBool = new Set();
+  const state = { lits: new Map(), computedBool: new Set() };
   for (const mod of prodMods) {
-    const visitTop = (n) => {
-      if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isArrowFunction(n)) && n.body) {
-        const callerParams = new Set(n.parameters.filter((p) => ts.isIdentifier(p.name)).map((p) => p.name.text));
-        const walkBody = (c) => {
-          const info = ts.isCallExpression(c) ? targets.get(tsCalleeName(c.expression)) : null;
-          if (info) {
-            const cname = tsCalleeName(c.expression);
-            for (const p of info.params) {
-              if (c.arguments[p.idx]) recordTsModeArg(`${cname}:${p.idx}`, p.kind, c.arguments[p.idx], callerParams, lits, localBool);
-            }
-          }
-          ts.forEachChild(c, walkBody);
-        };
-        walkBody(n.body);
+    const walk = (n, callerParams) => {
+      let nextParams = callerParams;
+      if (isFunctionLike(n) && n.parameters) {
+        nextParams = new Set(callerParams);
+        for (const p of n.parameters) if (ts.isIdentifier(p.name)) nextParams.add(p.name.text);
       }
-      ts.forEachChild(n, visitTop);
+      if (ts.isCallExpression(n)) {
+        const cname = tsCalleeName(n.expression);
+        const info = targets.get(cname);
+        if (info) recordTsModeCallArgs(cname, info, n, nextParams, state);
+      }
+      ts.forEachChild(n, (c) => walk(c, nextParams));
     };
-    visitTop(mod.sourceFile);
+    walk(mod.sourceFile, new Set());
   }
-  return { lits, localBool };
+  return state;
 }
 
-function evalTsModeTarget(cname, info, lits, localBool) {
+function evalTsModeTarget(cname, info, lits, computedBool) {
   const out = [];
   for (const p of info.params) {
     if (!info.bvars.has(p.name)) continue;
     const key = `${cname}:${p.idx}`;
-    if ((lits.get(key)?.size ?? 0) >= 2) {
-      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on ${p.kind} param "${p.name}" called with split literals; split into focused helpers`, source: "tscheck:mode-param", severity: "error" });
-    } else if (p.kind === "boolean" && localBool.has(key)) {
-      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on boolean mode param "${p.name}" (caller-computed or literal); split into two focused helpers`, source: "tscheck:mode-param", severity: "error" });
+    const litCount = lits.get(key)?.size ?? 0;
+    if (litCount >= 2 || (p.kind === "boolean" && litCount >= 1)) {
+      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on ${p.kind} param '${p.name}' (literal call args); split into focused helpers`, source: "tscheck:mode-param", severity: "error", symbol: cname, value: 1 });
+    } else if (p.kind === "boolean" && computedBool.has(key)) {
+      out.push({ file: info.file, line: info.line, rule: "mode-param", message: `${cname} branches on bool param '${p.name}' (caller-computed); double-check whether two focused entrypoints are clearer than a boolean mode flag`, source: "tscheck:mode-param", severity: "advisory", symbol: cname, value: 1 });
     }
   }
   return out;
@@ -1724,10 +1738,10 @@ function evalTsModeTarget(cname, info, lits, localBool) {
 function collectTsModeParamFindings(prodMods, reportedSet, stripUnit) {
   const targets = indexTsModeTargets(prodMods, stripUnit);
   if (targets.size === 0) return [];
-  const { lits, localBool } = scanTsModeCalls(prodMods, targets);
+  const { lits, computedBool } = scanTsModeCalls(prodMods, targets);
   const findings = [];
   for (const [cname, info] of targets) {
-    if (reportedSet.has(info.file)) findings.push(...evalTsModeTarget(cname, info, lits, localBool));
+    if (reportedSet.has(info.file)) findings.push(...evalTsModeTarget(cname, info, lits, computedBool));
   }
   return findings;
 }
@@ -1812,7 +1826,7 @@ function evalTsPropCap(file, line, name, exported, props) {
   const red = exported ? TS_PUBLIC_RED_PROPS : TS_PRIVATE_RED_PROPS;
   const scope = exported ? "exported" : "unexported";
   if (props > red) {
-    return { file, line, rule: "type-lifetime", message: `${scope} type ${name} has ${props} properties (max ${red}); split cohesive concerns`, source: "tscheck:type-lifetime", severity: "error", symbol: name, value: props };
+    return { file, line, rule: "type-lifetime", message: `${scope} type ${name} has ${props} properties (max ${red}); keep only shared client/config properties and pass per-call inputs as parameters`, source: "tscheck:type-lifetime", severity: "error", symbol: name, value: props };
   }
   if (props >= amber) {
     return { file, line, rule: "type-lifetime", message: `${scope} type ${name} has ${props} properties (approaching limit ${red})`, source: "tscheck:type-lifetime", severity: "advisory", symbol: name, value: props };
@@ -1837,22 +1851,330 @@ function evalTsInterfaceNode(n, sf, file, implMethodSets) {
   return evalTsPropCap(file, line, name, exported, props);
 }
 
-function collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit) {
-  const implMethodSets = collectTsImplMethodSets(modules);
+function evalTsTypeAliasNode(n, sf, file) {
+  if (!ts.isTypeLiteralNode(n.type) || /(?:Options|Config|Props|State)$/.test(n.name.text)) return null;
+  const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const props = n.type.members.filter((m) => ts.isPropertySignature(m)).length;
+  const exported = tsHasExportModifier(n);
+  return evalTsPropCap(file, line, n.name.text, exported, props);
+}
+
+const TS_PARAM_BAG_MIN_FIELDS = 4;
+const TS_UNPACK_BAG_MIN_FIELDS = 3;
+const TS_CONTAINER_TYPES = new Set([
+  "Array", "ReadonlyArray", "Set", "ReadonlySet", "Map", "ReadonlyMap",
+  "Record", "WeakMap", "WeakSet", "Iterable", "Iterator", "AsyncIterable", "AsyncIterator",
+]);
+
+function scanTsTypeRef(typeNode, inContainer, scalarOut, containerOut) {
+  const tname = typeNode.typeName.text;
+  const nextContainer = inContainer || TS_CONTAINER_TYPES.has(tname);
+  if (!TS_CONTAINER_TYPES.has(tname) && tname !== "Promise") {
+    (inContainer ? containerOut : scalarOut).add(tname);
+  }
+  for (const arg of typeNode.typeArguments || []) {
+    scanTsReturnTypeNode(arg, nextContainer, scalarOut, containerOut);
+  }
+}
+
+function scanTsReturnTypeNode(typeNode, inContainer, scalarOut, containerOut) {
+  if (!typeNode) return;
+  if (ts.isArrayTypeNode(typeNode)) {
+    scanTsReturnTypeNode(typeNode.elementType, true, scalarOut, containerOut);
+    return;
+  }
+  if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName)) {
+    scanTsTypeRef(typeNode, inContainer, scalarOut, containerOut);
+    return;
+  }
+  ts.forEachChild(typeNode, (c) => scanTsReturnTypeNode(c, inContainer, scalarOut, containerOut));
+}
+
+function isTsUnpackClassCandidate(n, fields) {
+  if (!n.name || tsHasExportModifier(n) || (n.heritageClauses && n.heritageClauses.length > 0)) return false;
+  if (/(?:Options|Config|Props|State|Error)$/.test(n.name.text)) return false;
+  return fields >= TS_UNPACK_BAG_MIN_FIELDS && !n.members.some((m) => ts.isMethodDeclaration(m));
+}
+
+class TsReturnBagIndex {
+  constructor(prodMods, stripUnit) {
+    this.ctorFns = new Map();
+    this.scalarRetFns = new Map();
+    this.disqualified = new Set();
+    this.refFiles = new Map();
+    for (const mod of prodMods) this.scanMod(mod, stripUnit(mod.relFile));
+  }
+
+  scanMod(mod, file) {
+    const sf = mod.sourceFile;
+    const walk = (n, fnKey) => {
+      if (ts.isIdentifier(n)) addCallGraphEdge(this.refFiles, n.text, file);
+      let nextFn = fnKey;
+      if (ts.isFunctionLike(n)) {
+        nextFn = `${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
+        this.recordFunc(n, nextFn);
+      } else if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && fnKey) {
+        addCallGraphEdge(this.ctorFns, n.expression.text, fnKey);
+      } else if (ts.isPropertyDeclaration(n) || ts.isPropertySignature(n) || ts.isVariableDeclaration(n)) {
+        collectTypeRefNamesInNode(n.type, this.disqualified);
+      }
+      ts.forEachChild(n, (c) => walk(c, nextFn));
+    };
+    walk(sf, "");
+  }
+
+  recordFunc(fn, fnKey) {
+    for (const p of fn.parameters) collectTypeRefNamesInNode(p.type, this.disqualified);
+    if (!fn.type) return;
+    const scalar = new Set();
+    const container = new Set();
+    scanTsReturnTypeNode(fn.type, false, scalar, container);
+    for (const name of container) this.disqualified.add(name);
+    for (const name of scalar) addCallGraphEdge(this.scalarRetFns, name, fnKey);
+  }
+
+  evalClass(n, sf, file) {
+    const fields = collectClassFieldNames(n).size;
+    if (!isTsUnpackClassCandidate(n, fields)) return null;
+    const name = n.name.text;
+    if (this.disqualified.has(name)) return null;
+    if ((this.ctorFns.get(name)?.size ?? 0) !== 1 || (this.scalarRetFns.get(name)?.size ?? 0) !== 1) return null;
+    const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+    const breadth = Math.max(1, this.refFiles.get(name)?.size ?? 0);
+    const remedy = fields >= 4
+      ? `put cohesive methods on ${name} or on a shared scope class instead of returning a 0-method value bag`
+      : `return a small object/tuple directly or put cohesive methods on ${name}`;
+    return {
+      file, line, rule: "type-lifetime",
+      message: `unexported 0-method class ${name} (${fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); ${remedy}`,
+      source: "tscheck:type-lifetime:unpack-return-bag", severity: "error", symbol: name, value: breadth,
+    };
+  }
+
+}
+
+const TS_STATUS_FIELD_NAMES = new Set(["found", "matched", "exists", "valid", "ok", "handled"]);
+
+function collectTsMemberStatusFields(members) {
+  const out = [];
+  for (const m of members) {
+    if ((!ts.isPropertyDeclaration(m) && !ts.isPropertySignature(m)) || !ts.isIdentifier(m.name)) continue;
+    if (m.type && m.type.kind === ts.SyntaxKind.BooleanKeyword && TS_STATUS_FIELD_NAMES.has(m.name.text.toLowerCase())) {
+      out.push(m.name.text);
+    }
+  }
+  return out;
+}
+
+function collectUnitTsInterfaceMethods(unitMods) {
+  const ifaces = new Map();
+  for (const mod of unitMods) {
+    for (const stmt of mod.sourceFile.statements) {
+      if (!ts.isInterfaceDeclaration(stmt)) continue;
+      const methods = stmt.members.filter((m) => ts.isMethodSignature(m) && ts.isIdentifier(m.name)).map((m) => m.name.text);
+      if (methods.length > 0) ifaces.set(stmt.name.text, methods);
+    }
+  }
+  return ifaces;
+}
+
+function collectTsClassBases(node, methodSet, ifaces) {
+  const bases = new Set();
+  for (const hc of node.heritageClauses || []) {
+    const prefix = hc.token === ts.SyntaxKind.ImplementsKeyword ? "iface:" : "";
+    for (const t of hc.types) {
+      if (ts.isIdentifier(t.expression)) bases.add(`${prefix}${t.expression.text}`);
+    }
+  }
+  for (const [iname, req] of ifaces) {
+    if (req.every((m) => methodSet.has(m))) bases.add(`iface:${iname}`);
+  }
+  return [...bases].sort();
+}
+
+function toTsProdTypeEntry(node, sf, file, ifaces) {
+  if (!ts.isClassDeclaration(node) || !node.name) return null;
+  const methods = node.members.filter((m) => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)).map((m) => m.name.text).sort();
+  const statusFields = collectTsMemberStatusFields(node.members);
+  const bases = collectTsClassBases(node, new Set(methods), ifaces);
+  const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  return {
+    file,
+    line,
+    name: node.name.text,
+    exported: tsHasExportModifier(node),
+    fields: collectClassFieldNames(node).size,
+    methods,
+    ...(statusFields.length > 0 ? { statusFields } : {}),
+    ...(bases.length > 0 ? { bases } : {}),
+  };
+}
+
+function collectUnitProdTypes(modules, unit, unitPrefix, stripUnit) {
+  const unitMods = modules.filter((mod) => !mod.isTest && (unit === "." || mod.relFile === unit || mod.relFile.startsWith(unitPrefix)));
+  const ifaces = collectUnitTsInterfaceMethods(unitMods);
+  const out = [];
+  for (const mod of unitMods) {
+    const file = stripUnit(mod.relFile);
+    for (const stmt of mod.sourceFile.statements) {
+      const entry = toTsProdTypeEntry(stmt, mod.sourceFile, file, ifaces);
+      if (entry) out.push(entry);
+    }
+  }
+  out.sort((a, b) => (a.file !== b.file ? (a.file < b.file ? -1 : 1) : a.line - b.line || (a.name < b.name ? -1 : 1)));
+  return out;
+}
+
+function collectTypeRefNamesInNode(typeNode, out) {
+  if (!typeNode) return;
+  const walk = (n) => {
+    if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) out.add(n.typeName.text);
+    ts.forEachChild(n, walk);
+  };
+  walk(typeNode);
+}
+
+function collectTsSigTypeRefs(prodMods) {
+  const refs = new Set();
+  for (const mod of prodMods) {
+    const walk = (n) => {
+      if (ts.isFunctionLike(n)) {
+        for (const p of n.parameters) collectTypeRefNamesInNode(p.type, refs);
+        collectTypeRefNamesInNode(n.type, refs);
+      } else if (ts.isPropertyDeclaration(n) || ts.isPropertySignature(n)) {
+        collectTypeRefNamesInNode(n.type, refs);
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(mod.sourceFile);
+  }
+  return refs;
+}
+
+function collectTsClassMethodMap(prodMods) {
+  const methodsByClass = new Map();
+  for (const mod of prodMods) {
+    const walk = (n) => {
+      if (ts.isClassDeclaration(n) && n.name) {
+        const mset = new Set();
+        for (const m of n.members) {
+          if (ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)) mset.add(m.name.text);
+        }
+        methodsByClass.set(n.name.text, mset);
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(mod.sourceFile);
+  }
+  return methodsByClass;
+}
+
+function collectTsExtMethodCalls(prodMods, methodsByClass) {
+  const classesByMethod = new Map();
+  for (const [cname, mset] of methodsByClass) {
+    for (const mname of mset) {
+      if (!classesByMethod.has(mname)) classesByMethod.set(mname, []);
+      classesByMethod.get(mname).push(cname);
+    }
+  }
+  const out = new Map();
+  for (const mod of prodMods) {
+    const walk = (n, enclosingCls) => {
+      const nextCls = ts.isClassDeclaration(n) && n.name ? n.name.text : enclosingCls;
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
+        const mname = n.expression.name.text;
+        for (const cname of classesByMethod.get(mname) || []) {
+          if (cname !== nextCls) {
+            if (!out.has(cname)) out.set(cname, new Set());
+            out.get(cname).add(mname);
+          }
+        }
+      }
+      ts.forEachChild(n, (c) => walk(c, nextCls));
+    };
+    walk(mod.sourceFile, "");
+  }
+  return out;
+}
+
+function isTsParamBagCandidate(n, sigRefs) {
+  if (!n.name || tsHasExportModifier(n) || (n.heritageClauses && n.heritageClauses.length > 0)) return false;
+  return !sigRefs.has(n.name.text);
+}
+
+function evalTsClassParamBag(n, sf, file, sigRefs, extCalls) {
+  if (!isTsParamBagCandidate(n, sigRefs)) return null;
+  const name = n.name.text;
+  const fieldCount = collectClassFieldNames(n).size;
+  if (fieldCount < TS_PARAM_BAG_MIN_FIELDS) return null;
+  const methods = n.members.filter((m) => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name));
+  if (methods.length < 1 || methods.length > 2) return null;
+  if ((extCalls.get(name)?.size ?? 0) > 1) return null;
+  const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  return {
+    file,
+    line,
+    rule: "type-lifetime",
+    message: `unexported class ${name} has ${fieldCount} fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope class (>= 3 methods) or direct parameters`,
+    source: "tscheck:type-lifetime",
+    severity: "error",
+    symbol: name,
+    value: 1,
+  };
+}
+
+function tsUnwrapPromiseType(typeNode) {
+  if (!typeNode) return null;
+  if (ts.isTypeOperatorNode(typeNode) && typeNode.operator === ts.SyntaxKind.ReadonlyKeyword) {
+    return tsUnwrapPromiseType(typeNode.type);
+  }
+  if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName) && typeNode.typeName.text === "Promise" && typeNode.typeArguments?.length === 1) {
+    return tsUnwrapPromiseType(typeNode.typeArguments[0]);
+  }
+  return typeNode;
+}
+
+function collectTsWideReturnTuples(prodMods, reportedSet, stripUnit) {
   const findings = [];
   for (const mod of prodMods) {
     const file = stripUnit(mod.relFile);
     if (!reportedSet.has(file)) continue;
     const sf = mod.sourceFile;
     const walk = (n) => {
-      if (ts.isInterfaceDeclaration(n)) {
-        const hit = evalTsInterfaceNode(n, sf, file, implMethodSets);
-        if (hit) findings.push(hit);
-      } else if (ts.isTypeAliasDeclaration(n) && ts.isTypeLiteralNode(n.type) && !/(?:Options|Config|Props|State)$/.test(n.name.text)) {
-        const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
-        const hit = evalTsPropCap(file, line, n.name.text, tsHasExportModifier(n), n.type.members.filter((m) => ts.isPropertySignature(m)).length);
-        if (hit) findings.push(hit);
+      if (ts.isFunctionDeclaration(n) && n.name && !tsHasExportModifier(n) && n.type) {
+        const ret = tsUnwrapPromiseType(n.type);
+        if (ret && ts.isTupleTypeNode(ret) && ret.elements.length >= 4) {
+          const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+          findings.push({
+            file, line, rule: "wide-return-tuple",
+            message: `unexported ${n.name.text} returns a ${ret.elements.length}-element tuple (max 3); put cohesive methods on a shared scope class or return a cohesive named type`,
+            source: "tscheck:wide-return-tuple", severity: "advisory", symbol: n.name.text, value: ret.elements.length,
+          });
+        }
       }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return findings;
+}
+
+function collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit) {
+  const implMethodSets = collectTsImplMethodSets(modules);
+  const sigRefs = collectTsSigTypeRefs(prodMods);
+  const extCalls = collectTsExtMethodCalls(prodMods, collectTsClassMethodMap(prodMods));
+  const bagIndex = new TsReturnBagIndex(prodMods, stripUnit);
+  const findings = [];
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    if (!reportedSet.has(file)) continue;
+    const sf = mod.sourceFile;
+    const walk = (n) => {
+      let hit = null;
+      if (ts.isInterfaceDeclaration(n)) hit = evalTsInterfaceNode(n, sf, file, implMethodSets);
+      else if (ts.isClassDeclaration(n)) hit = evalTsClassParamBag(n, sf, file, sigRefs, extCalls) || bagIndex.evalClass(n, sf, file);
+      else if (ts.isTypeAliasDeclaration(n)) hit = evalTsTypeAliasNode(n, sf, file);
+      if (hit) findings.push(hit);
       ts.forEachChild(n, walk);
     };
     walk(sf);
@@ -1872,51 +2194,146 @@ function collectTsAssignedThisProps(body) {
   return assigned;
 }
 
-function evalTsMethodRedundantParams(clsName, m, fields, sf, file) {
-  const assigned = collectTsAssignedThisProps(m.body);
-  const line = sf.getLineAndCharacterOfPosition(m.getStart(sf)).line + 1;
-  const out = [];
-  for (const p of m.parameters) {
-    if (ts.isIdentifier(p.name) && p.type && !assigned.has(p.name.text) && fields.get(p.name.text) === p.type.getText(sf)) {
-      out.push({ file, line, rule: "redundant-receiver-param", message: `method ${clsName}.${m.name.text} takes param "${p.name.text}" already stored on this`, source: "tscheck:redundant-receiver-param", severity: "error", symbol: `${clsName}.${m.name.text}:${p.name.text}` });
-    }
+function addCtorFieldNames(ctor, fields) {
+  for (const p of ctor.parameters) {
+    if (ts.isIdentifier(p.name) && p.modifiers && p.modifiers.length > 0) fields.add(p.name.text);
   }
-  return out;
+  if (!ctor.body) return;
+  for (const prop of collectTsAssignedThisProps(ctor.body)) fields.add(prop);
 }
 
-function collectClassTypedFields(cls, sf) {
-  const fields = new Map();
+function collectClassFieldNames(cls) {
+  const fields = new Set();
   for (const m of cls.members) {
-    if (!ts.isPropertyDeclaration(m)) continue;
-    if (ts.isIdentifier(m.name) && m.type) fields.set(m.name.text, m.type.getText(sf));
+    if (ts.isPropertyDeclaration(m) && ts.isIdentifier(m.name)) fields.add(m.name.text);
+    else if (ts.isConstructorDeclaration(m)) addCtorFieldNames(m, fields);
   }
   return fields;
 }
 
-function evalTsClassRedundantParams(cls, sf, file) {
-  const fields = collectClassTypedFields(cls, sf);
-  if (fields.size === 0) return [];
+function indexTsClassMethods(prodMods, stripUnit) {
+  const methods = new Map();
+  const byMethodName = new Map();
+  for (const mod of prodMods) {
+    const file = stripUnit(mod.relFile);
+    const sf = mod.sourceFile;
+    const walk = (n) => {
+      if (ts.isClassDeclaration(n) && n.name) {
+        const clsName = n.name.text;
+        const fields = collectClassFieldNames(n);
+        for (const m of n.members) {
+          if (!ts.isMethodDeclaration(m) || !ts.isIdentifier(m.name) || !m.body || m.parameters.length === 0) continue;
+          const mname = m.name.text;
+          const key = `${clsName}.${mname}`;
+          const line = sf.getLineAndCharacterOfPosition(m.getStart(sf)).line + 1;
+          const params = m.parameters.map((p, idx) => ({ idx, name: ts.isIdentifier(p.name) ? p.name.text : "" }));
+          methods.set(key, { file, line, clsName, mname, fields, assigned: collectTsAssignedThisProps(m.body), params });
+          if (!byMethodName.has(mname)) byMethodName.set(mname, new Set());
+          byMethodName.get(mname).add(clsName);
+        }
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
+  return { methods, byMethodName };
+}
+
+function sameReceiverPropArg(call, idx, sf) {
+  let arg = call.arguments[idx];
+  if (!arg) return "";
+  while (ts.isParenthesizedExpression(arg)) arg = arg.expression;
+  if (!ts.isPropertyAccessExpression(arg)) return "";
+  const recvText = call.expression.expression.getText(sf).replace(/\s+/g, "");
+  const argRecvText = arg.expression.getText(sf).replace(/\s+/g, "");
+  return argRecvText === recvText ? arg.name.text : "";
+}
+
+function resolveCallTargetClass(recv, mname, enclosingCls, byMethodName, varTypes) {
+  const candidates = byMethodName.get(mname);
+  if (!candidates || candidates.size === 0) return "";
+  if (recv.kind === ts.SyntaxKind.ThisKeyword) return candidates.has(enclosingCls) ? enclosingCls : "";
+  if (candidates.size === 1) return [...candidates][0];
+  if (ts.isIdentifier(recv)) {
+    const t = varTypes.get(recv.text);
+    if (t && candidates.has(t)) return t;
+  }
+  return "";
+}
+
+function typeRefName(typeNode) {
+  if (!typeNode || !ts.isTypeReferenceNode(typeNode) || !ts.isIdentifier(typeNode.typeName)) return "";
+  return typeNode.typeName.text;
+}
+
+function recordVarTypeHint(n, varTypes) {
+  if (!ts.isVariableDeclaration(n) && !ts.isParameter(n)) return;
+  if (!ts.isIdentifier(n.name)) return;
+  const fromType = typeRefName(n.type);
+  if (fromType) {
+    varTypes.set(n.name.text, fromType);
+    return;
+  }
+  if (ts.isVariableDeclaration(n) && n.initializer && ts.isNewExpression(n.initializer) && ts.isIdentifier(n.initializer.expression)) {
+    varTypes.set(n.name.text, n.initializer.expression.text);
+  }
+}
+
+function updateRecvParamStat(stats, key, prop) {
+  let st = stats.get(key);
+  if (!st) {
+    st = { calls: 0, field: prop, ok: prop !== "" };
+    stats.set(key, st);
+  }
+  st.calls++;
+  if (!prop || st.field !== prop) st.ok = false;
+}
+
+function recordReceiverCall(call, enclosingCls, varTypes, ctx) {
+  if (!ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) return;
+  const mname = call.expression.name.text;
+  const clsName = resolveCallTargetClass(call.expression.expression, mname, enclosingCls, ctx.index.byMethodName, varTypes);
+  const info = clsName ? ctx.index.methods.get(`${clsName}.${mname}`) : null;
+  if (!info) return;
+  for (const p of info.params) {
+    if (p.name) updateRecvParamStat(ctx.stats, `${clsName}.${mname}:${p.idx}`, sameReceiverPropArg(call, p.idx, ctx.sf));
+  }
+}
+
+function scanTsReceiverParamCalls(prodMods, index) {
+  const stats = new Map();
+  for (const mod of prodMods) {
+    const ctx = { index, stats, sf: mod.sourceFile };
+    const walk = (n, enclosingCls, varTypes) => {
+      const nextCls = ts.isClassDeclaration(n) && n.name ? n.name.text : enclosingCls;
+      const nextTypes = isFunctionLike(n) ? new Map(varTypes) : varTypes;
+      recordVarTypeHint(n, nextTypes);
+      recordReceiverCall(n, nextCls, nextTypes, ctx);
+      ts.forEachChild(n, (c) => walk(c, nextCls, nextTypes));
+    };
+    walk(mod.sourceFile, "", new Map());
+  }
+  return stats;
+}
+
+function evalMethodRecvParams(mkey, info, stats) {
   const out = [];
-  for (const m of cls.members) {
-    const isPriv = m.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.PrivateKeyword);
-    if (ts.isMethodDeclaration(m) && isPriv && ts.isIdentifier(m.name) && m.body) {
-      out.push(...evalTsMethodRedundantParams(cls.name.text, m, fields, sf, file));
-    }
+  for (const p of info.params) {
+    const st = stats.get(`${mkey}:${p.idx}`);
+    if (!st || st.calls < 1 || !st.ok || !info.fields.has(st.field) || info.assigned.has(st.field)) continue;
+    out.push({ file: info.file, line: info.line, rule: "redundant-receiver-param", message: `method ${mkey} takes param "${p.name}" always passed as receiver.${st.field}`, source: "tscheck:redundant-receiver-param", severity: "error", symbol: mkey, value: 1 });
   }
   return out;
 }
 
 function collectTsRedundantReceiverParams(prodMods, reportedSet, stripUnit) {
+  const index = indexTsClassMethods(prodMods, stripUnit);
+  if (index.methods.size === 0) return [];
+  const stats = scanTsReceiverParamCalls(prodMods, index);
   const findings = [];
-  for (const mod of prodMods) {
-    const file = stripUnit(mod.relFile);
-    if (!reportedSet.has(file)) continue;
-    const sf = mod.sourceFile;
-    const walk = (n) => {
-      if (ts.isClassDeclaration(n) && n.name) findings.push(...evalTsClassRedundantParams(n, sf, file));
-      ts.forEachChild(n, walk);
-    };
-    walk(sf);
+  for (const [mkey, info] of index.methods) {
+    if (!reportedSet.has(info.file) || info.fields.size === 0) continue;
+    findings.push(...evalMethodRecvParams(mkey, info, stats));
   }
   return findings;
 }
@@ -1935,40 +2352,67 @@ function tsCallerOwner(n, owner) {
   return owner;
 }
 
-function collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit) {
+function addCallGraphEdge(map, key, val) {
+  if (!map.has(key)) map.set(key, new Set());
+  map.get(key).add(val);
+}
+
+function recordLeafCallEdge(call, owner, callers, callees) {
+  const cname = tsCalleeName(call.expression);
+  if (!cname || cname === owner) return;
+  addCallGraphEdge(callers, cname, owner);
+  if (owner) addCallGraphEdge(callees, owner, cname);
+}
+
+function buildTsLeafCallGraph(prodMods) {
   const callers = new Map();
+  const callees = new Map();
+  const unexportedFuncs = new Set();
   for (const mod of prodMods) {
     const visit = (n, owner) => {
+      if (ts.isFunctionDeclaration(n) && n.name && !tsHasExportModifier(n)) unexportedFuncs.add(n.name.text);
       const nextOwner = tsCallerOwner(n, owner);
-      if (ts.isCallExpression(n)) {
-        const cname = tsCalleeName(n.expression);
-        if (cname && cname !== nextOwner) {
-          if (!callers.has(cname)) callers.set(cname, new Set());
-          callers.get(cname).add(nextOwner);
-        }
-      }
+      if (ts.isCallExpression(n)) recordLeafCallEdge(n, nextOwner, callers, callees);
       ts.forEachChild(n, (c) => visit(c, nextOwner));
     };
     visit(mod.sourceFile, "");
   }
+  return { callers, callees, unexportedFuncs };
+}
+
+function callsSharedUnexportedCore(fnName, graph) {
+  const called = graph.callees.get(fnName);
+  if (!called) return false;
+  for (const target of called) {
+    if (graph.unexportedFuncs.has(target) && (graph.callers.get(target)?.size ?? 0) >= 2) return true;
+  }
+  return false;
+}
+
+function countSimpleBranches(body) {
+  let branches = 0;
+  const countB = (c) => {
+    if (ts.isIfStatement(c) || ts.isForStatement(c) || ts.isForOfStatement(c) || ts.isWhileStatement(c)) branches++;
+    ts.forEachChild(c, countB);
+  };
+  countB(body);
+  return branches;
+}
+
+function collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit) {
+  const graph = buildTsLeafCallGraph(prodMods);
   const findings = [];
   for (const mod of prodMods) {
     const file = stripUnit(mod.relFile);
     if (!reportedSet.has(file)) continue;
     const sf = mod.sourceFile;
     const walk = (n) => {
-      if (ts.isFunctionDeclaration(n) && n.name && n.body && !tsHasExportModifier(n) && (callers.get(n.name.text)?.size ?? 0) === 1) {
+      if (ts.isFunctionDeclaration(n) && n.name && n.body && !tsHasExportModifier(n) && (graph.callers.get(n.name.text)?.size ?? 0) === 1 && !callsSharedUnexportedCore(n.name.text, graph)) {
         const sLine = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
         const eLine = sf.getLineAndCharacterOfPosition(n.getEnd()).line + 1;
-        let branches = 0;
-        const countB = (c) => {
-          if (ts.isIfStatement(c) || ts.isForStatement(c) || ts.isForOfStatement(c) || ts.isWhileStatement(c)) branches++;
-          ts.forEachChild(c, countB);
-        };
-        countB(n.body);
-        if (eLine - sLine + 1 <= 6 && branches <= 1) {
-          const [caller] = callers.get(n.name.text);
-          findings.push({ file, line: sLine, rule: "single-caller-leaf", message: `unexported ${n.name.text} has 1 caller, ${eLine - sLine + 1} lines, <= 1 branch; consider inlining instead of micro-slicing`, source: "tscheck:single-caller-leaf", severity: "commit-hint", symbol: n.name.text, caller });
+        if (eLine - sLine + 1 <= 6 && countSimpleBranches(n.body) <= 1) {
+          const [caller] = graph.callers.get(n.name.text);
+          findings.push({ file, line: sLine, rule: "single-caller-leaf", message: `unexported ${n.name.text} has 1 caller, ${eLine - sLine + 1} lines, <= 1 branch; consider inlining instead of micro-slicing`, source: "tscheck:single-caller-leaf", severity: "commit-hint", symbol: n.name.text, caller, value: 1 });
         }
       }
       ts.forEachChild(n, walk);
@@ -2079,6 +2523,7 @@ function collectTsLargeStringLiterals(modules, reportedMods, stripUnit) {
 
 const TS_DUP_NOISE = new Set(["log", "warn", "error", "push", "map", "filter", "join", "trim", "slice", "includes", "startsWith", "endsWith", "toLowerCase", "toUpperCase", "keys", "values", "entries", "from"]);
 const TS_META_FIELDS = new Set(["name", "file", "line", "id"]);
+const TS_STD_METHODS = new Set(["constructor", "toString", "valueOf", "toJSON", "equals", "hashCode", "dispose", "close"]);
 
 function tsDupControlToken(n) {
   if (ts.isIfStatement(n)) return "IF";
@@ -2091,6 +2536,7 @@ function tsDupControlToken(n) {
 function tsDupTokenize(body) {
   const toks = [];
   const callees = new Set();
+  const selectors = new Set();
   const walk = (n) => {
     const ct = tsDupControlToken(n);
     if (ct) toks.push(ct);
@@ -2101,10 +2547,11 @@ function tsDupTokenize(body) {
         callees.add(c);
       }
     }
+    if (ts.isPropertyAccessExpression(n) && !TS_DUP_NOISE.has(n.name.text)) selectors.add(n.name.text);
     ts.forEachChild(n, walk);
   };
   walk(body);
-  return { toks, callees };
+  return { toks, callees, selectors };
 }
 
 function tsNgrams(toks, n) {
@@ -2126,10 +2573,12 @@ function tsSetStats(a, b) {
 
 const TS_BODY_PRINTER = ts.createPrinter({ removeComments: true });
 
-function makeTsDupFinding(file, line, sevSig, symA, symB, message) {
+function makeTsDupFinding(a, b, sevSig, symA, symB, message) {
   const [severity, signal] = sevSig.split(":");
   const pair = [symA, symB].sort();
-  return { file, line, rule: "dup-code", message, source: `tscheck:dup-code:${signal}`, severity, symbol: `pair:${pair[0]}|${pair[1]}`, value: severity === "error" ? 2 : 1 };
+  const spanA = { file: a.file, startLine: a.line, endLine: Math.max(a.endLine || a.line, a.line) };
+  const spanB = { file: b.file, startLine: b.line, endLine: Math.max(b.endLine || b.line, b.line) };
+  return { file: a.file, line: a.line, rule: "dup-code", message, source: `tscheck:dup-code:${signal}`, severity, symbol: `pair:${pair[0]}|${pair[1]}`, value: 1, spanA, spanB };
 }
 
 function tsExactBody(body, sf) {
@@ -2142,17 +2591,37 @@ function tsExactBody(body, sf) {
   return norm;
 }
 
-function buildTsDupFuncProfile(stmt, sf, file) {
-  if (!ts.isFunctionDeclaration(stmt) || !stmt.name || !stmt.body) return null;
-  const { toks, callees } = tsDupTokenize(stmt.body);
-  callees.delete(stmt.name.text);
-  const exactBody = tsExactBody(stmt.body, sf);
-  if (toks.length < 4 && !exactBody) return null;
+function buildTsDupProfile(node, meta, sf) {
+  const { toks, callees, selectors } = tsDupTokenize(node.body);
+  callees.delete(meta.bare);
+  const exactBody = tsExactBody(node.body, sf);
+  const minToks = meta.recv ? 2 : 4;
+  if (toks.length < minToks && !exactBody) return null;
   const grams = toks.length >= 4 ? tsNgrams(toks, 3) : new Set();
-  const line = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
-  const stmtCount = significantStatements(stmt.body).length;
-  const cyclomatic = countCyclomatic(stmt);
-  return { file, line, name: stmt.name.text, grams, callees, exactBody, stmtCount, tokCount: toks.length, cyclomatic };
+  const bigrams = toks.length >= 2 ? tsNgrams(toks, 2) : new Set();
+  const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  const endLine = sf.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
+  const stmtCount = significantStatements(node.body).length;
+  const cyclomatic = countCyclomatic(node);
+  return { file: meta.file, line, endLine, name: meta.name, bare: meta.bare, recv: meta.recv, grams, bigrams, callees, selectors, exactBody, stmtCount, tokCount: toks.length, cyclomatic };
+}
+
+function collectClassDupProfiles(cls, sf, file, profiles) {
+  const clsName = cls.name.text;
+  for (const m of cls.members) {
+    if (!ts.isMethodDeclaration(m) || !ts.isIdentifier(m.name) || !m.body) continue;
+    const p = buildTsDupProfile(m, { file, name: `${clsName}.${m.name.text}`, bare: m.name.text, recv: clsName }, sf);
+    if (p) profiles.push(p);
+  }
+}
+
+function collectStmtDupProfiles(stmt, sf, file, profiles) {
+  if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
+    const p = buildTsDupProfile(stmt, { file, name: stmt.name.text, bare: stmt.name.text, recv: "" }, sf);
+    if (p) profiles.push(p);
+    return;
+  }
+  if (ts.isClassDeclaration(stmt) && stmt.name) collectClassDupProfiles(stmt, sf, file, profiles);
 }
 
 function indexTsDupFuncs(prodMods, stripUnit) {
@@ -2160,10 +2629,7 @@ function indexTsDupFuncs(prodMods, stripUnit) {
   for (const mod of prodMods) {
     const file = stripUnit(mod.relFile);
     const sf = mod.sourceFile;
-    for (const stmt of sf.statements) {
-      const profile = buildTsDupFuncProfile(stmt, sf, file);
-      if (profile) profiles.push(profile);
-    }
+    for (const stmt of sf.statements) collectStmtDupProfiles(stmt, sf, file, profiles);
   }
   return profiles;
 }
@@ -2172,16 +2638,53 @@ function isThinDelegatingWrapper(p) {
   return (p.stmtCount <= 6 || p.tokCount <= 8) && p.cyclomatic <= 3;
 }
 
+function areTsSiblingDelegatingWrappers(a, b) {
+  if (!isThinDelegatingWrapper(a) || !isThinDelegatingWrapper(b)) return false;
+  for (const c of a.callees) {
+    if (b.callees.has(c) && c !== a.bare && c !== b.bare) return true;
+  }
+  return false;
+}
+
+function isTsParallelCandidate(a, b) {
+  return Boolean(a.recv && b.recv && a.recv !== b.recv && a.bare === b.bare && !TS_STD_METHODS.has(a.bare) && a.tokCount >= 2 && b.tokCount >= 2);
+}
+
+function parallelMethodTier(ov2, interCall, selSt) {
+  if (ov2 >= 0.60 && (interCall >= 1 || selSt.inter >= 2)) return "high";
+  if (selSt.overlap >= 0.65 && selSt.inter >= 3) return "high";
+  if (ov2 >= 0.40 || (selSt.overlap >= 0.50 && selSt.inter >= 2)) return "moderate";
+  return "";
+}
+
+function evalTsParallelMethod(a, b) {
+  if (!isTsParallelCandidate(a, b) || areTsSiblingDelegatingWrappers(a, b)) return null;
+  const ov2 = tsSetStats(a.bigrams, b.bigrams).overlap;
+  const interCall = tsSetStats(a.callees, b.callees).inter;
+  const selSt = tsSetStats(a.selectors, b.selectors);
+  const tier = parallelMethodTier(ov2, interCall, selSt);
+  if (!tier) return null;
+  const selScore = selSt.inter >= 2 ? selSt.overlap : 0;
+  const score = Math.max(ov2, selScore).toFixed(2);
+  const suffix = tier === "high"
+    ? "double-check whether shared logic can be extracted without changing error contracts or log levels"
+    : "double-check whether shared setup can be extracted";
+  const msg = `parallel receiver methods ${a.name} (${a.file}) and ${b.name} (${b.file}) duplicate logic (overlap=${score}); ${suffix}`;
+  return makeTsDupFinding(a, b, "advisory:parallel-method", a.name, b.name, msg);
+}
+
 function evalTsFuncPair(a, b) {
   if (a.exactBody && a.exactBody === b.exactBody) {
-    return makeTsDupFinding(a.file, a.line, "error:exact-body", a.name, b.name, `exact duplicate function body: ${a.name} (${a.file}) and ${b.name} (${b.file})`);
+    return makeTsDupFinding(a, b, "error:exact-body", a.name, b.name, `exact duplicate function body: ${a.name} (${a.file}) and ${b.name} (${b.file})`);
   }
+  const parallel = evalTsParallelMethod(a, b);
+  if (parallel) return parallel;
   if (a.grams.size === 0 || b.grams.size === 0) return null;
   if (tsSetStats(a.callees, b.callees).inter < 1) return null;
-  if (isThinDelegatingWrapper(a) && isThinDelegatingWrapper(b)) return null;
+  if (areTsSiblingDelegatingWrappers(a, b)) return null;
   const tStat = tsSetStats(a.grams, b.grams);
   if (tStat.jaccard >= 0.45) {
-    return makeTsDupFinding(a.file, a.line, "advisory:similar-function", a.name, b.name, `duplicated function logic: ${a.name} (${a.file}) and ${b.name} (${b.file}) share 3-gram jaccard=${tStat.jaccard.toFixed(2)}`);
+    return makeTsDupFinding(a, b, "advisory:similar-function", a.name, b.name, `duplicated function logic: ${a.name} (${a.file}) and ${b.name} (${b.file}) share 3-gram jaccard=${tStat.jaccard.toFixed(2)}`);
   }
   return null;
 }
@@ -2200,51 +2703,74 @@ function collectTsDupFuncs(prodMods, reportedAll, stripUnit) {
   return out;
 }
 
+function tsTypedFieldToken(name, typeNode, sf) {
+  const normName = name.toLowerCase();
+  if (!typeNode) return normName;
+  const normType = typeNode.getText(sf).replace(/\s+/g, "").toLowerCase();
+  return normType ? `${normName}:${normType}` : normName;
+}
+
 function classifyTsInterfaceEntry(stmt, sf, file, line) {
-  const methods = new Set(), fields = new Set();
+  const methods = new Set(), fields = new Set(), typedFields = new Set();
   for (const m of stmt.members) {
-    if (ts.isMethodSignature(m) && ts.isIdentifier(m.name)) methods.add(m.name.text);
-    else if (ts.isPropertySignature(m) && ts.isIdentifier(m.name)) fields.add(m.name.text);
+    if (ts.isMethodSignature(m) && ts.isIdentifier(m.name)) methods.add(`${m.name.text}/${m.parameters.length}`);
+    else if (ts.isPropertySignature(m) && ts.isIdentifier(m.name)) {
+      fields.add(m.name.text);
+      typedFields.add(tsTypedFieldToken(m.name.text, m.type, sf));
+    }
   }
   const kind = methods.size >= 2 ? "iface" : /(Config|Options|Request|Response)$/.test(stmt.name.text) ? "config" : "struct";
-  return { file, line, name: stmt.name.text, kind, fields, methods };
+  return { file, line, name: stmt.name.text, kind, fields, typedFields, methods };
 }
 
-function collectTsClassMembers(members) {
-  const fields = new Set(), methods = new Set();
+function collectTsClassMembers(members, sf) {
+  const fields = new Set(), typedFields = new Set(), methods = new Set();
   for (const m of members) {
     if (!m.name || !ts.isIdentifier(m.name)) continue;
-    if (ts.isPropertyDeclaration(m)) fields.add(m.name.text);
-    else if (ts.isMethodDeclaration(m)) methods.add(m.name.text);
+    if (ts.isPropertyDeclaration(m)) {
+      fields.add(m.name.text);
+      typedFields.add(tsTypedFieldToken(m.name.text, m.type, sf));
+    } else if (ts.isMethodDeclaration(m)) {
+      methods.add(`${m.name.text}/${m.parameters.length}`);
+    }
   }
-  return { fields, methods };
+  return { fields, typedFields, methods };
 }
 
-function classifyTsClassEntry(stmt, file, line, isTest, isTd) {
+function classifyTsClassEntry(stmt, sf, file, line, isTest, isTd) {
   const isMock = isTd && /(mock|fake|stub)/i.test(stmt.name.text);
   if (isTest && !isMock) return null;
-  const { fields, methods } = collectTsClassMembers(stmt.members);
+  const { fields, typedFields, methods } = collectTsClassMembers(stmt.members, sf);
   const kind = isMock ? "mock" : stmt.name.text.endsWith("Error") ? "error" : "struct";
-  return { file, line, name: stmt.name.text, kind, fields, methods };
+  return { file, line, name: stmt.name.text, kind, fields, typedFields, methods };
 }
 
 function classifyTsTypeEntry(stmt, sf, file, isTest, isTd) {
   const line = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
+  const endLine = sf.getLineAndCharacterOfPosition(stmt.getEnd()).line + 1;
   if (ts.isEnumDeclaration(stmt) && !isTest) {
     const vals = new Set(stmt.members.map((m) => (m.initializer && ts.isStringLiteral(m.initializer) ? m.initializer.text.toLowerCase() : m.name.getText(sf).toLowerCase())));
-    return { file, line, name: stmt.name.text, kind: "enum", fields: vals, methods: new Set() };
+    return { file, line, endLine, name: stmt.name.text, kind: "enum", fields: vals, typedFields: vals, methods: new Set() };
   }
-  if (ts.isInterfaceDeclaration(stmt) && !isTest) return classifyTsInterfaceEntry(stmt, sf, file, line);
-  if (ts.isClassDeclaration(stmt) && stmt.name) return classifyTsClassEntry(stmt, file, line, isTest, isTd);
+  if (ts.isInterfaceDeclaration(stmt) && !isTest) return { ...classifyTsInterfaceEntry(stmt, sf, file, line), endLine };
+  if (ts.isClassDeclaration(stmt) && stmt.name) {
+    const entry = classifyTsClassEntry(stmt, sf, file, line, isTest, isTd);
+    return entry ? { ...entry, endLine } : null;
+  }
   return null;
 }
 
 function evalTsFieldPair(a, b) {
-  const nonMeta = [...a.fields].filter((k) => b.fields.has(k) && !TS_META_FIELDS.has(k)).length;
-  const st = tsSetStats(a.fields, b.fields);
-  if (nonMeta < 2 || st.jaccard < 0.60) return null;
-  const sig = a.kind === "error" ? "error:duplicate-error" : "error:duplicate-struct";
-  return makeTsDupFinding(a.file, a.line, sig, a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share field jaccard=${st.jaccard.toFixed(2)}`);
+  if (a.kind === "error") {
+    const nonMeta = [...a.fields].filter((k) => b.fields.has(k) && !TS_META_FIELDS.has(k)).length;
+    const st = tsSetStats(a.fields, b.fields);
+    if (nonMeta < 2 || st.jaccard < 0.60) return null;
+    return makeTsDupFinding(a, b, "error:duplicate-error", a.name, b.name, `duplicated error: ${a.name} (${a.file}) and ${b.name} (${b.file}) share field jaccard=${st.jaccard.toFixed(2)}`);
+  }
+  const nonMetaTyped = [...a.typedFields].filter((k) => b.typedFields.has(k) && !TS_META_FIELDS.has(k.split(":")[0])).length;
+  const st = tsSetStats(a.typedFields, b.typedFields);
+  if (nonMetaTyped < 3 || st.jaccard < 0.65) return null;
+  return makeTsDupFinding(a, b, "advisory:duplicate-struct", a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share fields (jaccard=${st.jaccard.toFixed(2)}); double-check whether they share one domain lifecycle before unifying`);
 }
 
 function isTsIfaceExcluded(file, relFile, prefixes) {
@@ -2264,18 +2790,22 @@ function filterTsDupTypeEntries(entries, dupOpts) {
   return out;
 }
 
+function evalTsExactOrPartialSet(a, b, setA, setB, sigName) {
+  const st = tsSetStats(setA, setB);
+  if (st.overlap < 0.70 || st.inter < 2) return null;
+  const itemWord = sigName === "duplicate-enum" ? "values" : "methods";
+  if (setA.size === setB.size && st.inter === setA.size) {
+    return makeTsDupFinding(a, b, `error:${sigName}`, a.name, b.name, `exact duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share all ${st.inter} ${itemWord} (jaccard=1.00)`);
+  }
+  return makeTsDupFinding(a, b, `advisory:${sigName}`, a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} ${itemWord} (overlap=${st.overlap.toFixed(2)}); double-check whether these belong in a shared definition`);
+}
+
 function evalTsTypePair(a, b) {
   if (a.kind !== b.kind) return null;
   if (a.kind === "iface" || a.kind === "mock") {
-    const st = tsSetStats(a.methods, b.methods);
-    if (st.overlap < 0.70 || st.inter < 2) return null;
-    return makeTsDupFinding(a.file, a.line, a.kind === "iface" ? "error:duplicate-interface" : "error:duplicate-mock", a.name, b.name, `duplicated ${a.kind}: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} methods`);
+    return evalTsExactOrPartialSet(a, b, a.methods, b.methods, a.kind === "iface" ? "duplicate-interface" : "duplicate-mock");
   }
-  if (a.kind === "enum") {
-    const st = tsSetStats(a.fields, b.fields);
-    if (st.overlap < 0.70 || st.inter < 2) return null;
-    return makeTsDupFinding(a.file, a.line, "error:duplicate-enum", a.name, b.name, `duplicated enum: ${a.name} (${a.file}) and ${b.name} (${b.file}) share ${st.inter} values`);
-  }
+  if (a.kind === "enum") return evalTsExactOrPartialSet(a, b, a.fields, b.fields, "duplicate-enum");
   return evalTsFieldPair(a, b);
 }
 
@@ -2332,7 +2862,7 @@ function indexModReExportsTarget(indexMod, targetFile, corpus) {
 
 function isTsPrivateOnlyFile(mod, indexByDir, corpus) {
   if (mod.declarations.some((d) => TS_TYPE_DECL_KINDS.has(d.kind))) return false;
-  if (!mod.hasExportBoundary()) return true;
+  if (!hasExportBoundary(mod)) return true;
   if (mod.exportNames.size > 0 && [...mod.exportNames].every((n) => n.startsWith("_"))) return true;
   const dirKey = path.posix.dirname(mod.relFile);
   const idxMod = indexByDir.get(dirKey) || indexByDir.get(".");
@@ -2392,14 +2922,23 @@ function buildTsExternalCallerFiles(prodMods, allFunctions, corpus) {
   return callerMap;
 }
 
+function isTsSharedHelperFile(stats, callerCount) {
+  return callerCount >= 2 && (stats.funcCount >= 2 || stats.lines >= 35);
+}
+
+function isTsFragmentFile(stats, minFileCog) {
+  return stats.totalCognitive < minFileCog && !(stats.funcCount >= 3 && stats.lines >= 60);
+}
+
 function evalTsFileBudget(mod, file, state, opts) {
   if (!isTsPrivateOnlyFile(mod, state.indexByDir, state.corpus)) return null;
   const stats = state.metrics.get(mod.relFile);
   if (!stats || stats.funcCount < 1) return null;
   const rawCallers = state.callerMap.get(mod.relFile);
   if (!rawCallers || rawCallers.size < 1) return null;
+  if (isTsSharedHelperFile(stats, rawCallers.size)) return null;
   const callers = [...rawCallers].map(state.stripUnit).sort();
-  if (stats.totalCognitive < opts.minFileCog) {
+  if (isTsFragmentFile(stats, opts.minFileCog)) {
     return {
       file,
       line: 1,
@@ -2591,7 +3130,7 @@ function buildTsTestFuncRecord(meta, mod, corpus, prodById) {
   const toks = collectTsMatrixTokens(meta.fnNode.body, prodById);
   const isMatrix = toks.length >= 5 && hasTsTestMatrixConstruct(meta.fnNode.body, meta.isEach);
   const grams = isMatrix ? tsNgrams(toks, 3) : new Set();
-  return { id: `${meta.file}:${meta.line}:${meta.name}`, file: meta.file, line: meta.line, name: meta.name, prodCallees, isMatrix, grams };
+  return { id: `${meta.file}:${meta.line}:${meta.name}`, file: meta.file, line: meta.line, name: meta.name, prodCallees, isMatrix, grams, fnNode: meta.fnNode, isEach: meta.isEach, callNode: meta.callNode || null, mod };
 }
 
 function isNamedTestVarDecl(decl) {
@@ -2622,7 +3161,7 @@ function collectModTestFuncs(mod, corpus, prodById, stripUnit) {
       if (!callInfo) continue;
       const fullName = suitePrefix ? `${suitePrefix} > ${callInfo.name}` : callInfo.name;
       if (callInfo.kind === "suite") { walkBlock(callInfo.fnNode.body, fullName); continue; }
-      out.push(buildTsTestFuncRecord({ name: fullName, fnNode: callInfo.fnNode, file, line: callInfo.line, isEach: callInfo.isEach }, mod, corpus, prodById));
+      out.push(buildTsTestFuncRecord({ name: fullName, fnNode: callInfo.fnNode, file, line: callInfo.line, isEach: callInfo.isEach, callNode: stmt.expression }, mod, corpus, prodById));
     }
   };
   walkBlock(sf, "");
@@ -2641,38 +3180,108 @@ function collectReportedTestFunctions(reportedModules, corpus, stripUnit) {
   return out;
 }
 
-function collectDistinctTestPairs(directTests, ancTests, reportedAll) {
-  const pairs = [];
-  for (const t1 of directTests) {
-    for (const t2 of ancTests) {
-      if (t1.id !== t2.id && (reportedAll.has(t1.file) || reportedAll.has(t2.file))) pairs.push([t1, t2]);
+const TS_FACTORY_NAME_RE = /^_*(?:new|make)[A-Z_]/;
+
+function unwrapTsExpr(expr) {
+  let cur = expr;
+  while (cur && (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isSatisfiesExpression(cur))) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function isTsConstructExpr(expr) {
+  const e = unwrapTsExpr(expr);
+  return Boolean(e && (ts.isObjectLiteralExpression(e) || ts.isNewExpression(e)));
+}
+
+function collectConstructedVarNames(body) {
+  const names = new Set();
+  for (const stmt of body.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const d of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(d.name) && isTsConstructExpr(d.initializer)) names.add(d.name.text);
     }
   }
-  return pairs;
+  return names;
+}
+
+function isConstructedReturn(stmt, constructedVars) {
+  if (!ts.isReturnStatement(stmt) || !stmt.expression) return false;
+  const e = unwrapTsExpr(stmt.expression);
+  if (isTsConstructExpr(e)) return true;
+  return Boolean(e && ts.isIdentifier(e) && constructedVars.has(e.text));
+}
+
+function returnsTsConstructedInstance(fnNode) {
+  const body = fnNode && fnNode.body;
+  if (!body) return false;
+  if (!ts.isBlock(body)) return isTsConstructExpr(body);
+  const constructedVars = collectConstructedVarNames(body);
+  return body.statements.some((stmt) => isConstructedReturn(stmt, constructedVars));
+}
+
+function isTsFactoryHelper(fn) {
+  const bare = fn.name.includes(".") ? fn.name.split(".").pop() : fn.name;
+  if (TS_FACTORY_NAME_RE.test(bare)) return true;
+  return Boolean(fn.cognitive === 0 && fn.returnsConstructed);
+}
+
+function testCallsExportedProd(tf, prodById) {
+  for (const cid of tf.prodCallees) {
+    const fn = prodById.get(cid);
+    if (fn && !isTsPrivateProdFunc(fn)) return true;
+  }
+  return false;
+}
+
+function compareTestRefs(a, b) {
+  return a.file.localeCompare(b.file) || a.name.localeCompare(b.name);
+}
+
+function collectLayerAncCandidates(gId, state) {
+  const candidates = [];
+  for (const anc of collectTsSingleCallerAncestors(gId, state.graph)) {
+    const ancTests = state.testsByCallee.get(anc.id);
+    if (!ancTests) continue;
+    for (const t2 of ancTests) candidates.push({ anc, t2 });
+  }
+  candidates.sort((a, b) => compareTestRefs(a.t2, b.t2) || a.anc.name.localeCompare(b.anc.name));
+  return candidates;
+}
+
+function collectLayerMatchForTest(t1, candidates, reportedAll) {
+  const matched = candidates.filter((c) => c.t2.id !== t1.id);
+  if (matched.length === 0) return null;
+  if (!reportedAll.has(t1.file) && !matched.some((c) => reportedAll.has(c.t2.file))) return null;
+  const ancTestIds = [...new Set(matched.map((c) => `${c.t2.file}:${c.t2.name}`))];
+  return { first: matched[0], ancTestIds };
 }
 
 function evalTsLayerHelper(gId, g, state) {
   const directTests = state.testsByCallee.get(gId);
   if (!directTests || directTests.length === 0) return [];
+  const candidates = collectLayerAncCandidates(gId, state);
+  if (candidates.length === 0) return [];
+  const sortedDirect = [...directTests].sort(compareTestRefs);
   const out = [];
-  for (const anc of collectTsSingleCallerAncestors(gId, state.graph)) {
-    const ancTests = state.testsByCallee.get(anc.id);
-    if (!ancTests) continue;
-    for (const [t1, t2] of collectDistinctTestPairs(directTests, ancTests, state.reportedAll)) {
-      const sym = `layer-test:${t1.file}:${t1.name}|${t2.file}:${t2.name}`;
-      if (state.seen.has(sym)) continue;
-      state.seen.add(sym);
-      out.push({
-        file: t1.file,
-        line: t1.line,
-        rule: "redundant-layer-test",
-        message: `test ${t1.name} (${t1.file}) directly tests single-caller private helper ${g.name} (cognitive=${g.cognitive}) already exercised via ${anc.name} in ${t2.name} (${t2.file}); test at the owning boundary`,
-        source: "tscheck:redundant-layer-test",
-        severity: "error",
-        symbol: sym,
-        value: 2,
-      });
-    }
+  for (const t1 of sortedDirect) {
+    if (testCallsExportedProd(t1, state.graph.prodById)) continue;
+    const match = collectLayerMatchForTest(t1, candidates, state.reportedAll);
+    if (!match) continue;
+    const sym = `layer-test:${t1.file}:${t1.name}|${match.ancTestIds.join(",")}`;
+    if (state.seen.has(sym)) continue;
+    state.seen.add(sym);
+    out.push({
+      file: t1.file,
+      line: t1.line,
+      rule: "redundant-layer-test",
+      message: `test ${t1.name} (${t1.file}) directly tests single-caller private helper ${g.name} (cognitive=${g.cognitive}); double-check whether ${g.name} is already fully exercised through ${match.first.anc.name} (${match.first.t2.name}) before keeping a separate private-helper test`,
+      source: "tscheck:redundant-layer-test",
+      severity: "advisory",
+      symbol: sym,
+      value: 1,
+    });
   }
   return out;
 }
@@ -2688,7 +3297,7 @@ function collectTsRedundantLayerTests(testFuncs, graph, reportedAll) {
   const state = { graph, testsByCallee, reportedAll, seen: new Set() };
   const findings = [];
   for (const [gId, g] of graph.prodById) {
-    if (!isTsPrivateProdFunc(g) || g.cognitive > 10 || (graph.prodCallers.get(gId)?.size ?? 0) !== 1) continue;
+    if (!isTsPrivateProdFunc(g) || g.cognitive > 10 || (graph.prodCallers.get(gId)?.size ?? 0) !== 1 || isTsFactoryHelper(g)) continue;
     findings.push(...evalTsLayerHelper(gId, g, state));
   }
   return findings;
@@ -2707,20 +3316,61 @@ function tsProdReaches(startId, targetId, prodCallees) {
   return false;
 }
 
-function findTsMatrixCallEdge(t1, t2, graph) {
-  for (const fId of t1.prodCallees) {
-    for (const gId of t2.prodCallees) {
-      if (fId === gId) continue;
-      if (tsProdReaches(fId, gId, graph.prodCallees)) return [graph.prodById.get(fId).name, graph.prodById.get(gId).name];
-      if (tsProdReaches(gId, fId, graph.prodCallees)) return [graph.prodById.get(gId).name, graph.prodById.get(fId).name];
+function isRedundantMatrixEdge(caller, callee) {
+  if (!caller || !callee) return false;
+  if (isTsPrivateProdFunc(callee)) return true;
+  return caller.cognitive <= 1 && caller.cyclomatic <= 2;
+}
+
+function matchTsMatrixPair(fId, gId, graph) {
+  if (fId === gId) return null;
+  const f = graph.prodById.get(fId);
+  const g = graph.prodById.get(gId);
+  if (tsProdReaches(fId, gId, graph.prodCallees) && isRedundantMatrixEdge(f, g)) return [f.name, g.name];
+  if (tsProdReaches(gId, fId, graph.prodCallees) && isRedundantMatrixEdge(g, f)) return [g.name, f.name];
+  return null;
+}
+
+function findTsCalleeReaching(callees, targetId, excludeId, prodCallees) {
+  for (const cid of callees) {
+    if (cid === excludeId) continue;
+    if (cid === targetId || tsProdReaches(cid, targetId, prodCallees)) return cid;
+  }
+  return "";
+}
+
+function isTsSharedPrivateHelper(h) {
+  return isTsPrivateProdFunc(h) && h.cognitive >= 2 && !isTsFactoryHelper(h);
+}
+
+function findTsSharedPrivateCallee(calleesA, calleesB, graph) {
+  for (const [hId, h] of graph.prodById) {
+    if (!isTsSharedPrivateHelper(h)) continue;
+    let aId = findTsCalleeReaching(calleesA, hId, "", graph.prodCallees);
+    if (!aId) continue;
+    let bId = findTsCalleeReaching(calleesB, hId, aId, graph.prodCallees);
+    if (!bId) {
+      aId = findTsCalleeReaching(calleesA, hId, aId, graph.prodCallees);
+      bId = aId ? findTsCalleeReaching(calleesB, hId, aId, graph.prodCallees) : "";
     }
+    if (aId && bId) return [`${graph.prodById.get(aId).name}/${graph.prodById.get(bId).name}`, h.name];
   }
   return null;
 }
 
-function tsMatrixGramsMatch(ga, gb) {
+function findTsMatrixCallEdge(t1, t2, graph) {
+  for (const fId of t1.prodCallees) {
+    for (const gId of t2.prodCallees) {
+      const edge = matchTsMatrixPair(fId, gId, graph);
+      if (edge) return edge;
+    }
+  }
+  return findTsSharedPrivateCallee(t1.prodCallees, t2.prodCallees, graph);
+}
+
+function tsMatrixGramStats(ga, gb) {
   const st = tsSetStats(ga, gb);
-  return st.jaccard >= 0.60 || (st.overlap >= 0.65 && st.inter >= 4);
+  return st.jaccard >= 0.60 || (st.overlap >= 0.65 && st.inter >= 4) ? st : null;
 }
 
 function collectTsDuplicateTestMatrices(testFuncs, graph, reportedAll) {
@@ -2730,7 +3380,8 @@ function collectTsDuplicateTestMatrices(testFuncs, graph, reportedAll) {
     for (let j = i + 1; j < matrices.length; j++) {
       const t1 = matrices[i], t2 = matrices[j];
       if (!reportedAll.has(t1.file) && !reportedAll.has(t2.file)) continue;
-      if (!tsMatrixGramsMatch(t1.grams, t2.grams)) continue;
+      const st = tsMatrixGramStats(t1.grams, t2.grams);
+      if (!st) continue;
       const edge = findTsMatrixCallEdge(t1, t2, graph);
       if (!edge) continue;
       const pair = [`${t1.file}:${t1.name}`, `${t2.file}:${t2.name}`].sort();
@@ -2738,11 +3389,11 @@ function collectTsDuplicateTestMatrices(testFuncs, graph, reportedAll) {
         file: t1.file,
         line: t1.line,
         rule: "duplicate-test-matrix",
-        message: `duplicate test matrix: ${t1.name} (${t1.file}) and ${t2.name} (${t2.file}) replay the same table/assertion skeleton across caller->callee ${edge[0]} -> ${edge[1]}`,
+        message: `duplicate test matrix (jaccard=${st.jaccard.toFixed(2)}, overlap=${st.overlap.toFixed(2)}); double-check whether ${t1.name} and ${t2.name} replay the same table assertions across ${edge[0]} -> ${edge[1]}`,
         source: "tscheck:duplicate-test-matrix",
-        severity: "error",
+        severity: "advisory",
         symbol: `test-matrix:${pair[0]}|${pair[1]}`,
-        value: 2,
+        value: 1,
       });
     }
   }
@@ -2763,6 +3414,21 @@ function collectTsRedundantTestFindings(modules, reportedMods, allFunctions, cor
   ];
 }
 
+const ITER2_RULE_DEPS = {
+  isTestFile,
+  resolveCallee,
+  tsCalleeName,
+  tsDupControlToken,
+  tsNgrams,
+  tsSetStats,
+  hasTsTestMatrixConstruct,
+  compareTestRefs,
+  tsStmtOwner,
+  collectModTestFuncs,
+  buildTsProdCallGraph,
+  unwrapTsExpr,
+};
+
 function collectDesignRuleFindings(analysis, options) {
   const { modules, productionModules, reportedModules, allFunctions, corpus, stripUnit } = analysis;
   const reportedSet = new Set(productionModules.map((m) => stripUnit(m.relFile)));
@@ -2771,6 +3437,7 @@ function collectDesignRuleFindings(analysis, options) {
     ...collectTsModeParamFindings(prodMods, reportedSet, stripUnit),
     ...collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit),
     ...collectTsTypeLifetimeFindings(modules, prodMods, reportedSet, stripUnit),
+    ...collectTsWideReturnTuples(prodMods, reportedSet, stripUnit),
     ...collectTsRedundantReceiverParams(prodMods, reportedSet, stripUnit),
     ...collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit),
     ...collectTsSingleUseGlobals(prodMods, reportedSet, stripUnit),
@@ -2778,6 +3445,7 @@ function collectDesignRuleFindings(analysis, options) {
     ...collectTsDupCodeFindings(modules, prodMods, reportedModules, stripUnit, options),
     ...collectTsFileBudgetFindings(prodMods, reportedSet, allFunctions, corpus, stripUnit, options),
     ...collectTsRedundantTestFindings(modules, reportedModules, allFunctions, corpus, stripUnit),
+    ...collectIter2RuleFindings(analysis, ITER2_RULE_DEPS),
   ];
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
   return findings;

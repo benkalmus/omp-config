@@ -42,7 +42,7 @@ statusLine:
   preset: default
   sessionAccent: true
   transparent: false
-  compactThinkingLevel: false
+  compactThinkingLevel: true
   showHookStatus: true
 autoResume: true
 completion:

@@ -232,6 +232,13 @@ providers:
           mode: effort
           efforts: [low, medium, high, xhigh]
           defaultLevel: high
+      muse-glimmer-1.5-uncensored-parallel2:
+        reasoning: true
+        maxTokens: 16384
+        thinking:
+          mode: effort
+          efforts: [low, medium, high, xhigh]
+          defaultLevel: high
       flint-1.1-llamacpp-single:
         reasoning: true
         maxTokens: 16384
@@ -245,3 +252,60 @@ providers:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
+    models:
+      - id: current-or-qwen4
+        name: Current or Qwen4
+        reasoning: true
+        input: [text]
+        supportsTools: true
+        contextWindow: 204800
+        maxTokens: 16384
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+      - id: current-or-muse
+        name: Current or Muse
+        reasoning: true
+        input: [text]
+        supportsTools: true
+        contextWindow: 204800
+        maxTokens: 16384
+        thinking:
+          mode: effort
+          efforts: [low, medium, high, xhigh]
+          defaultLevel: high
+  shared-speech:
+    baseUrl: http://100.64.0.1:8002/v1
+    apiKey: speaches-local
+    models:
+      - id: Systran/faster-whisper-base
+        name: Shared Whisper Base (Speaches)
+        kind: stt
+        api: openai-transcriptions
+      - id: speaches-ai/Kokoro-82M-v1.0-ONNX
+        name: Shared Kokoro 82M (Speaches)
+        kind: tts
+        api: openai-speech
+        voice: am_michael
+        speechFormats: [wav]
+
+  cachyos-speech-stt:
+    baseUrl: http://100.64.0.1:9900/v1
+    apiKey: local-speech
+    models:
+      - id: cohere-transcribe-2.0
+        name: Cohere Transcribe 2 (CachyOS)
+        kind: stt
+        api: openai-transcriptions
+
+  cachyos-qwen-tts:
+    baseUrl: http://100.64.0.1:8003/v1
+    apiKey: local-speech
+    models:
+      - id: Qwen3-TTS-12Hz-1.7B-CustomVoice
+        name: Qwen3-TTS 1.7B (CachyOS)
+        kind: tts
+        api: openai-speech
+        voice: ryan
+        speechFormats: [wav]

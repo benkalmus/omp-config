@@ -29,32 +29,44 @@ per-repository by default.
 
 ## Recall performance
 
-Recall from the `omp` bank took 18-27 s on a 4-core machine, which tripped omp's
-30 s recall timeout. Nearly all of it was the local cross-encoder reranker: 300
-candidates scored on CPU in 17-20 s, while retrieval and fusion together took
+Recall from the `omp` bank once took 18-27 s on a 4-core machine, which tripped
+omp's 30 s recall timeout. Nearly all of it was the local cross-encoder reranker:
+300 candidates scored on CPU in 17-20 s, while retrieval and fusion together took
 under 0.5 s.
 
-Reranking is therefore off for this bank. The setting lives in the database, so
-it survives container recreation and is lost only if the bank is deleted:
+Reranking is on for this bank (`enable_reranking=true` in the database, so it
+survives container recreation and is lost only if the bank is deleted). The
+cost is kept affordable with these settings in `.env`, applied 2026-12-30:
 
 ```sh
-curl -X PATCH -H 'Content-Type: application/json' \
-  -d '{"updates":{"enable_reranking":false}}' \
-  http://localhost:8888/v1/default/banks/omp/config
+HINDSIGHT_API_LLM_REASONING_EFFORT=low
+HINDSIGHT_API_RETAIN_CHUNK_CONTEXT_TOKENS=300
+HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING=true
+HINDSIGHT_API_RERANKER_LOCAL_MAX_CONCURRENT=2
+HINDSIGHT_API_RERANKER_MAX_CANDIDATES=100
+HINDSIGHT_API_RERANKER_MAX_TOKENS_PER_CANDIDATE=512
 ```
 
-With the reranker off, recall takes 0.6-1 s. The 300 candidates are ordered by
-RRF fusion and combined scoring instead of a joint query-fact read.
+Bucket batching roughly halves reranker time, and capping candidates at 100
+cuts cross-encoder work proportionally. omp's auto-recall is capped at
+`recallMaxTokens: 2048` in `config.yml`.
 
-To turn it back on, PATCH `true` and make the cost affordable first:
+The bank also carries the upstream coding-agent template missions and
+dispositions, applied 2026-12-30:
 
-- Keep the local model and roughly halve its time with
-  `HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING=true` and
-  `HINDSIGHT_API_RERANKER_MAX_TOKENS_PER_CANDIDATE=512` in `.env`.
-- Move scoring off the machine with `HINDSIGHT_API_RERANKER_PROVIDER=openrouter`
-  and `HINDSIGHT_API_RERANKER_OPENROUTER_MODEL=cohere/rerank-v3.5`. 300
-  candidates are 3 Cohere search units, about $0.006 per recall at list price,
-  and the fact text leaves the machine.
+- `retain_mission`: extract technical decisions, architectural choices, coding
+  patterns and conventions, project structure, library/tool preferences,
+  recurring issues, and code-review preferences. Ignore transient debugging
+  output and boilerplate.
+- `observations_mission`: track stable project facts, tech stack, team
+  conventions, architecture patterns, review standards.
+- `disposition_literalism: 5`, `disposition_skepticism: 3` (reflect only).
+
+If recall latency regresses, the remaining lever is moving scoring off the
+machine with `HINDSIGHT_API_RERANKER_PROVIDER=openrouter` and
+`HINDSIGHT_API_RERANKER_OPENROUTER_MODEL=cohere/rerank-v3.5`. 100 candidates
+are about 1 Cohere search unit, about $0.002 per recall at list price, and the
+fact text leaves the machine.
 
 Retention uses `hindsight.retainMode=last-turn` as of 2026-12-06. The previous
 `full-session` mode re-extracted the whole session every three turns, which

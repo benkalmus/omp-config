@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import challengerGate, {
 	isChallengerTaskCall,
@@ -23,6 +25,27 @@ test("detects mutating tool calls across edit, write, bash, and eval", () => {
 	assert.equal(isMutatingToolCall("bash", { command: "python3 -c \"open('app.go').read()\"" }), false);
 	assert.equal(isMutatingToolCall("bash", { command: "go test -race ./..." }), false);
 	assert.equal(isMutatingToolCall("bash", { command: "echo hi > /dev/null" }), false);
+	assert.equal(
+		isMutatingToolCall("bash", {
+			command: "printf '\\nBUILD=%s\\n' \"$?\"\nastcheck -dir pkg -shallow | jq 'select(.cyclomatic > 10)'",
+		}),
+		false,
+	);
+
+	const ruleMd = readFileSync(
+		join(import.meta.dirname, "../omp/.omp/agent/rules/bash-no-file-edits.md"),
+		"utf8",
+	);
+	const condLine = ruleMd.split("\n").find(l => l.startsWith("condition:")) ?? "";
+	const rawPattern = condLine.replace(/^condition:\s*'/, "").replace(/'$/, "").replace(/''/g, "'");
+	const ruleRe = new RegExp(rawPattern);
+	assert.equal(ruleRe.test("printf 'x' > file.go"), true);
+	assert.equal(
+		ruleRe.test(
+			"gofmt -w mainsearch.go; printf '\\nFORMAT=%s\\n' \"$?\"\ngo test -race ./pkg\nastcheck -dir pkg | jq 'select(.cyclomatic > 10)'",
+		),
+		false,
+	);
 });
 
 test("detects challenger task calls accurately", () => {

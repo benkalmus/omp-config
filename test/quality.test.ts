@@ -5,19 +5,30 @@ import {
 	diffReports,
 	evaluateCombinedRefactorDelta,
 	evaluateGateDelta,
+	extractHighConfidenceAdvisories,
 	guardAdvisories,
 	guardViolations,
 	makeQualityReport,
+	maxRefactorCyclomaticDelta,
+	midEditDeferredRuleNames,
 	parseGateMode,
 	rankAndCapAdvisories,
 	scoreRuleFinding,
 	shouldBlock,
+	softRefactorCyclomaticDelta,
 	type DirectiveItem,
 	type FunctionMetric,
 	type QualityReport,
 	type QualityReportInput,
 	type RuleFinding,
 } from "../omp/.omp/agent/hooks/lib/quality.ts";
+import {
+	findGoFunctionEndLine,
+	findSubsumedSubtests,
+	parseCoverProfile,
+	parseDiffLineRanges,
+} from "../omp/.omp/agent/hooks/lib/coverage-gate.ts";
+import { findHardcodedPathInText } from "../omp/.omp/agent/hooks/lib/hardcoded-paths.ts";
 import { parseReferenceConfig } from "../omp/.omp/agent/hooks/lib/reference.ts";
 
 function input(overrides: Partial<QualityReportInput> = {}): QualityReportInput {
@@ -120,6 +131,116 @@ test("evaluateCombinedRefactorDelta ignores production_lines and allows total_co
 	assert.match(findings[0].message, /total_cognitive grew \(\+6, max \+5\)/);
 	assert.equal(shouldBlock("strict", findings), false);
 	assert.equal(shouldBlock("refactor", findings), true);
+
+	// Hard anti-slicing: total_cognitive < 0 and total_cyclomatic > 14 blocks in both strict and refactor modes.
+	const sliced = emptyDelta();
+	sliced.delta.total_cognitive = -6;
+	sliced.delta.total_cyclomatic = 15;
+	const slicingFindings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: sliced }]);
+	assert.equal(slicingFindings.length, 1);
+	assert.equal(slicingFindings[0].severity, "universal");
+	assert.equal(slicingFindings[0].category, "slicing");
+	assert.match(
+		slicingFindings[0].message,
+		/micro-helper slicing: total_cyclomatic grew \+15 \(hard max \+14 when total_cognitive drops -6; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — merge parallel structs\/methods across sibling files into ONE shared struct\/helper and combine pairs of small cyc<=4 step helpers into cohesive cyc<=9\/cog<=14 helpers \[each merged pair saves -2 total_cyc and lowers entrypoint cyc\] to cut >= 1 cyclomatic points\)/,
+	);
+	assert.equal(slicingFindings[0].details, undefined);
+	assert.equal(shouldBlock("strict", slicingFindings), true);
+	assert.equal(shouldBlock("refactor", slicingFindings), true);
+	assert.equal(shouldBlock("advisory", slicingFindings), false);
+
+	// Boundary: total_cyclomatic === 14 does not trigger hard anti-slicing.
+	const atLimit = emptyDelta();
+	atLimit.delta.total_cognitive = -6;
+	atLimit.delta.total_cyclomatic = 14;
+	assert.deepEqual(evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: atLimit }]), []);
+
+	// Cognitive-scaled slicing ceiling: (-39, +16) passes hardMax=20; (-30, +21) and (-35, +26) block hardMax=15/18.
+	assert.equal(maxRefactorCyclomaticDelta(-39), 20);
+	assert.equal(softRefactorCyclomaticDelta(-39), 14);
+	assert.equal(maxRefactorCyclomaticDelta(-30), 15);
+	assert.equal(maxRefactorCyclomaticDelta(-35), 18);
+	assert.equal(maxRefactorCyclomaticDelta(-37, -3), 19);
+	assert.equal(maxRefactorCyclomaticDelta(-46, -4), 27);
+	assert.equal(maxRefactorCyclomaticDelta(-47, -5), 32);
+	assert.equal(maxRefactorCyclomaticDelta(-47, -8), 36);
+
+	const multiHotspotClean = emptyDelta();
+	multiHotspotClean.delta.total_cognitive = -47;
+	multiHotspotClean.delta.total_cyclomatic = 28;
+	multiHotspotClean.delta.hotspot_count = -5;
+	assert.deepEqual(evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: multiHotspotClean }]), []);
+
+	const multiHotspotLeafSpam = emptyDelta();
+	multiHotspotLeafSpam.delta.total_cognitive = -47;
+	multiHotspotLeafSpam.delta.total_cyclomatic = 28;
+	multiHotspotLeafSpam.delta.hotspot_count = -5;
+	multiHotspotLeafSpam.added_rule_findings = Array.from({ length: 5 }, (_, idx) => ({
+		rule: "single-caller-leaf",
+		file: "a.go",
+		line: 10 + idx * 5,
+		severity: "advisory" as const,
+		symbol: `leaf${idx}`,
+		message: `unexported leaf leaf${idx} has 1 caller`,
+	}));
+	const leafSpamFindings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: multiHotspotLeafSpam }]);
+	assert.equal(leafSpamFindings.length, 1);
+	assert.equal(leafSpamFindings[0].severity, "universal");
+	assert.match(leafSpamFindings[0].message, /5 new single-caller leaf helpers/);
+
+	const deepClean = emptyDelta();
+	deepClean.delta.total_cognitive = -39;
+	deepClean.delta.total_cyclomatic = 16;
+	assert.deepEqual(evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: deepClean }]), []);
+
+	const over30 = emptyDelta();
+	over30.delta.total_cognitive = -30;
+	over30.delta.total_cyclomatic = 21;
+	const over30Findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: over30 }]);
+	assert.equal(over30Findings.length, 1);
+	assert.equal(over30Findings[0].severity, "universal");
+	assert.match(over30Findings[0].message, /total_cyclomatic grew \+21 \(hard max \+15 when total_cognitive drops -30; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass.*cut >= 6 cyclomatic points\)/);
+
+	const over35 = emptyDelta();
+	over35.delta.total_cognitive = -35;
+	over35.delta.total_cyclomatic = 26;
+	const over35Findings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: over35 }]);
+	assert.equal(over35Findings.length, 1);
+	assert.equal(over35Findings[0].severity, "universal");
+	assert.match(over35Findings[0].message, /total_cyclomatic grew \+26 \(hard max \+18 when total_cognitive drops -35; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass.*cut >= 8 cyclomatic points\)/);
+
+	// Lists <= 8 smallest added functions sorted ascending by cyclomatic (tie-break ascending lines) so callers inline safe leaf helpers first.
+	const heavySlice = emptyDelta();
+	heavySlice.delta.total_cognitive = -39;
+	heavySlice.delta.total_cyclomatic = 35;
+	heavySlice.functions.added = [
+		fn({ file: "a.go", line: 10, name: "tinyA", cyclomatic: 2, lines: 5 }),
+		fn({ file: "a.go", line: 20, name: "bigB", cyclomatic: 6, lines: 18 }),
+		fn({ file: "a.go", line: 30, name: "bigA", cyclomatic: 6, lines: 9 }),
+		fn({ file: "a.go", line: 40, name: "midC", cyclomatic: 4, lines: 14 }),
+		fn({ file: "a.go", line: 50, name: "midA", cyclomatic: 4, lines: 7 }),
+		fn({ file: "a.go", line: 60, name: "midB", cyclomatic: 4, lines: 11 }),
+		fn({ file: "a.go", line: 70, name: "topFn", cyclomatic: 8, lines: 22 }),
+		fn({ file: "a.go", line: 80, name: "lowB", cyclomatic: 3, lines: 12 }),
+		fn({ file: "a.go", line: 90, name: "lowA", cyclomatic: 3, lines: 6 }),
+		fn({ file: "a.go", line: 100, name: "leafZero", cyclomatic: 1, lines: 4 }),
+	];
+	const heavyFindings = evaluateCombinedRefactorDelta([{ pkg: "pkg/a", diff: heavySlice }]);
+	assert.equal(heavyFindings.length, 1);
+	assert.match(
+		heavyFindings[0].message,
+		/total_cyclomatic grew \+35 \(hard max \+20 when total_cognitive drops -39; every extracted function adds \+1 base cyc and Allow-Slicing trailer cannot bypass — merge parallel structs\/methods across sibling files into ONE shared struct\/helper and combine pairs of small cyc<=4 step helpers into cohesive cyc<=9\/cog<=14 helpers \[each merged pair saves -2 total_cyc and lowers entrypoint cyc\] to cut >= 15 cyclomatic points\)/,
+	);
+	assert.deepEqual(heavyFindings[0].details, [
+		"a.go:100 leafZero (+1 cyc, 4 lines; 0-branch wrapper — inline into caller to save -1 total_cyc with +0 caller cyc)",
+		"a.go:10 tinyA (+2 cyc, 5 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +1 cyc to caller])",
+		"a.go:90 lowA (+3 cyc, 6 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +2 cyc to caller])",
+		"a.go:80 lowB (+3 cyc, 12 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +2 cyc to caller])",
+		"a.go:50 midA (+4 cyc, 7 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +3 cyc to caller])",
+		"a.go:60 midB (+4 cyc, 11 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +3 cyc to caller])",
+		"a.go:40 midC (+4 cyc, 14 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +3 cyc to caller])",
+		"a.go:30 bigA (+6 cyc, 9 lines; combine with an adjacent step helper into one cyc<=9/cog<=14 helper to save -1..-2 total_cyc without raising entrypoint cyc [inlining adds +5 cyc to caller])",
+	]);
 });
 
 test("diffs summaries, added directives, and function changes", () => {
@@ -247,14 +368,16 @@ test("evaluates function and directive regressions against baseline", () => {
 	assert.deepEqual(violations, [
 		"a.go:10 newComplex (cyc=12, cog=3)",
 		"a.go:30 worseComplex (cyc=13, cog=3)",
-		"a.go:40 tooManyParams (params=7, max 6; use cohesive scope struct or Options/Config struct)",
+		"a.go:40 tooManyParams (params=7, max 6; reuse an existing package struct or extract a cohesive scope struct with <= 10 fields and >= 1 method — no 0-method one-shot parameter bags)",
 		"a.go:60 wrapped (pass-through wrapper)",
-		"a.go:2 FreshBag (single-use type with 0 methods and 3 sig ref; remove one-shot parameter bag or give it cohesive methods)",
-		"a.go:4 freshDead (unused private function in unit)",
 		"a.go:6 new suppression (//nolint:b)",
 		"a_test.go:7 new test skip (t.Skip())",
 		"a_test.go:8 spaced subtest \"two words\"",
 	]);
+	assert.deepEqual(
+		diffReports(base, current).added_single_use.map(s => s.name),
+		["FreshBag"],
+	);
 
 	const testFileViolations = guardViolations(base, current, true);
 	assert.deepEqual(testFileViolations, [
@@ -417,40 +540,18 @@ test("clusterAdvisoryDupFindings collapses >=3-node advisory pair components, pr
 	assert.equal(gateErr[0].details?.length, 2);
 });
 
-test("micro-slicing ratchet blocks new leaf under shrunk caller, allows resized leaf, new caller, and pure predicates", () => {
+test("single-caller-leaf commit-hint is never promoted to a universal hard blocker", () => {
 	const base = report({
 		functions: [
 			fn({ name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
 		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
-		],
 	});
-
-	// (a) New leaf under shrunk functions.changed caller blocks.
 	const microSliced = report({
 		functions: [
 			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
 			fn({ name: "extractStep", line: 50, cyclomatic: 2, cognitive: 1 }),
 		],
 		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
 			{
 				file: "a.go",
 				line: 50,
@@ -462,169 +563,9 @@ test("micro-slicing ratchet blocks new leaf under shrunk caller, allows resized 
 			},
 		],
 	});
-	const blocked = evaluateGateDelta("pkg/a", diffReports(base, microSliced));
-	assert.equal(blocked.length, 1);
-	assert.equal(blocked[0].severity, "universal");
-	assert.match(blocked[0].message, /single-caller-leaf/);
-	assert.equal(shouldBlock("strict", blocked), true);
-
-	// (b) Resized existing leaf (same symbol, message changes 4->5 lines) does NOT block.
-	const resizedLeaf = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 5 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, resizedLeaf)), []);
-
-	// (b2) Pre-existing helper in both reports' functions (e.g. dropped from 2 callers to 1) does NOT block.
-	const baseTwoCallers = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
-			fn({ name: "existingHelper", line: 60, cyclomatic: 2, cognitive: 1 }),
-		],
-	});
-	const afterCallerDeleted = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ name: "existingHelper", line: 60, cyclomatic: 2, cognitive: 1 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 60,
-				rule: "single-caller-leaf",
-				message: "existingHelper has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingHelper",
-				caller: "handleReq",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(baseTwoCallers, afterCallerDeleted)), []);
-
-	// (b3) Moving an existing helper from a.go to b.go while caller shrinks does NOT block.
-	const baseBeforeMove = report({
-		functions: [
-			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
-			fn({ file: "a.go", name: "movedHelper", line: 60, cyclomatic: 2, cognitive: 1 }),
-		],
-	});
-	const afterMove = report({
-		functions: [
-			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ file: "b.go", name: "movedHelper", line: 15, cyclomatic: 2, cognitive: 1 }),
-		],
-		ruleFindings: [
-			{
-				file: "b.go",
-				line: 15,
-				rule: "single-caller-leaf",
-				message: "movedHelper has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "movedHelper",
-				caller: "handleReq",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(baseBeforeMove, afterMove)), []);
-
-	// (b4) Removing unrelated Old.parse does NOT exempt a brand-new bare parse leaf under a shrunk caller.
-	const baseWithOldMethod = report({
-		functions: [
-			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 12, cognitive: 16 }),
-			fn({ file: "old.go", name: "Old.parse", line: 20, cyclomatic: 3, cognitive: 2 }),
-		],
-	});
-	const afterNewBareLeaf = report({
-		functions: [
-			fn({ file: "a.go", name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ file: "a.go", name: "parse", line: 55, cyclomatic: 2, cognitive: 1 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 55,
-				rule: "single-caller-leaf",
-				message: "parse has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "parse",
-				caller: "handleReq",
-			},
-		],
-	});
-	const blockedDespiteOldMethod = evaluateGateDelta("pkg/a", diffReports(baseWithOldMethod, afterNewBareLeaf));
-	assert.equal(blockedDespiteOldMethod.length, 1);
-	assert.equal(blockedDespiteOldMethod[0].severity, "universal");
-
-	// (c) New leaf under brand-new functions.added caller does NOT block.
-	const newCallerLeaf = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ name: "brandNewFlow", line: 60, cyclomatic: 3, cognitive: 2 }),
-			fn({ name: "helperStep", line: 70, cyclomatic: 1, cognitive: 0 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
-			{
-				file: "a.go",
-				line: 70,
-				rule: "single-caller-leaf",
-				message: "helperStep has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "helperStep",
-				caller: "brandNewFlow",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, newCallerLeaf)), []);
-
-	// (d) Pure boolean predicate isValid under shrunk caller does NOT block.
-	const predicateLeaf = report({
-		functions: [
-			fn({ name: "handleReq", line: 10, cyclomatic: 9, cognitive: 11 }),
-			fn({ name: "isValid", line: 80, cyclomatic: 2, cognitive: 1 }),
-		],
-		ruleFindings: [
-			{
-				file: "a.go",
-				line: 40,
-				rule: "single-caller-leaf",
-				message: "existingLeaf has 1 caller, 4 lines",
-				severity: "commit-hint",
-				symbol: "existingLeaf",
-				caller: "handleReq",
-			},
-			{
-				file: "a.go",
-				line: 80,
-				rule: "single-caller-leaf",
-				message: "isValid has 1 caller, 3 lines",
-				severity: "commit-hint",
-				symbol: "isValid",
-				caller: "handleReq",
-			},
-		],
-	});
-	assert.deepEqual(evaluateGateDelta("pkg/a", diffReports(base, predicateLeaf)), []);
+	const findings = evaluateGateDelta("pkg/a", diffReports(base, microSliced));
+	assert.deepEqual(findings, []);
+	assert.equal(shouldBlock("strict", findings), false);
 });
 
 test("scoreRuleFinding produces deterministic monotonic scores and boosts", () => {
@@ -913,4 +854,649 @@ test("file-complexity-growth emits its own GateFinding even when advisoryMaxItem
 	assert.deepEqual(findings[1].details, [
 		"big.go:1 [76%] file-complexity-growth: file big.go grew by +15 cognitive complexity (110 -> 125, ceiling 120); extract a cohesive type or subsystem (>= 12 cognitive)",
 	]);
+});
+
+test("Option B dynamic scoring differentiates confidence tiers for parallel-method, duplicate-interface, duplicate-enum, and mode-param", () => {
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "parallel (overlap=0.72)",
+			source: "astcheck:dup-code:parallel-method", severity: "advisory",
+		}),
+		88,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "parallel (overlap=0.48)",
+			source: "astcheck:dup-code:parallel-method", severity: "advisory",
+		}),
+		65,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "exact interface",
+			source: "astcheck:dup-code:duplicate-interface", severity: "error",
+		}),
+		95,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "partial interface (overlap=0.80)",
+			source: "astcheck:dup-code:duplicate-interface", severity: "advisory",
+		}),
+		85,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "dup-code", message: "partial enum (overlap=0.75)",
+			source: "astcheck:dup-code:duplicate-enum", severity: "advisory",
+		}),
+		84,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "mode-param", message: "literal call args",
+			source: "astcheck:mode-param", severity: "error",
+		}),
+		85,
+	);
+	assert.equal(
+		scoreRuleFinding({
+			file: "a.go", line: 1, rule: "mode-param", message: "caller-computed",
+			source: "astcheck:mode-param", severity: "advisory",
+		}),
+		84,
+	);
+});
+
+test("guardViolations suppresses mid-edit fragment-file, premature-file-split, and new-file deadPrivate while commit gate enforces them", () => {
+	const base = report({
+		functions: [fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 3, cognitive: 10 })],
+	});
+	const current = report({
+		functions: [
+			fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 3, cognitive: 10 }),
+			fn({ file: "helper.go", name: "step", line: 5, cyclomatic: 2, cognitive: 3 }),
+		],
+		deadPrivate: [
+			{ file: "helper.go", line: 5, name: "step" },
+		],
+		ruleFindings: [
+			{
+				file: "helper.go", line: 1, rule: "fragment-file", severity: "error",
+				symbol: "helper.go", message: "private-only file helper.go has cognitive complexity 3 (< 12)",
+			},
+			{
+				file: "helper.go", line: 1, rule: "premature-file-split", severity: "error",
+				symbol: "helper.go",
+				message: "private-only file helper.go split prematurely while caller file(s) main.go are below split budget (cognitive < 60, lines < 450); keep helpers in main.go",
+			},
+		],
+	});
+
+	// Mid-edit guard stays silent on whole-slice rules and brand-new file deadPrivate.
+	assert.deepEqual(guardViolations(base, current, false), []);
+
+	// Commit gate still blocks fragment-file, premature-file-split (calm caller), and deadPrivate.
+	const gateFindings = evaluateGateDelta("pkg/a", diffReports(base, current));
+	assert.equal(gateFindings.some(f => f.category === "dead-private"), true);
+	assert.equal(gateFindings.some(f => f.category === "rule" && f.message.includes("fragment-file")), true);
+	assert.equal(gateFindings.some(f => f.category === "rule" && f.message.includes("premature-file-split")), true);
+
+	// When caller file already had >= splitFileCognitive OR >= 450 lines in before, premature-file-split is suppressed!
+	const busyCogBase = report({
+		functions: [fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 10, cognitive: 65 })],
+	});
+	assert.equal(
+		diffReports(busyCogBase, current, { splitFileCognitive: 60 }).added_rule_findings.some(f => f.rule === "premature-file-split"),
+		false,
+	);
+
+	const busyLinesBase = report({
+		fileStats: { "main.go": { lines: 500, cognitive: 20 } },
+		functions: [fn({ file: "main.go", name: "Run", line: 1, cyclomatic: 3, cognitive: 20 })],
+	});
+	assert.equal(
+		diffReports(busyLinesBase, current, { splitFileCognitive: 60 }).added_rule_findings.some(f => f.rule === "premature-file-split"),
+		false,
+	);
+
+	// 10 trivial getters (< 450 lines, cog < 60) in base caller MUST STILL block premature-file-split!
+	const tenGettersBase = report({
+		fileStats: { "main.go": { lines: 45, cognitive: 0 } },
+		functions: Array.from({ length: 10 }, (_, i) =>
+			fn({ file: "main.go", name: `Get${i}`, line: i + 1, cyclomatic: 1, cognitive: 0 }),
+		),
+	});
+	assert.equal(
+		diffReports(tenGettersBase, current, { splitFileCognitive: 60 }).added_rule_findings.some(f => f.rule === "premature-file-split"),
+		true,
+	);
+});
+
+test("redundant-receiver-param-suppressed-mid-edit-but-blocks-at-commit", () => {
+	// Setup
+	const base = report({
+		functions: [fn({ file: "svc.go", name: "run", line: 10, cyclomatic: 2, cognitive: 2 })],
+	});
+	const current = report({
+		functions: [fn({ file: "svc.go", name: "run", line: 10, cyclomatic: 2, cognitive: 2 })],
+		ruleFindings: [
+			{
+				file: "svc.go",
+				line: 10,
+				rule: "redundant-receiver-param",
+				severity: "error",
+				symbol: "(*Svc).run",
+				message: 'method (*Svc).run takes param "cfg" always passed as receiver.cfg',
+				value: 1,
+			},
+		],
+	});
+
+	// Action
+	const midEditViolations = guardViolations(base, current, false);
+	const deferredNames = midEditDeferredRuleNames(base, current, "redundant-receiver-param");
+	const gateFindings = evaluateGateDelta("pkg/a", diffReports(base, current));
+
+	// Assert
+	assert.deepEqual(midEditViolations, []);
+	assert.deepEqual(deferredNames, ["(*Svc).run"]);
+	assert.equal(gateFindings.length, 1);
+	assert.equal(gateFindings[0].severity, "universal");
+	assert.equal(gateFindings[0].category, "rule");
+	assert.match(gateFindings[0].message, /redundant-receiver-param/);
+});
+
+test("guardAdvisories suppresses redundant-layer-test when one test existed in baseline and extractHighConfidenceAdvisories filters >= 80%", () => {
+	const layerAdv: RuleFinding = {
+		file: "source_config_test.go",
+		line: 12,
+		rule: "redundant-layer-test",
+		severity: "advisory",
+		symbol: "layer-test:source_config_test.go:TestHelper|mainsearch_test.go:TestMainSearch",
+		message: "TestHelper tests private helper; double-check whether helper is already exercised",
+		value: 1,
+	};
+	const before = report({
+		testFunctions: [{ file: "mainsearch_test.go", line: 10, name: "TestMainSearch" }],
+	});
+	const after = report({
+		testFunctions: [
+			{ file: "mainsearch_test.go", line: 10, name: "TestMainSearch" },
+			{ file: "source_config_test.go", line: 12, name: "TestHelper" },
+		],
+		ruleFindings: [layerAdv],
+	});
+	assert.deepEqual(guardAdvisories(before, after), []);
+
+	// When an old ancestor sorts first (TestACaller) AND a new ancestor (TestZCaller) is added alongside TestHelper, it MUST still report!
+	const mixedAncAdv: RuleFinding = {
+		file: "source_config_test.go",
+		line: 12,
+		rule: "redundant-layer-test",
+		severity: "advisory",
+		symbol: "layer-test:source_config_test.go:TestHelper|mainsearch_test.go:TestACaller,source_config_test.go:TestZCaller",
+		message: "TestHelper tests private helper; double-check whether helper is already exercised",
+		value: 1,
+	};
+	const beforeWithA = report({
+		testFunctions: [{ file: "mainsearch_test.go", line: 10, name: "TestACaller" }],
+	});
+	const afterWithAZ = report({
+		testFunctions: [
+			{ file: "mainsearch_test.go", line: 10, name: "TestACaller" },
+			{ file: "source_config_test.go", line: 12, name: "TestHelper" },
+			{ file: "source_config_test.go", line: 24, name: "TestZCaller" },
+		],
+		ruleFindings: [mixedAncAdv],
+	});
+	assert.equal(guardAdvisories(beforeWithA, afterWithAZ).length, 1);
+
+	const extracted = extractHighConfidenceAdvisories([
+		layerAdv,
+		{
+			file: "a.go", line: 20, rule: "mode-param", severity: "advisory",
+			source: "astcheck:mode-param", symbol: "check", message: "caller-computed", value: 1,
+		},
+		{
+			file: "a.go", line: 25, rule: "repeated-literal", severity: "advisory",
+			source: "astcheck:repeated-literal", symbol: "lit", message: "repeated", value: 1,
+		},
+		{
+			file: "a.go", line: 30, rule: "single-caller-leaf", severity: "commit-hint",
+			symbol: "tiny", message: "tiny has 1 caller", value: 1,
+		},
+	]);
+	assert.equal(extracted.length, 2);
+	assert.equal(extracted[0].key, `redundant-layer-test|${layerAdv.symbol}`);
+	assert.equal(extracted[0].score, 88);
+	assert.equal(extracted[1].key, "mode-param|check");
+	assert.equal(extracted[1].score, 84);
+});
+
+test("parseReferenceConfig parses coverageGate, OMP_COVERAGE_GATE fallback, and testLayers", () => {
+	const prevEnv = process.env.OMP_COVERAGE_GATE;
+	delete process.env.OMP_COVERAGE_GATE;
+	try {
+		const def = parseReferenceConfig({});
+		assert.equal(def.coverageGate, "off");
+		assert.deepEqual(def.testLayers, { unit: [], integration: [], e2e: [] });
+
+		const valid = parseReferenceConfig({
+			coverageGate: "strict",
+			testLayers: { unit: ["pkg/a"], integration: ["int/"], e2e: ["e2e/"] },
+		});
+		assert.equal(valid.coverageGate, "strict");
+		assert.deepEqual(valid.testLayers, { unit: ["pkg/a"], integration: ["int/"], e2e: ["e2e/"] });
+
+		process.env.OMP_COVERAGE_GATE = "advisory";
+		assert.equal(parseReferenceConfig({}).coverageGate, "advisory");
+		assert.equal(parseReferenceConfig({ coverageGate: "off" }).coverageGate, "off");
+
+		assert.throws(() => parseReferenceConfig({ coverageGate: "invalid" }), /unsupported coverageGate/);
+		assert.throws(() => parseReferenceConfig({ testLayers: ["e2e"] }), /testLayers must be an object/);
+		assert.throws(() => parseReferenceConfig({ testLayers: { smoke: ["a"] } }), /unsupported testLayers key/);
+		assert.throws(() => parseReferenceConfig({ testLayers: { e2e: [""] } }), /testLayers\.e2e/);
+	} finally {
+		if (prevEnv === undefined) delete process.env.OMP_COVERAGE_GATE;
+		else process.env.OMP_COVERAGE_GATE = prevEnv;
+	}
+});
+
+test("scoreRuleFinding returns expected scores for iter2/iter3 and coverage-gate rules", () => {
+	const expected: Array<[string, number]> = [
+		["no-hardcoded-path", 90],
+		["residual-touched-hotspot", 89],
+		["under-tested-refactor", 88],
+		["unmerged-target-tests", 83],
+		["weak-test-assertion", 86],
+		["tautological-mock-matrix", 84],
+		["e2e-error-matrix", 84],
+		["redundant-helper-fanin", 89],
+		["redundant-helper-test", 87],
+		["low-yield-test-bloat", 84],
+		["uncovered-diff-blocks", 83],
+		["intra-table-duplicate-row", 82],
+		["duplicate-standalone-test", 82],
+		["untested-caller-package", 86],
+		["branching-table-test", 85],
+		["subsumed-subtest-row", 68],
+	];
+	for (const [rule, wantScore] of expected) {
+		const score = scoreRuleFinding({ file: "a.go", line: 1, rule, message: "msg", severity: "advisory" });
+		assert.equal(score, wantScore, `rule=${rule}`);
+	}
+});
+
+test("coverage-gate helpers parse coverprofile, diff ranges, Go func bounds, and subsumed subtests", () => {
+	const profile = [
+		"mode: set",
+		"example.com/app/pkg/a.go:10.20,14.2 3 1",
+		"example.com/app/pkg/a.go:10.20,14.2 3 0",
+		"example.com/app/pkg/a.go:15.2,18.3 2 0",
+	].join("\n");
+	const blocks = parseCoverProfile(profile, "example.com/app");
+	assert.equal(blocks.length, 2);
+	assert.deepEqual(blocks[0], { file: "pkg/a.go", startLine: 10, endLine: 14, numStmt: 3, count: 1 });
+	assert.deepEqual(blocks[1], { file: "pkg/a.go", startLine: 15, endLine: 18, numStmt: 2, count: 0 });
+
+	const diffText = [
+		"+++ b/pkg/a.go",
+		"@@ -10,0 +11,4 @@ func F()",
+		"@@ -20,2 +25 @@ func G()",
+	].join("\n");
+	const ranges = parseDiffLineRanges(diffText);
+	assert.deepEqual(ranges.get("pkg/a.go"), [[11, 14], [25, 25]]);
+
+	const goLines = [
+		"package a",
+		"func F(x int) int {",
+		'\tif x > 0 { return 1 } // } ignored',
+		"\treturn 0",
+		"}",
+		"func G() {}",
+	];
+	assert.equal(findGoFunctionEndLine(goLines, 2), 5);
+
+	const hits = findSubsumedSubtests(
+		["TestF/existing", "TestF/new-sub", "TestF/new-unique"],
+		new Set(["TestF/new-sub", "TestF/new-unique"]),
+		new Map([
+			["TestF/existing", new Set(["a.go:2-4", "a.go:5-7"])],
+			["TestF/new-sub", new Set(["a.go:2-4"])],
+			["TestF/new-unique", new Set(["a.go:8-10"])],
+		]),
+	);
+	assert.deepEqual(hits, [
+		{ subtest: "TestF/new-sub", sibling: "TestF/existing", coveredCount: 1, siblingCount: 2 },
+	]);
+});
+
+test("iter15-residual-touched-hotspot-and-mid-edit-slicing-warning", () => {
+	const base = report({
+		functions: [
+			fn({ file: "search.go", name: "RunSearch", line: 10, cyclomatic: 18, cognitive: 26 }),
+			fn({ file: "clean.go", name: "CleanMe", line: 5, cyclomatic: 12, cognitive: 18 }),
+		],
+	});
+	const after = report({
+		functions: [
+			fn({ file: "search.go", name: "RunSearch", line: 10, cyclomatic: 12, cognitive: 17 }),
+			fn({ file: "clean.go", name: "CleanMe", line: 5, cyclomatic: 8, cognitive: 10 }),
+			fn({ file: "search.go", name: "leaf1", line: 40, cyclomatic: 6, cognitive: 3 }),
+			fn({ file: "search.go", name: "leaf2", line: 50, cyclomatic: 6, cognitive: 3 }),
+			fn({ file: "search.go", name: "leaf3", line: 60, cyclomatic: 6, cognitive: 3 }),
+		],
+	});
+	const diff = diffReports(base, after);
+	const residual = diff.added_rule_findings.filter(f => f.rule === "residual-touched-hotspot");
+	assert.equal(residual.length, 1);
+	assert.equal(residual[0].symbol, "RunSearch");
+	assert.match(residual[0].message, /cyc 18->12, cog 26->17/);
+
+	const gateFindings = evaluateGateDelta("pkg", diff);
+	assert.ok(gateFindings.some(f => f.details?.some(d => d.includes("[89%] residual-touched-hotspot"))));
+
+	const highConf = extractHighConfidenceAdvisories([{ pkg: "pkg", diff }]);
+	assert.ok(highConf.some(a => a.score === 89 && a.key === "residual-touched-hotspot|RunSearch"));
+
+	const guardLines = guardAdvisories(base, after);
+	assert.ok(guardLines.some(l => l.includes("[89%] residual-touched-hotspot")));
+	assert.ok(guardLines.some(l => l.includes("slicing-warning:") && l.includes("+8") && l.includes("-8")));
+});
+
+test("iter15-leaf-count-anti-slicing-hard-block", () => {
+	const makeLeaf = (i: number): RuleFinding => ({
+		file: "a.go",
+		line: 10 + i,
+		rule: "single-caller-leaf",
+		severity: "commit-hint",
+		symbol: `leaf${i}`,
+		message: `leaf${i} has 1 caller`,
+		value: 1,
+	});
+	const makeBase = () => report({
+		functions: [fn({ file: "a.go", name: "Big", line: 1, cyclomatic: 20, cognitive: 60 })],
+	});
+	const makeAfter = (extraCyc: number, leaves: number) => report({
+		functions: [fn({ file: "a.go", name: "Big", line: 1, cyclomatic: 20 + extraCyc, cognitive: 20 })],
+		ruleFindings: Array.from({ length: leaves }, (_, i) => makeLeaf(i + 1)),
+	});
+
+	// totalCog = -40 (hardMax = 20), totalCyc = +12 (<= hardMax, > 10), 5 leaves -> universal slicing hard block.
+	const blocked = evaluateCombinedRefactorDelta([{ pkg: "pkg", diff: diffReports(makeBase(), makeAfter(12, 5)) }]);
+	assert.equal(blocked.length, 1);
+	assert.equal(blocked[0].severity, "universal");
+	assert.equal(blocked[0].category, "slicing");
+	assert.match(blocked[0].message, /5 new single-caller leaf helpers/);
+
+	// 4 leaves with +12 cyc -> allowed.
+	const fourLeaves = evaluateCombinedRefactorDelta([{ pkg: "pkg", diff: diffReports(makeBase(), makeAfter(12, 4)) }]);
+	assert.equal(fourLeaves.length, 0);
+
+	// 5 leaves with +10 cyc -> allowed.
+	const tenCyc = evaluateCombinedRefactorDelta([{ pkg: "pkg", diff: diffReports(makeBase(), makeAfter(10, 5)) }]);
+	assert.equal(tenCyc.length, 0);
+});
+
+test("iter15-findHardcodedPathInText-matches-tilde-and-user-paths-only", () => {
+	const flagged = [
+		'dir = "~/.config/foo"',
+		"export PATH=~/go/bin",
+		'root: "~/repos/app"',
+		'home = "/Users/alice/work"',
+		'data = "/home/bob/data"',
+		'win = "C:\\Users\\alice\\work"',
+		'tmp = "/private/var/folders/ab/cd/T/x"',
+		'ptmp = "/private/tmp/cache"',
+	];
+	for (const line of flagged) {
+		assert.ok(findHardcodedPathInText(line) !== null, `expected match for: ${line}`);
+	}
+	const clean = [
+		'if raw.startsWith("~/") {}',
+		'doc = "uses ~/... placeholder"',
+		'tmpl = "~/${APP_DIR}"',
+		'hint = "~/<dir>"',
+		'brew = "/home/linuxbrew/.linuxbrew/bin"',
+		'ok = "$HOME/.config/foo"',
+	];
+	for (const line of clean) {
+		assert.equal(findHardcodedPathInText(line), null, `expected clean for: ${line}`);
+	}
+});
+
+test("iter15-new-struct-sprawl-and-cross-file-similar-function-scoring", () => {
+	const base = report({
+		functions: [fn({ file: "main.go", name: "BigA", line: 1, cyclomatic: 18, cognitive: 40 })],
+	});
+	// 1 shared multi-file struct (like Opus sourceBuilder) -> 0 sprawl findings.
+	const cleanShared = report({
+		functions: [
+			fn({ file: "main.go", name: "BigA", line: 1, cyclomatic: 8, cognitive: 10 }),
+			fn({ file: "builder.go", name: "(*sourceBuilder).build", line: 10, cyclomatic: 4, cognitive: 5 }),
+			fn({ file: "injected.go", name: "(*sourceBuilder).apply", line: 10, cyclomatic: 3, cognitive: 4 }),
+		],
+	});
+	assert.equal(diffReports(base, cleanShared).added_rule_findings.some(f => f.rule === "new-struct-sprawl"), false);
+
+	// 4 existing exported structs gaining unexported helper methods -> 0 sprawl findings.
+	const baseExported = report({
+		functions: [
+			fn({ file: "a.go", name: "MainSearch.Run", line: 1, cyclomatic: 18, cognitive: 40, exported: true }),
+			fn({ file: "b.go", name: "InjectedSearch.Run", line: 1, cyclomatic: 5, cognitive: 8, exported: true }),
+			fn({ file: "c.go", name: "SourceClient.Fetch", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+			fn({ file: "d.go", name: "ResultMapper.Map", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+		],
+	});
+	const afterExportedWithPrivateHelpers = report({
+		functions: [
+			fn({ file: "a.go", name: "MainSearch.Run", line: 1, cyclomatic: 6, cognitive: 8, exported: true }),
+			fn({ file: "a.go", name: "MainSearch.postInputs", line: 20, cyclomatic: 3, cognitive: 4, exported: false }),
+			fn({ file: "b.go", name: "InjectedSearch.Run", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+			fn({ file: "b.go", name: "InjectedSearch.searchSource", line: 20, cyclomatic: 3, cognitive: 4, exported: false }),
+			fn({ file: "c.go", name: "SourceClient.Fetch", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+			fn({ file: "c.go", name: "SourceClient.headers", line: 20, cyclomatic: 2, cognitive: 2, exported: false }),
+			fn({ file: "d.go", name: "ResultMapper.Map", line: 1, cyclomatic: 4, cognitive: 5, exported: true }),
+			fn({ file: "d.go", name: "ResultMapper.trim", line: 20, cyclomatic: 2, cognitive: 2, exported: false }),
+		],
+	});
+	assert.equal(
+		diffReports(baseExported, afterExportedWithPrivateHelpers).added_rule_findings.some(f => f.rule === "new-struct-sprawl"),
+		false,
+	);
+
+	// 4+ new private structs with >=2 single-file during refactor -> [88%] new-struct-sprawl advisory.
+	const sprawled = report({
+		functions: [
+			fn({ file: "main.go", name: "BigA", line: 1, cyclomatic: 8, cognitive: 10 }),
+			fn({ file: "main.go", name: "(*mainBuild).source", line: 20, cyclomatic: 3, cognitive: 3 }),
+			fn({ file: "injected.go", name: "(*injectedBuild).source", line: 20, cyclomatic: 3, cognitive: 3 }),
+		],
+		singleUse: [{ file: "main.go", line: 5, name: "mainQuery", refs: 1 }],
+		ruleFindings: [{
+			file: "setup.go",
+			line: 8,
+			rule: "type-lifetime",
+			severity: "advisory",
+			symbol: "sourceOverrides",
+			value: 3,
+			message: "unexported 0-method struct sourceOverrides (4 fields) is only returned by 1 helper and unpacked by callers",
+		}],
+	});
+	const delta = diffReports(base, sprawled);
+	const sprawl = delta.added_rule_findings.find(f => f.rule === "new-struct-sprawl");
+	assert.ok(sprawl, "expected new-struct-sprawl finding");
+	assert.equal(scoreRuleFinding(sprawl!), 88);
+	assert.ok(guardAdvisories(base, sprawled).some(l => l.includes("[88%] new-struct-sprawl")));
+
+	// Same-package cross-file similar-function scores 83%, while same-file and cross-package stay 78%.
+	const crossSim: RuleFinding = {
+		file: "injection.go",
+		line: 12,
+		rule: "dup-code",
+		source: "astcheck:dup-code:similar-function",
+		severity: "advisory",
+		message: "duplicated function logic: a (injection.go) and b (rules.go) share 3-gram jaccard=0.45",
+		spanA: { file: "injection.go", startLine: 12, endLine: 30 },
+		spanB: { file: "rules.go", startLine: 8, endLine: 25 },
+	};
+	const sameSim: RuleFinding = { ...crossSim, spanB: { file: "injection.go", startLine: 40, endLine: 55 } };
+	const crossPkgSim: RuleFinding = {
+		...crossSim,
+		spanA: { file: "schema/httprequest/configuration.go", startLine: 26, endLine: 45 },
+		spanB: { file: "validator/injection.go", startLine: 80, endLine: 100 },
+	};
+	assert.equal(scoreRuleFinding(crossSim), 83);
+	assert.equal(scoreRuleFinding(sameSim), 78);
+	assert.equal(scoreRuleFinding(crossPkgSim), 78);
+
+	// Newly added unexported/private functions across Go, Python, TS, and Bash promote mode-param from advisory to error.
+	const baseMode = report({
+		functions: [fn({ file: "old.go", name: "existingHelper", line: 5, exported: false })],
+		ruleFindings: [],
+	});
+	const curMode = report({
+		functions: [
+			fn({ file: "old.go", name: "existingHelper", line: 5, exported: false }),
+			fn({ file: "deploy.sh", name: "_run_step", line: 10, exported: false }),
+		],
+		ruleFindings: [
+			{ file: "old.go", line: 5, rule: "mode-param", severity: "advisory", symbol: "existingHelper", message: "existing" },
+			{ file: "deploy.sh", line: 10, rule: "mode-param", severity: "advisory", symbol: "_run_step", message: "new bash helper" },
+			{ file: "deploy.sh", line: 18, rule: "wide-return-tuple", severity: "advisory", symbol: "_build_plan", message: "wide tuple" },
+		],
+	});
+	const modeDiff = diffReports(baseMode, curMode);
+	assert.equal(modeDiff.added_rule_findings.find(f => f.symbol === "_run_step")?.severity, "error");
+	assert.equal(scoreRuleFinding(modeDiff.added_rule_findings.find(f => f.rule === "wide-return-tuple")!), 85);
+});
+
+test("parallel-method-structs-and-adaptive-topology-rules", () => {
+	const base = report({
+		prodTypes: [{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] }],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 18, cognitive: 36, exported: true })],
+	});
+	const parallelAfter = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] },
+			{ file: "main.go", line: 30, name: "mainSourceScope", exported: false, fields: 5, methods: ["build", "recommend", "search"] },
+			{ file: "injected.go", line: 25, name: "injectedSourceScope", exported: false, fields: 5, methods: ["build", "recommend", "search"] },
+		],
+		functions: [
+			fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 6, cognitive: 8, exported: true }),
+			fn({ file: "main.go", name: "(*mainSourceScope).build", line: 40, cyclomatic: 3, cognitive: 4 }),
+			fn({ file: "injected.go", name: "(*injectedSourceScope).build", line: 35, cyclomatic: 3, cognitive: 4 }),
+		],
+		ruleFindings: [
+			{
+				file: "injected.go",
+				line: 25,
+				rule: "dup-code",
+				source: "astcheck:dup-code:similar-struct",
+				severity: "advisory",
+				symbol: "pair:mainSourceScope|injectedSourceScope",
+				message: "similar structs mainSourceScope and injectedSourceScope",
+			},
+		],
+	});
+	const delta = diffReports(base, parallelAfter);
+	const par = delta.added_rule_findings.find(f => f.rule === "parallel-method-structs");
+	assert.ok(par, "expected parallel-method-structs error");
+	assert.equal(par!.severity, "error");
+	assert.equal(scoreRuleFinding(par!), 91);
+	assert.equal(
+		delta.added_rule_findings.some(f => f.source?.endsWith(":similar-struct")),
+		false,
+		"parallel-method-structs should supersede redundant similar-struct on same pair",
+	);
+	assert.ok(guardViolations(base, parallelAfter, false).some(v => v.includes("[91%] parallel-method-structs")));
+
+	// Low-hotspot unit (<= 3 hotspots) adding 2 unexported structs + status bool triggers adaptive sprawl and two-phase-slice advisories.
+	const lowHotspotAfter = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] },
+			{ file: "validator.go", line: 20, name: "checkScope", exported: false, fields: 4, methods: ["run"] },
+			{ file: "validator.go", line: 50, name: "matchOutcome", exported: false, fields: 3, methods: [], statusFields: ["Found"] },
+		],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 7, cognitive: 10, exported: true })],
+	});
+	const lowDelta = diffReports(base, lowHotspotAfter);
+	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "new-struct-sprawl" && f.severity === "advisory"));
+	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "two-phase-slice" && f.symbol === "matchOutcome"));
+
+	// Reduced legacy func below 15/15 is silent; struct-field-bloat blocks >=+3 field growth on exported same-file domain structs while skipping unexported/Options/other-file types.
+	const bloatCheckBase = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] },
+			{ file: "main.go", line: 15, name: "SearchOptions", exported: true, fields: 4, methods: [] },
+			{ file: "main.go", line: 25, name: "scopeState", exported: false, fields: 3, methods: ["step"] },
+		],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 18, cognitive: 36, exported: true })],
+	});
+	const bloatCheckAfter = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 9, methods: ["Run"] },
+			{ file: "other.go", line: 5, name: "MainSearch", exported: true, fields: 12, methods: [] },
+			{ file: "main.go", line: 15, name: "SearchOptions", exported: true, fields: 10, methods: [] },
+			{ file: "main.go", line: 25, name: "scopeState", exported: false, fields: 9, methods: ["step"] },
+		],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 12, cognitive: 13, exported: true })],
+	});
+	const bloatDelta = diffReports(bloatCheckBase, bloatCheckAfter);
+	assert.equal(bloatDelta.added_rule_findings.some(f => f.rule === "residual-touched-hotspot"), false);
+	const bloatHits = bloatDelta.added_rule_findings.filter(f => f.rule === "struct-field-bloat");
+	assert.equal(bloatHits.length, 1);
+	assert.equal(bloatHits[0].file, "main.go");
+	assert.equal(bloatHits[0].symbol, "MainSearch");
+	assert.equal(bloatHits[0].severity, "error");
+	assert.equal(scoreRuleFinding(bloatHits[0]), 89);
+});
+
+test("stateful-rule-tension-precedence-resolver-rewrites-conflicting-prescriptions", () => {
+	const base = report({
+		prodTypes: [],
+		functions: [
+			fn({ file: "a.go", name: "BigEntry", line: 1, cyclomatic: 22, cognitive: 42, exported: true }),
+		],
+	});
+	const after = report({
+		prodTypes: [
+			{ file: "setup.go", line: 12, name: "sourceBuilder", exported: false, fields: 6, methods: ["build", "recommend"] },
+		],
+		functions: [
+			fn({ file: "a.go", name: "BigEntry", line: 1, cyclomatic: 12, cognitive: 18, exported: true }),
+			fn({ file: "b.go", name: "wideStep", line: 30, cyclomatic: 4, cognitive: 5, paramCount: 7, exported: false }),
+		],
+		ruleFindings: [
+			{
+				file: "b.go",
+				line: 30,
+				rule: "wide-return-tuple",
+				source: "astcheck:wide-return-tuple",
+				severity: "advisory",
+				symbol: "wideStep",
+				value: 4,
+				message: "unexported wideStep returns 4 positional values (3 non-error); prefer cohesive methods on a shared scope struct",
+			},
+		],
+	});
+	const tightTopology = {
+		baseHotspots: 5,
+		slicingBudget: { cycDelta: 17, cogDelta: -24, hotspotDelta: -1, hardMax: 18, softMax: 10 },
+	};
+	const violations = guardViolations(base, after, false, tightTopology);
+	assert.ok(
+		violations.some(v => v.includes("attach a cohesive method to shared sourceBuilder (setup.go:12)") && v.includes("do NOT mint a parallel per-file struct")),
+		`expected params>6 to point at existing sourceBuilder, got ${JSON.stringify(violations)}`,
+	);
+	const advisories = guardAdvisories(base, after, { topology: tightTopology });
+	assert.ok(
+		advisories.some(a => a.includes("wide-return-tuple") && a.includes("shared sourceBuilder (setup.go:12)")),
+		`expected wide-return-tuple to point at sourceBuilder, got ${JSON.stringify(advisories)}`,
+	);
+	assert.ok(
+		advisories.some(a => a.includes("[74%] residual-touched-hotspot") && a.includes("do NOT extract 1-caller leaf helpers")),
+		`expected tight-budget residual-touched-hotspot rewrite, got ${JSON.stringify(advisories)}`,
+	);
 });

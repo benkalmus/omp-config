@@ -1,9 +1,13 @@
 *.bak.*
+node_modules
 node_modules/
 .env
 /omp/.omp/agent/config.yml.lock
 # Telegram bridge token lives outside the repo; ignore a stray copy.
 omp/.config/omp-telegram/env
+.worktrees/
 /test/goal-watchdog-real/runs/
 /test/goal-watchdog-real/.cache/
+__pycache__/
 /test/tool-loop-guard-real/runs/
+.omp-quality.json
