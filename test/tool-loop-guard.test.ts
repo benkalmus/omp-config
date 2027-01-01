@@ -2,14 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import toolLoopGuard, {
+	ACTION_STREAK_LIMIT,
 	IDENTICAL_CALL_LIMIT,
 	MAX_LOOP_RECOVERIES,
 	MULTI_FILE_EDIT_STREAK_LIMIT,
+	OBSERVATION_WINDOW,
+	QWEN4_IDENTICAL_CALL_LIMIT,
+	QWEN4_UNCHANGED_RESULT_LIMIT,
 	READ_LINES_DISCOVERY_LIMIT,
 	READ_LINES_IMPL_LIMIT,
 	READ_STREAK_DISCOVERY_LIMIT,
 	READ_STREAK_IMPL_LIMIT,
 	RECOVERY_MARKER,
+	THINKING_LOOP_REPEAT_LIMIT,
 	UNCHANGED_RESULT_LIMIT,
 	UNVERIFIED_EDIT_STREAK_LIMIT,
 	createGuardState,
@@ -456,6 +461,135 @@ test("trip aborts the turn and sends an agent-attributed recovery message with t
 	assert.ok(h.sent[0]!.content.includes(RECOVERY_MARKER));
 	assert.match(h.sent[0]!.content, /please fix the task/);
 	assert.equal(h.notices[0]?.[1], "warning");
+});
+
+test("qwen4 profile lowers identical and unchanged thresholds", () => {
+	assert.equal(QWEN4_IDENTICAL_CALL_LIMIT, 3);
+	assert.equal(QWEN4_UNCHANGED_RESULT_LIMIT, 5);
+	const state = createGuardState("qwen4-unbound-llamacpp-parallel2");
+	const observation = {
+		toolName: "bash",
+		input: { command: "grep -n foo src/app.ts" },
+		content: [{ type: "text", text: "match" }],
+		isError: false,
+	};
+	for (let i = 1; i < QWEN4_IDENTICAL_CALL_LIMIT; i += 1) {
+		assert.equal(observeToolResult(state, observation).stop, false);
+	}
+	const decision = observeToolResult(state, observation);
+	assert.equal(decision.stop, true);
+	assert.match(decision.notice ?? "", /repeated the same call/);
+});
+
+test("action signature catches grep and rg variants before the identical window trips", () => {
+	const state = createGuardState("qwen4-unbound-llamacpp-parallel2");
+	const calls = [
+		{ toolName: "bash", input: { command: "grep -n foo src/app.ts" }, content: [{ type: "text", text: "grep output" }] },
+		{ toolName: "bash", input: { command: "rg foo src/app.ts" }, content: [{ type: "text", text: "rg output" }] },
+		{ toolName: "bash", input: { command: "rg -n foo src/app.ts" }, content: [{ type: "text", text: "rg second output" }] },
+	];
+	for (const call of calls.slice(0, ACTION_STREAK_LIMIT - 1)) {
+		assert.equal(observeToolResult(state, { ...call, isError: false }).stop, false);
+	}
+	const decision = observeToolResult(state, { ...calls[ACTION_STREAK_LIMIT - 1]!, isError: false });
+	assert.equal(decision.stop, true);
+	assert.match(decision.notice ?? "", /same action/);
+});
+
+test("action streaks decay after a long gap", () => {
+	const state = createGuardState("qwen4-unbound-llamacpp-parallel2");
+	const grep = {
+		toolName: "bash",
+		input: { command: "grep -n foo src/app.ts" },
+		content: [{ type: "text", text: "match" }],
+		isError: false,
+	};
+	for (let round = 0; round < 3; round += 1) {
+		assert.equal(observeToolResult(state, grep).stop, false);
+		for (let i = 0; i < OBSERVATION_WINDOW; i += 1) {
+			observeToolResult(state, {
+				toolName: "read",
+				input: { path: `filler-${round}-${i}.go` },
+				content: [{ type: "text", text: `filler-${round}-${i}` }],
+				isError: false,
+			});
+		}
+	}
+});
+
+test("per-signature counters catch a long rotation outside the observation window", () => {
+	const state = createGuardState("qwen4-unbound-llamacpp-parallel2");
+	let last;
+	for (let round = 0; round < 4 && !last?.stop; round += 1) {
+		for (let i = 0; i < 7; i += 1) {
+			last = observeToolResult(state, {
+				toolName: "bash",
+				input: { command: `grep -n pattern-${i} src/app.ts` },
+				content: [{ type: "text", text: `result-${i}-${round}` }],
+				isError: false,
+			});
+			if (last.stop) break;
+		}
+	}
+	assert.equal(last?.stop, true);
+	assert.match(last?.notice ?? "", /same action/);
+});
+
+test("recovery counter resets after distinct file edit progress", async () => {
+	assert.equal(MAX_LOOP_RECOVERIES, 3);
+	const h = createHook("recover and continue");
+	const onToolResult = h.handlers.get("tool_result") as Handler;
+	const input = { command: "cat note.txt", i: "checking" };
+	const event: ToolResultEvent = { toolName: "bash", input, content: noteResult, isError: false };
+
+	for (let cycle = 0; cycle < MAX_LOOP_RECOVERIES; cycle += 1) {
+		for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
+			await onToolResult(event, h.ctx);
+		}
+		await h.runTimers();
+		assert.equal(h.sent.length, cycle + 1);
+		await onToolResult(
+			{ toolName: "edit", input: { path: "src/app.ts", content: `progress-${cycle}` }, content: [{ type: "text", text: "ok" }], isError: false },
+			h.ctx,
+		);
+	}
+	assert.equal(h.aborted.length, MAX_LOOP_RECOVERIES);
+});
+
+test("recovery message names the repeated call and requires a next action", async () => {
+	const h = createHook("fix the broken parser");
+	const onToolResult = h.handlers.get("tool_result") as Handler;
+	const input = { command: "grep -n missing src/app.ts" };
+	const event: ToolResultEvent = { toolName: "bash", input, content: [{ type: "text", text: "no matches" }], isError: false };
+
+	for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
+		await onToolResult(event, h.ctx);
+	}
+	await h.runTimers();
+
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /grep -n missing src\/app\.ts/);
+	assert.match(h.sent[0]!.content, /Do not call/);
+	assert.match(h.sent[0]!.content, /next action/i);
+});
+
+test("thinking loop recovery aborts and sends an explicit instruction", async () => {
+	const h = createHook("fix the parser");
+	const onAssistant = h.handlers.get("assistant_message") as Handler | undefined;
+	assert.ok(onAssistant, "assistant_message handler is registered");
+	const repeated = Array.from({ length: THINKING_LOOP_REPEAT_LIMIT + 1 }, () => "OK. Let me write.").join("\n");
+	await onAssistant(
+		{ type: "assistant_message", message: { role: "assistant", content: [{ type: "thinking", thinking: repeated }] } },
+		h.ctx,
+	);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.equal(h.sent[0]!.attribution, "agent");
+	assert.match(h.sent[0]!.content, /Thinking loop detected/);
+	assert.match(h.sent[0]!.content, /Close the thinking loop/);
+	assert.doesNotMatch(h.sent[0]!.content, /Do not call that tool/);
+	assert.match(h.sent[0]!.content, /fix the parser/);
 });
 
 test("block stays set across interleaved different tool calls and drifting arguments", async () => {

@@ -96,10 +96,12 @@ export function resolveDefaultModelDir(configuredDir?: string): string {
 	if (configuredDir?.trim()) return resolve(configuredDir.trim());
 	const envDir = process.env.OMP_ADJUDICATOR_MODEL_DIR?.trim();
 	if (envDir) return resolve(envDir);
-	const cacheDir = join(homedir(), ".cache", "omp", "adjudicator");
-	if (existsSync(join(cacheDir, "adjudicator_int8.onnx"))) return cacheDir;
+	// The bundled model is versioned with the manifest, so it wins over a cache copy
+	// left by an older `make install-adjudicator`; otherwise an upgraded model is shadowed.
 	const bundled = resolveBundledModelDir();
 	if (bundled) return bundled;
+	const cacheDir = join(homedir(), ".cache", "omp", "adjudicator");
+	if (existsSync(join(cacheDir, "adjudicator_int8.onnx"))) return cacheDir;
 	const scratchModel = join(tmpdir(), "omp-adjudicator-model");
 	return existsSync(join(scratchModel, "adjudicator_int8.onnx")) ? scratchModel : cacheDir;
 }

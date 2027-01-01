@@ -420,6 +420,24 @@ test("adjudicator-blank-span-keeps-finding-and-logs-skip", async () => {
 	}
 });
 
+test("adjudicator-default-model-dir-prefers-bundled-over-cache", () => {
+	const origHome = process.env.HOME;
+	const fakeHome = mkdtempSync(join(tmpdir(), "adj-home-"));
+	try {
+		const cacheDir = join(fakeHome, ".cache", "omp", "adjudicator");
+		mkdirSync(cacheDir, { recursive: true });
+		writeFileSync(join(cacheDir, "adjudicator_int8.onnx"), "stale v1 copy");
+		process.env.HOME = fakeHome;
+		const bundled = resolveBundledModelDir();
+		assert.ok(bundled, "expected a bundled tools/adjudicator/model directory");
+		assert.equal(resolveDefaultModelDir(), bundled);
+	} finally {
+		if (origHome === undefined) delete process.env.HOME;
+		else process.env.HOME = origHome;
+		rmSync(fakeHome, { recursive: true, force: true });
+	}
+});
+
 const liveSkipReason = adjudicatorUnavailableReason(defaultAdjudicatorConfig()) ?? false;
 
 test("adjudicator-live-int8-onnx-worker-roundtrip", { skip: liveSkipReason }, async () => {

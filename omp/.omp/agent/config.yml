@@ -15,6 +15,7 @@ ask:
 tui:
   screen: fullscreen
   mouse: true
+  exitTranscript: false
 task:
   structured: true
   enableLsp: true
@@ -119,7 +120,7 @@ mnemopi:
   llmMode: smol
   scoping: per-project-tagged
 power:
-  sleepPrevention: off
+  sleepPrevention: idle
 modelPresets:
   deepseek:
     modelRoles:
