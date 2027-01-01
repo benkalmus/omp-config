@@ -12,6 +12,7 @@ export const READ_LINES_IMPL_LIMIT = 1800;
 export const UNVERIFIED_EDIT_STREAK_LIMIT = 16;
 export const MULTI_FILE_EDIT_STREAK_LIMIT = 12;
 export const UNTESTED_MULTI_FILE_CALL_LIMIT = 22;
+export const POST_GREEN_COMMIT_MIN_CALLS = 25;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
@@ -21,8 +22,11 @@ const CODE_FILE_EXT_RE = /\.(?:go|py|tsx?|jsx?|mjs|cjs|rs)$/i;
 const EDIT_OPEN_PREFIX = "@" + "@:open ";
 const VERIFY_CMD_RE =
 	/\b(?:go\s+(?:build|test|vet)|pytest|pyright|ruff|mypy|tsc|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:build|test|check|lint|typecheck))|cargo\s+(?:check|build|test)|make\s+(?:test|check|build|lint))\b/;
-const TEST_OR_COMMIT_CMD_RE =
-	/\b(?:go\s+test|pytest|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+test)|cargo\s+test|make\s+test|git\s+(?:-C\s+\S+\s+)*commit)\b/;
+const COMMIT_CMD_RE = /\b(?:git\s+(?:-C\s+\S+\s+)*commit\b|commit\.draft\s*\(|\.\s*commit\s*\()/;
+const TEST_SUITE_CMD_RE =
+	/\b(?:go\s+test|pytest|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+test)|cargo\s+test|make\s+test)\b/;
+const COMPILE_ONLY_TEST_RE = /-run\s+['"]?\^\$['"]?/;
+const TEST_FAIL_OUTPUT_RE = /(?:^|\n)\s*(?:---\s*FAIL:|FAIL\s+\S+|FAILED\b)/;
 const READONLY_TOOLS = new Set(["read", "grep", "glob", "find", "lsp", "ast_grep"]);
 const READONLY_BASH_CMDS = new Set([
 	"find", "fd", "rg", "grep", "ls", "ag", "ack",
@@ -113,8 +117,30 @@ function resetReadStreak(state: GuardState): void {
 	state.readLinesSinceNudge = 0;
 }
 
-const callsSinceTestByState = new WeakMap<GuardState, number>();
-const cumulativeEditedByState = new WeakMap<GuardState, Set<string>>();
+interface DriftTracker {
+	totalCalls: number;
+	callsSinceTest: number;
+	editedFiles: Set<string>;
+	hasCommitted: boolean;
+	postGreenNudged: boolean;
+}
+
+const driftByState = new WeakMap<GuardState, DriftTracker>();
+
+function getDriftTracker(state: GuardState): DriftTracker {
+	let tracker = driftByState.get(state);
+	if (!tracker) {
+		tracker = {
+			totalCalls: 0,
+			callsSinceTest: 0,
+			editedFiles: new Set(),
+			hasCommitted: false,
+			postGreenNudged: false,
+		};
+		driftByState.set(state, tracker);
+	}
+	return tracker;
+}
 
 function resetRunState(state: GuardState): void {
 	state.window = [];
@@ -126,8 +152,13 @@ function resetRunState(state: GuardState): void {
 	state.hasEdited = false;
 	state.editStreak = 0;
 	state.editedFiles.clear();
-	callsSinceTestByState.set(state, 0);
-	cumulativeEditedByState.set(state, new Set());
+	driftByState.set(state, {
+		totalCalls: 0,
+		callsSinceTest: 0,
+		editedFiles: new Set(),
+		hasCommitted: false,
+		postGreenNudged: false,
+	});
 }
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
@@ -284,30 +315,52 @@ function matchesToolCommand(toolName: string, input: unknown, pattern: RegExp): 
 	return typeof input.code === "string" && pattern.test(input.code);
 }
 
-function recordCumulativeEdits(state: GuardState, observation: ToolObservation): Set<string> {
-	let files = cumulativeEditedByState.get(state);
-	if (!files) {
-		files = new Set<string>();
-		cumulativeEditedByState.set(state, files);
-	}
-	if (!observation.isError && MUTATING_FILE_TOOLS[observation.toolName]) {
-		for (const p of editedCodePathsOf(observation.input)) files.add(p);
-	}
-	return files;
+function isGreenTestSuiteRun(observation: ToolObservation, normalized: string): boolean {
+	if (observation.isError || TEST_FAIL_OUTPUT_RE.test(normalized)) return false;
+	return !matchesToolCommand(observation.toolName, observation.input, COMPILE_ONLY_TEST_RE);
 }
 
-function updateUntestedMultiFileDrift(state: GuardState, observation: ToolObservation): string | undefined {
-	const cumulativeFiles = recordCumulativeEdits(state, observation);
+function recordDriftObservation(tracker: DriftTracker, observation: ToolObservation): void {
+	tracker.totalCalls += 1;
+	if (!observation.isError && MUTATING_FILE_TOOLS[observation.toolName]) {
+		for (const p of editedCodePathsOf(observation.input)) tracker.editedFiles.add(p);
+	}
+}
+
+function evaluatePostGreenCommitNudge(
+	tracker: DriftTracker,
+	observation: ToolObservation,
+	normalized: string,
+): string | undefined {
+	tracker.callsSinceTest = 0;
+	const eligible = !tracker.hasCommitted && !tracker.postGreenNudged && tracker.editedFiles.size >= 3;
+	if (!eligible || tracker.totalCalls < POST_GREEN_COMMIT_MIN_CALLS) return undefined;
+	if (!isGreenTestSuiteRun(observation, normalized)) return undefined;
+	tracker.postGreenNudged = true;
+	return `${GUARD_TAG} Test suite passed across ${tracker.editedFiles.size} edited files with 0 commits recorded yet. Lock in this verified green state with one atomic commit now once build/vet and [astcheck-guard] FIX items are clear — do not keep polishing uncommitted (if you refine further afterward, re-verify and git commit --amend --no-edit).`;
+}
+
+function updateUntestedMultiFileDrift(
+	state: GuardState,
+	observation: ToolObservation,
+	normalized: string,
+): string | undefined {
+	const tracker = getDriftTracker(state);
+	recordDriftObservation(tracker, observation);
 	if (!state.hasEdited) return undefined;
-	if (matchesToolCommand(observation.toolName, observation.input, TEST_OR_COMMIT_CMD_RE)) {
-		callsSinceTestByState.set(state, 0);
+	if (matchesToolCommand(observation.toolName, observation.input, COMMIT_CMD_RE)) {
+		tracker.callsSinceTest = 0;
+		if (!observation.isError && !normalized.includes("[quality-gate] Blocked")) tracker.hasCommitted = true;
 		return undefined;
 	}
-	const next = (callsSinceTestByState.get(state) ?? 0) + 1;
-	callsSinceTestByState.set(state, next);
-	if (cumulativeFiles.size < 3 || next < UNTESTED_MULTI_FILE_CALL_LIMIT) return undefined;
-	callsSinceTestByState.set(state, 0);
-	return `${GUARD_TAG} You have run ${next} tool calls across ${cumulativeFiles.size} edited files without running tests or committing. Run your scoped test suite and verification gate now, then commit your clean slice instead of expanding scope across unrelated packages.`;
+	if (matchesToolCommand(observation.toolName, observation.input, TEST_SUITE_CMD_RE)) {
+		return evaluatePostGreenCommitNudge(tracker, observation, normalized);
+	}
+	tracker.callsSinceTest += 1;
+	if (tracker.editedFiles.size < 3 || tracker.callsSinceTest < UNTESTED_MULTI_FILE_CALL_LIMIT) return undefined;
+	const count = tracker.callsSinceTest;
+	tracker.callsSinceTest = 0;
+	return `${GUARD_TAG} You have run ${count} tool calls across ${tracker.editedFiles.size} edited files without running tests or committing. Run your scoped test suite and verification gate now, then commit your clean slice instead of expanding scope across unrelated packages.`;
 }
 
 function updateEditStreak(state: GuardState, observation: ToolObservation): string | undefined {
@@ -455,7 +508,7 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	}
 	const readNudge = updateReadStreak(state, observation, normalized);
 	const editNudge = updateEditStreak(state, observation);
-	const driftNudge = updateUntestedMultiFileDrift(state, observation);
+	const driftNudge = updateUntestedMultiFileDrift(state, observation, normalized);
 	const nudge = readNudge ?? editNudge ?? driftNudge;
 	return nudge ? { stop: false, nudge } : loop;
 }

@@ -1026,13 +1026,29 @@ test("untested-multi-file-drift-nudges-even-after-go-build-and-resets-on-go-test
 	}
 	assert.equal(sawNudge, true, "expected untested multi-file drift nudge across interleaved go build + read + edit");
 
-	const afterTest = observeToolResult(state, {
+	const afterFailingTest = observeToolResult(state, {
 		toolName: "bash",
 		input: { command: "go test -race ./pkg/..." },
-		content: [{ type: "text", text: "ok pkg" }],
+		content: [{ type: "text", text: "--- FAIL: TestRun (0.01s)" }],
 		isError: false,
 	});
-	assert.equal(afterTest.nudge, undefined);
+	assert.equal(afterFailingTest.nudge, undefined, "failing test output must not fire post-green commit nudge");
+
+	const afterGreenTest = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test -race ./pkg/..." },
+		content: [{ type: "text", text: "ok pkg 0.12s" }],
+		isError: false,
+	});
+	assert.match(afterGreenTest.nudge ?? "", /Test suite passed across 3 edited files with 0 commits recorded yet/);
+
+	const secondGreenTest = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test ./pkg/..." },
+		content: [{ type: "text", text: "ok pkg 0.05s" }],
+		isError: false,
+	});
+	assert.equal(secondGreenTest.nudge, undefined, "post-green commit nudge must fire at most once");
 });
 
 test("headless-main-blocks-writing-task-subagents-while-allowing-readonly-subagents-and-ui-sessions", async () => {
