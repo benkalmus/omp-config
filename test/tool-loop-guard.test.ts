@@ -14,6 +14,8 @@ import toolLoopGuard, {
 	READ_STREAK_DISCOVERY_LIMIT,
 	READ_STREAK_IMPL_LIMIT,
 	RECOVERY_MARKER,
+	SEQUENCE_MAX_LENGTH,
+	SEQUENCE_REPEAT_LIMIT,
 	THINKING_LOOP_REPEAT_LIMIT,
 	UNCHANGED_RESULT_LIMIT,
 	UNVERIFIED_EDIT_STREAK_LIMIT,
@@ -177,13 +179,13 @@ test("intent text does not hide identical calls", () => {
 	assert.match(decision.notice ?? "", /repeated the same call/);
 });
 
-test("different commands with the same empty result stop at UNCHANGED_RESULT_LIMIT", () => {
+test("different reads with the same empty result stop at UNCHANGED_RESULT_LIMIT", () => {
 	const state = createGuardState();
 
 	for (let index = 1; index < UNCHANGED_RESULT_LIMIT; index += 1) {
 		const decision = observeToolResult(state, {
 			toolName: "bash",
-			input: { command: `find /tmp -name '*qwen*' -grep-v-${index}` },
+			input: { command: `cat missing-${index}` },
 			content: emptyResult,
 			isError: false,
 		});
@@ -192,7 +194,7 @@ test("different commands with the same empty result stop at UNCHANGED_RESULT_LIM
 
 	const decision = observeToolResult(state, {
 		toolName: "bash",
-		input: { command: `find /tmp -name '*qwen*' -grep-v-${UNCHANGED_RESULT_LIMIT}` },
+		input: { command: `cat missing-${UNCHANGED_RESULT_LIMIT}` },
 		content: emptyResult,
 		isError: false,
 	});
@@ -207,7 +209,7 @@ test("alternating tools with the same result stop at UNCHANGED_RESULT_LIMIT", ()
 	for (let index = 1; index < UNCHANGED_RESULT_LIMIT; index += 1) {
 		const decision = observeToolResult(state, {
 			toolName: index % 2 === 1 ? "bash" : "read",
-			input: index % 2 === 1 ? { command: `cat note.txt # ${index}` } : { path: "note.txt" },
+			input: index % 2 === 1 ? { command: "cat a.txt" } : { path: "b.txt" },
 			content: noteResult,
 			isError: false,
 		});
@@ -216,7 +218,7 @@ test("alternating tools with the same result stop at UNCHANGED_RESULT_LIMIT", ()
 
 	const decision = observeToolResult(state, {
 		toolName: "bash",
-		input: { command: "cat note.txt # final" },
+		input: { command: "cat a.txt # final" },
 		content: noteResult,
 		isError: false,
 	});
@@ -231,7 +233,7 @@ test("drifting arguments with the same result stop at UNCHANGED_RESULT_LIMIT", (
 	for (let index = 1; index < UNCHANGED_RESULT_LIMIT; index += 1) {
 		const decision = observeToolResult(state, {
 			toolName: "bash",
-			input: { command: `cat note.txt # pass ${index}`, i: `pass ${index}` },
+			input: { command: `cat note.txt # pass-${index}`, i: `pass ${index}` },
 			content: noteResult,
 			isError: false,
 		});
@@ -240,7 +242,7 @@ test("drifting arguments with the same result stop at UNCHANGED_RESULT_LIMIT", (
 
 	const decision = observeToolResult(state, {
 		toolName: "bash",
-		input: { command: `cat note.txt # pass ${UNCHANGED_RESULT_LIMIT}`, i: "last pass" },
+		input: { command: `cat note.txt # pass-${UNCHANGED_RESULT_LIMIT}`, i: "last pass" },
 		content: noteResult,
 		isError: false,
 	});
@@ -249,16 +251,17 @@ test("drifting arguments with the same result stop at UNCHANGED_RESULT_LIMIT", (
 	assert.match(decision.notice ?? "", new RegExp(`same result ${UNCHANGED_RESULT_LIMIT} times`));
 });
 
-test("a repeating cycle of distinct tool calls stops at IDENTICAL_CALL_LIMIT", () => {
+test("a repeating cycle of distinct tool calls trips the sequence detector", () => {
 	const state = createGuardState();
 	const cycle = [
 		{ toolName: "bash", input: { command: "cat a" }, text: "a" },
-		{ toolName: "bash", input: { command: "cat b" }, text: "b" },
-		{ toolName: "read", input: { path: "a" }, text: "a-read" },
-		{ toolName: "read", input: { path: "b" }, text: "b-read" },
+		{ toolName: "bash", input: { command: "head b" }, text: "b" },
+		{ toolName: "bash", input: { command: "grep c" }, text: "c" },
+		{ toolName: "bash", input: { command: "find d" }, text: "d" },
 	];
+	const total = cycle.length * SEQUENCE_REPEAT_LIMIT;
 
-	for (let step = 0; step < (IDENTICAL_CALL_LIMIT - 1) * cycle.length; step += 1) {
+	for (let step = 0; step < total - 1; step += 1) {
 		const entry = cycle[step % cycle.length]!;
 		const decision = observeToolResult(state, {
 			toolName: entry.toolName,
@@ -268,7 +271,7 @@ test("a repeating cycle of distinct tool calls stops at IDENTICAL_CALL_LIMIT", (
 		});
 		assert.equal(decision.stop, false);
 	}
-	const entry = cycle[0]!;
+	const entry = cycle[(total - 1) % cycle.length]!;
 	const decision = observeToolResult(state, {
 		toolName: entry.toolName,
 		input: entry.input,
@@ -277,7 +280,90 @@ test("a repeating cycle of distinct tool calls stops at IDENTICAL_CALL_LIMIT", (
 	});
 
 	assert.equal(decision.stop, true);
-	assert.match(decision.notice ?? "", /repeated the same call/);
+	assert.match(decision.notice ?? "", /sequence/);
+});
+
+test("alternating distinct calls trip the sequence detector", () => {
+	const state = createGuardState();
+	const cycle = [
+		{ toolName: "read", input: { path: "a.ts" }, text: "same a" },
+		{ toolName: "read", input: { path: "b.ts" }, text: "same b" },
+	];
+
+	for (let step = 0; step < cycle.length * SEQUENCE_REPEAT_LIMIT; step += 1) {
+		const entry = cycle[step % cycle.length]!;
+		const decision = observeToolResult(state, {
+			toolName: entry.toolName,
+			input: entry.input,
+			content: [{ type: "text", text: entry.text }],
+			isError: false,
+		});
+		if (step < cycle.length * SEQUENCE_REPEAT_LIMIT - 1) assert.equal(decision.stop, false);
+		else {
+			assert.equal(decision.stop, true);
+			assert.match(decision.notice ?? "", /sequence/);
+		}
+	}
+});
+
+test("a three-call sequence trips after three cycles", () => {
+	const state = createGuardState();
+	const cycle = [
+		{ toolName: "read", input: { path: "a.ts" }, text: "same a" },
+		{ toolName: "read", input: { path: "b.ts" }, text: "same b" },
+		{ toolName: "read", input: { path: "c.ts" }, text: "same c" },
+	];
+	let decision;
+	for (let step = 0; step < cycle.length * SEQUENCE_REPEAT_LIMIT; step += 1) {
+		const entry = cycle[step % cycle.length]!;
+		decision = observeToolResult(state, {
+			toolName: entry.toolName,
+			input: entry.input,
+			content: [{ type: "text", text: entry.text }],
+			isError: false,
+		});
+	}
+	assert.equal(decision?.stop, true);
+	assert.match(decision?.notice ?? "", /sequence/);
+});
+
+test("a six-call sequence trips after three cycles", () => {
+	const state = createGuardState();
+	const cycle = Array.from({ length: SEQUENCE_MAX_LENGTH }, (_, index) => ({
+		toolName: "read",
+		input: { path: `file-${index}.ts` },
+		text: `same ${index}`,
+	}));
+	let decision;
+	for (let step = 0; step < cycle.length * SEQUENCE_REPEAT_LIMIT; step += 1) {
+		const entry = cycle[step % cycle.length]!;
+		decision = observeToolResult(state, {
+			toolName: entry.toolName,
+			input: entry.input,
+			content: [{ type: "text", text: entry.text }],
+			isError: false,
+		});
+	}
+	assert.equal(decision?.stop, true);
+	assert.match(decision?.notice ?? "", /sequence/);
+});
+
+test("a partial sequence does not trip", () => {
+	const state = createGuardState();
+	const cycle = [
+		{ toolName: "read", input: { path: "a.ts" }, text: "same a" },
+		{ toolName: "read", input: { path: "b.ts" }, text: "same b" },
+	];
+	for (let step = 0; step < cycle.length * (SEQUENCE_REPEAT_LIMIT - 1); step += 1) {
+		const entry = cycle[step % cycle.length]!;
+		const decision = observeToolResult(state, {
+			toolName: entry.toolName,
+			input: entry.input,
+			content: [{ type: "text", text: entry.text }],
+			isError: false,
+		});
+		assert.equal(decision.stop, false);
+	}
 });
 
 test("input key order does not hide identical calls", () => {
@@ -479,6 +565,29 @@ test("qwen4 profile lowers identical and unchanged thresholds", () => {
 	const decision = observeToolResult(state, observation);
 	assert.equal(decision.stop, true);
 	assert.match(decision.notice ?? "", /repeated the same call/);
+});
+
+test("action signature trips when variants share one result", () => {
+	const state = createGuardState("qwen4-unbound-llamacpp-parallel2");
+	const content = [{ type: "text", text: "same match" }];
+	const commands = ["grep -n foo src/app.ts", "rg foo src/app.ts", "rg -n foo src/app.ts"];
+	for (const command of commands.slice(0, ACTION_STREAK_LIMIT - 1)) {
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: { command },
+			content,
+			isError: false,
+		});
+		assert.equal(decision.stop, false);
+	}
+	const decision = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: commands[ACTION_STREAK_LIMIT - 1]! },
+		content,
+		isError: false,
+	});
+	assert.equal(decision.stop, true);
+	assert.match(decision.notice ?? "", /same action/);
 });
 
 test("action signature catches grep and rg variants before the identical window trips", () => {
@@ -689,7 +798,7 @@ test("block stays set across interleaved different tool calls and drifting argum
 		await onToolResult(
 			{
 				toolName: "bash",
-				input: { command: `cat note.txt # pass ${index}`, i: `pass ${index}` },
+				input: { command: `cat note.txt # pass-${index}`, i: `pass ${index}` },
 				content: noteResult,
 				isError: false,
 			},
@@ -703,7 +812,7 @@ test("block stays set across interleaved different tool calls and drifting argum
 	assert.equal(other, undefined);
 
 	const blocked = (await onToolCall(
-		{ toolName: "bash", input: { command: "cat note.txt # pass 999", i: "different intent" } },
+		{ toolName: "bash", input: { command: "cat note.txt # pass-999", i: "different intent" } },
 		h.ctx,
 	)) as HookResult;
 	assert.equal(blocked.block, true);
@@ -839,16 +948,20 @@ test("distinct edit and go build cycles do not trip IDENTICAL_CALL_LIMIT", () =>
 	}
 });
 
-test("alternating A/B/A/B edits still trip IDENTICAL_CALL_LIMIT", () => {
+test("alternating A/B/A/B edits trip the sequence detector", () => {
 	const state = createGuardState();
 	const editA = { toolName: "edit", input: { input: "open a.go\nfind x\nrep y" }, content: [{ type: "text", text: "ok" }], isError: false };
 	const editB = { toolName: "edit", input: { input: "open a.go\nfind y\nrep x" }, content: [{ type: "text", text: "ok" }], isError: false };
 
-	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
+	for (let i = 1; i < SEQUENCE_REPEAT_LIMIT; i += 1) {
 		assert.equal(observeToolResult(state, editA).stop, false);
 		assert.equal(observeToolResult(state, editB).stop, false);
 	}
-	assert.equal(observeToolResult(state, editA).stop, true);
+	const beforeTrip = observeToolResult(state, editA);
+	assert.equal(beforeTrip.stop, false);
+	const decision = observeToolResult(state, editB);
+	assert.equal(decision.stop, true);
+	assert.match(decision.notice ?? "", /sequence/);
 });
 
 test("repeated failing edits with distinct arguments trip UNCHANGED_RESULT_LIMIT", () => {
@@ -1194,7 +1307,7 @@ test("iter26-readonly-analyzer-and-which-commands-preserve-read-streak", () => {
 		"shcheck -dir scripts",
 	];
 	for (let i = 0; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
-		const cmd = cmds[i % cmds.length];
+		const cmd = `${cmds[i % cmds.length]} # pass-${i}`;
 		const res = observeToolResult(state, {
 			toolName: "bash",
 			input: { command: cmd },

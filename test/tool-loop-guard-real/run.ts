@@ -22,6 +22,7 @@ type Scenario =
 	| "interleaved"
 	| "recover"
 	| "runaway"
+	| "sequence"
 	| "silent-drift"
 	| "subagent";
 
@@ -211,6 +212,7 @@ completion:
 	writeFileSync(join(agentDir, "models.yml"), models);
 	writeFileSync(join(agentDir, "config.yml"), `${config}task:\n  structured: false\n`);
 	writeFileSync(join(cwd, "note.txt"), `${FIXTURE}\n`);
+	for (const name of ["a", "b", "c", "d"]) writeFileSync(join(cwd, `${name}.txt`), `result-${name}\n`);
 	return { agentDir, sessionsDir, cwd };
 }
 
@@ -287,6 +289,41 @@ function alternatingReply(call: number): ScriptedReply {
 	return { kind: "text", text: "done" };
 }
 
+function sequenceReply(call: number): ScriptedReply {
+	if (call > 12) return { kind: "text", text: "done" };
+	switch ((call - 1) % 4) {
+		case 0:
+			return { kind: "tool", name: "bash", arguments: { command: "cat a.txt", i: "reading a" } };
+		case 1:
+			return { kind: "tool", name: "read", arguments: { path: "b.txt" } };
+		case 2:
+			return { kind: "tool", name: "bash", arguments: { command: "grep 'result-c' c.txt", i: "reading c" } };
+		default:
+			return { kind: "tool", name: "bash", arguments: { command: "find . -name d.txt", i: "finding d" } };
+	}
+}
+
+function silentDriftReply(call: number): ScriptedReply {
+	return call <= 20 ? silentPipeline(call) : { kind: "text", text: "done" };
+}
+
+function argDriftReply(call: number): ScriptedReply {
+	return call <= 14 ? loopBash(`checking pass ${call}`, call) : { kind: "text", text: "done" };
+}
+
+function recoverReply(call: number): ScriptedReply {
+	return call <= 12 ? loopBash("reading note") : { kind: "text", text: "done" };
+}
+
+const SCENARIO_REPLIES: Partial<Record<Scenario, (call: number) => ScriptedReply>> = {
+	"silent-drift": silentDriftReply,
+	interleaved: interleavedReply,
+	"arg-drift": argDriftReply,
+	alternating: alternatingReply,
+	sequence: sequenceReply,
+	recover: recoverReply,
+};
+
 function scriptedReply(
 	scenario: Scenario,
 	state: ScriptState,
@@ -295,19 +332,8 @@ function scriptedReply(
 ): ScriptedReply {
 	if (scenario === "subagent") return subagentReply(state, sawRecovery, isChild);
 	if (sawRecovery && scenario !== "runaway") return { kind: "text", text: "done" };
-	const call = state.calls;
-	if (scenario === "silent-drift") return call <= 20 ? silentPipeline(call) : { kind: "text", text: "done" };
-	if (scenario === "interleaved") return interleavedReply(call);
-	if (scenario === "arg-drift") {
-		if (call <= 14) return loopBash(`checking pass ${call}`, call);
-		return { kind: "text", text: "done" };
-	}
-	if (scenario === "alternating") return alternatingReply(call);
-	if (scenario === "recover") {
-		if (call <= 12) return loopBash("reading note");
-		return { kind: "text", text: "done" };
-	}
-	return loopBash("reading note");
+	const reply = SCENARIO_REPLIES[scenario];
+	return reply === undefined ? loopBash("reading note") : reply(state.calls);
 }
 
 async function startScriptedServer(runDir: string, scenario: Scenario): Promise<ScriptedServerHandle> {
@@ -586,6 +612,7 @@ const REPRODUCED_FIXTURE_THRESHOLDS: Partial<Record<Scenario, number>> = {
 	interleaved: 8,
 	"arg-drift": 10,
 	alternating: 12,
+	sequence: 12,
 	"silent-drift": 8,
 };
 
@@ -703,7 +730,7 @@ async function main(): Promise<void> {
 		},
 	});
 	const scenario = values.scenario as Scenario;
-	if (!["arg-drift", "alternating", "interleaved", "recover", "runaway", "silent-drift", "subagent"].includes(scenario)) {
+	if (!["arg-drift", "alternating", "interleaved", "recover", "runaway", "sequence", "silent-drift", "subagent"].includes(scenario)) {
 		throw new Error(`Unknown scenario: ${scenario}`);
 	}
 	const runDir = createRunDir(values.out as string | undefined, scenario);

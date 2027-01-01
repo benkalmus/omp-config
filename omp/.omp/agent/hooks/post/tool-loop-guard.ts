@@ -6,6 +6,8 @@ export const UNCHANGED_RESULT_LIMIT = 6;
 export const QWEN4_IDENTICAL_CALL_LIMIT = 3;
 export const QWEN4_UNCHANGED_RESULT_LIMIT = 5;
 export const ACTION_STREAK_LIMIT = 3;
+export const SEQUENCE_REPEAT_LIMIT = 3;
+export const SEQUENCE_MAX_LENGTH = 6;
 export const MAX_LOOP_RECOVERIES = 8;
 export const THINKING_LOOP_REPEAT_LIMIT = 4;
 export const OBSERVATION_WINDOW = 20;
@@ -649,15 +651,15 @@ function countsTowardResult(entry: Observation, window: Observation[], resultHas
 function detectActionLoop(
 	state: GuardState,
 	entry: Observation,
-	sameResult: Observation[],
+	sameCall: Observation[],
 ): GuardDecision | undefined {
 	if (entry.actionKey === "") return undefined;
 	const recent = state.window.slice(0, -1).some(other => other.actionKey === entry.actionKey);
 	const count = recent ? (state.actionStreaks.get(entry.actionKey) ?? 0) + 1 : 1;
 	state.actionStreaks.set(entry.actionKey, count);
-	// Identical results are handled by the unchanged-result threshold; the action
-	// threshold is for semantic variants such as grep -> rg on the same target.
-	if (count < ACTION_STREAK_LIMIT || sameResult.length >= 2) return undefined;
+	// The identical-call threshold owns exact repeats; the action threshold owns
+	// semantic variants such as grep -> rg, even when their output matches.
+	if (count < ACTION_STREAK_LIMIT || sameCall.length > 1) return undefined;
 	const repeated = state.window.filter(other => other.actionKey === entry.actionKey);
 	return trip(
 		state,
@@ -704,7 +706,45 @@ function detectLoop(state: GuardState, entry: Observation): GuardDecision {
 			entry.resultHash,
 		);
 	}
-	return detectActionLoop(state, entry, sameResult) ?? detectEffectLoop(state, entry) ?? { stop: false };
+	return (
+		detectActionLoop(state, entry, sameCall) ??
+		detectEffectLoop(state, entry) ??
+		detectSequenceLoop(state) ??
+		{ stop: false }
+	);
+}
+
+function sequenceKeyOf(entry: Observation): string {
+	return entry.actionKey || entry.callKey;
+}
+
+function isRepeatedSequence(recent: Observation[], keys: string[], length: number): boolean {
+	for (let block = 1; block < SEQUENCE_REPEAT_LIMIT; block += 1) {
+		for (let offset = 0; offset < length; offset += 1) {
+			if (sequenceKeyOf(recent[block * length + offset]!) !== keys[offset]!) return false;
+		}
+	}
+	return true;
+}
+
+function detectSequenceLoop(state: GuardState): GuardDecision | undefined {
+	for (let length = 2; length <= SEQUENCE_MAX_LENGTH; length += 1) {
+		const span = length * SEQUENCE_REPEAT_LIMIT;
+		if (state.window.length < span) continue;
+		const recent = state.window.slice(-span);
+		const keys = recent.slice(0, length).map(sequenceKeyOf);
+		if (new Set(keys).size < 2) continue;
+		if (!isRepeatedSequence(recent, keys, length)) continue;
+		for (const entry of recent) state.blockedShapes.add(entry.shapeKey);
+		const toolName = recent[recent.length - 1]?.toolName ?? "tool";
+		return trip(
+			state,
+			recent,
+			`${toolName} repeated a ${length}-call sequence ${SEQUENCE_REPEAT_LIMIT} times: ${keys.join(" -> ")}`,
+			`sequence:${keys.join("|")}`,
+		);
+	}
+	return undefined;
 }
 
 function resetOnDistinctFileEdit(state: GuardState, observation: ToolObservation, callKey: string): void {
