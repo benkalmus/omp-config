@@ -397,6 +397,8 @@ async function resolveVerdict(
 	const redactedA = redactCodeSecrets(rawA);
 	const redactedB = redactCodeSecrets(rawB);
 	const key = computeVerdictCacheKey(opts.config, ruleId, redactedA, redactedB);
+	// A blank span (out-of-range lines, changed file) must never reach the model: its verdict on empty input is a suppression.
+	if (!redactedA.trim() || !redactedB.trim()) return { ok: false, error: "empty-snippet", latencyMs: 0, key };
 	const hit = cache.get(key);
 	if (hit) return { ok: true, probs: hit.probabilities, latencyMs: hit.latencyMs, key, cached: true };
 
