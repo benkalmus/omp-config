@@ -2801,3 +2801,122 @@ test("iter27-eval-commit-ignores-preexisting-dirty-files-and-fails-closed-when-g
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("iter28-catches-broken-head-partial-commit-in-other-worktree-and-on-predirty-agent-edited-file", async () => {
+	const cwdRepo = initRepo({
+		"go.mod": "module example.com/cwd\n\ngo 1.22\n",
+		"pkg/noop.go": "package pkg\nfunc Noop() int { return 1 }\n",
+	});
+	const otherRepo = initRepo({
+		"go.mod": "module example.com/other\n\ngo 1.22\n",
+		"pkg/calc.go": "package pkg\nfunc Add(a, b int) int { return a + b }\n",
+		"pkg/calc_test.go": 'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\n',
+	});
+	const preDirtyRepo = initRepo({
+		"go.mod": "module example.com/predirty\n\ngo 1.22\n",
+		"pkg/calc.go": "package pkg\nfunc Add(a, b int) int { return a + b }\n",
+		"pkg/calc_test.go": 'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\n',
+	});
+	try {
+		const baseFuncs = [
+			{ name: "Add", file: "pkg/calc.go", line: 2, cyclomatic: 2, cognitive: 2, exported: true, param_count: 2 },
+		];
+		const curFuncs = [
+			{ name: "Add", file: "pkg/calc.go", line: 2, cyclomatic: 4, cognitive: 8, exported: true, param_count: 2 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(
+					astReport({
+						functions: args.some(a => a.includes("quality-rev-")) ? baseFuncs : curFuncs,
+					}),
+				),
+				stderr: "",
+			}),
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+
+		// Case 1: Commit in `otherRepo` (!== ctx.cwd) with no prior baseline in `otherRepo`, omitting `helperSum` so HEAD fails to compile.
+		const otherCtx = { cwd: cwdRepo, hasUI: true, ui: { notify() {} } };
+		await onStart({}, otherCtx);
+		writeRepoFile(
+			otherRepo,
+			"pkg/calc.go",
+			"package pkg\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+		writeRepoFile(
+			otherRepo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+		const otherCommitEvent = {
+			toolName: "bash",
+			input: { command: `cd "${otherRepo}" && git commit -a -m "refactor: extract helperSum"` },
+		};
+		assert.equal(await onCall(otherCommitEvent, otherCtx), undefined);
+		stageRepoFile(otherRepo, "pkg/calc.go", "package pkg\nfunc Add(a, b int) int { return helperSum(a, b) }\n");
+		stageRepoFile(
+			otherRepo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+		gitRun(otherRepo, ["commit", "-m", "refactor: extract helperSum"]);
+		writeRepoFile(
+			otherRepo,
+			"pkg/calc.go",
+			"package pkg\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+
+		const otherPost = (await onResult({ ...otherCommitEvent, isError: false }, otherCtx)) as { additionalContext?: string };
+		assert.match(otherPost?.additionalContext ?? "", /Partial commit detected on HEAD/);
+		assert.match(otherPost?.additionalContext ?? "", /helperSum/);
+		assert.doesNotMatch(otherPost?.additionalContext ?? "", /Commit verified on HEAD/);
+
+		// Case 2: `pkg/calc.go` was ALREADY dirty before `session_start`, then the agent also edits `pkg/calc.go` and omits `helperSum` on commit.
+		writeRepoFile(preDirtyRepo, "pkg/calc.go", "package pkg\n// user note\nfunc Add(a, b int) int { return a + b }\n");
+		const preDirtyCtx = { cwd: preDirtyRepo, hasUI: false, ui: { notify() {} } };
+		await onStart({}, preDirtyCtx);
+
+		writeRepoFile(
+			preDirtyRepo,
+			"pkg/calc.go",
+			"package pkg\n// user note\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+		writeRepoFile(
+			preDirtyRepo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+		const preDirtyCommitEvent = { toolName: "eval", input: { code: 'await d.commit("refactor: extract helperSum")' } };
+		assert.equal(await onCall(preDirtyCommitEvent, preDirtyCtx), undefined);
+		stageRepoFile(
+			preDirtyRepo,
+			"pkg/calc.go",
+			"package pkg\n// user note\nfunc Add(a, b int) int { return helperSum(a, b) }\n",
+		);
+		stageRepoFile(
+			preDirtyRepo,
+			"pkg/calc_test.go",
+			'package pkg\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal() } }\nfunc TestAddZero(t *testing.T) { if Add(0, 0) != 0 { t.Fatal() } }\n',
+		);
+		gitRun(preDirtyRepo, ["commit", "-m", "refactor: extract helperSum"]);
+		writeRepoFile(
+			preDirtyRepo,
+			"pkg/calc.go",
+			"package pkg\n// user note\nfunc Add(a, b int) int { return helperSum(a, b) }\nfunc helperSum(a, b int) int { return a + b }\n",
+		);
+
+		const preDirtyPost = (await onResult({ ...preDirtyCommitEvent, isError: false }, preDirtyCtx)) as { additionalContext?: string };
+		assert.match(preDirtyPost?.additionalContext ?? "", /Partial commit detected on HEAD/);
+		assert.match(preDirtyPost?.additionalContext ?? "", /helperSum/);
+		assert.doesNotMatch(preDirtyPost?.additionalContext ?? "", /Commit verified on HEAD/);
+	} finally {
+		rmSync(cwdRepo, { recursive: true, force: true });
+		rmSync(otherRepo, { recursive: true, force: true });
+		rmSync(preDirtyRepo, { recursive: true, force: true });
+	}
+});

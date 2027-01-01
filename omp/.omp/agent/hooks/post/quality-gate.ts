@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { countAddedTestLines, evaluateUnderTestedRefactor } from "../lib/coverage-fanin.ts";
@@ -1887,12 +1888,32 @@ function handleAdjudicatorCommand(
 
 const MAX_DIRTY_STOP_CONTINUATIONS = 3;
 const MAX_NO_TOOL_DIRTY_STREAK = 2;
+const EDIT_OPEN_HEADER = "@" + "@:open ";
 
 interface DirtyExitState {
-	initialDirtyByRepo: Map<string, Set<string>>;
+	initialDirtyByRepo: Map<string, Map<string, string>>;
 	continuations: number;
 	noToolStreak: number;
 	commitBlockedOrPaused: boolean;
+}
+
+function hashDirtyFileState(repoRoot: string, rel: string): string {
+	const abs = join(repoRoot, rel);
+	if (!existsSync(abs)) return "__missing__";
+	try {
+		return createHash("sha256").update(readFileSync(abs)).digest("hex");
+	} catch {
+		return "__unreadable__";
+	}
+}
+
+function isUnchangedInitialDirty(
+	repoRoot: string,
+	rel: string,
+	initial: ReadonlyMap<string, string> | undefined,
+): boolean {
+	if (!initial || !initial.has(rel)) return false;
+	return initial.get(rel) === hashDirtyFileState(repoRoot, rel);
 }
 
 class PendingCommitCheck {
@@ -1924,11 +1945,7 @@ class PendingCommitCheck {
 		listed: { units: TouchedUnit[]; files: string[] },
 		mode: GateMode,
 		findings: GateFinding[],
-		dirtyState: DirtyExitState,
 	): Promise<PendingCommitCheck> {
-		if (scope.repoRoot !== ".") {
-			await ensureInitialDirtyBaseline(pi, scope.repoRoot, dirtyState);
-		}
 		const preCommitSha = await execGitTrimmed(pi, scope.repoRoot, ["rev-parse", "--verify", "HEAD"]);
 		const advisoryBody = findings.length > 0 ? `${GATE_TAG} Advisory findings (mode=${mode}):\n${formatFindings(findings)}` : "";
 		return new PendingCommitCheck(
@@ -1947,7 +1964,9 @@ class PendingCommitCheck {
 	async listOmittedWorktreeFiles(pi: ExtensionAPI, dirtyState: DirtyExitState): Promise<string[] | null> {
 		if (this.source !== "worktree") return [];
 		const initial = dirtyState.initialDirtyByRepo.get(this.repoRoot);
-		const candidates = initial ? this.evaluatedCodeFiles.filter(f => !initial.has(f)) : this.evaluatedCodeFiles;
+		const candidates = this.evaluatedCodeFiles.filter(
+			f => !isUnchangedInitialDirty(this.repoRoot, f, initial),
+		);
 		if (candidates.length === 0) return [];
 		const res = await pi
 			.exec("git", ["diff", "--name-only", "HEAD", "--", ...candidates], { cwd: this.repoRoot })
@@ -2025,20 +2044,42 @@ async function ensureInitialDirtyBaseline(
 	const repoRoot = canonicalize(root);
 	if (!dirtyState.initialDirtyByRepo.has(repoRoot)) {
 		const initial = (await listDirtyCodePaths(pi, repoRoot)) ?? [];
-		dirtyState.initialDirtyByRepo.set(repoRoot, new Set(initial));
+		const hashes = new Map<string, string>();
+		for (const rel of initial) hashes.set(rel, hashDirtyFileState(repoRoot, rel));
+		dirtyState.initialDirtyByRepo.set(repoRoot, hashes);
 	}
 	return repoRoot;
+}
+
+function extractRawToolPath(toolName: string, obj: Record<string, unknown>): string {
+	if (toolName === "write" && typeof obj.path === "string") return obj.path.trim();
+	if (toolName === "edit" && typeof obj.input === "string") {
+		const line = obj.input.split("\n").find(row => row.startsWith(EDIT_OPEN_HEADER));
+		return line ? line.slice(EDIT_OPEN_HEADER.length).trim() : "";
+	}
+	return "";
+}
+
+function extractEditedDirHint(toolName: string, input: unknown, cwd?: string): string | undefined {
+	if (!input || typeof input !== "object") return undefined;
+	const rawPath = extractRawToolPath(toolName, input as Record<string, unknown>);
+	return rawPath ? dirname(resolve(cwd ?? ".", rawPath)) : undefined;
 }
 
 async function recordDirtyToolCall(
 	pi: ExtensionAPI,
 	toolName: string,
+	input: unknown,
 	ctx: { cwd?: string; hasUI?: boolean },
 	dirtyState: DirtyExitState,
 ): Promise<void> {
 	dirtyState.noToolStreak = 0;
 	if (toolName === "edit" || toolName === "write") {
 		await ensureInitialDirtyBaseline(pi, ctx.cwd, dirtyState);
+		const targetDir = extractEditedDirHint(toolName, input, ctx.cwd);
+		if (targetDir && targetDir !== ctx.cwd) {
+			await ensureInitialDirtyBaseline(pi, targetDir, dirtyState);
+		}
 	}
 }
 
@@ -2066,7 +2107,7 @@ async function listNewlyDirtyCodePaths(
 	const initial = dirtyState.initialDirtyByRepo.get(repoRoot);
 	if (!initial) return [];
 	const current = await listDirtyCodePaths(pi, repoRoot);
-	return current ? current.filter(rel => !initial.has(rel)) : [];
+	return current ? current.filter(rel => !isUnchangedInitialDirty(repoRoot, rel, initial)) : [];
 }
 
 async function checkHeadlessDirtyStop(
@@ -2137,7 +2178,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (ctx.agent?.kind === "sub" || mode === "off") return;
-		await recordDirtyToolCall(pi, event.toolName, ctx, dirtyState);
+		await recordDirtyToolCall(pi, event.toolName, event.input, ctx, dirtyState);
 		if (!isGitCommitCommand(event.toolName, event.input)) return;
 		const startedAtMs = Date.now();
 
@@ -2169,7 +2210,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 			dirtyState.commitBlockedOrPaused = true;
 			return { block: true, reason: formatPauseBlock(ctx, combinedPause, hints) };
 		}
-		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, findings, dirtyState);
+		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, findings);
 	});
 
 	pi.on("tool_result", async event => {
