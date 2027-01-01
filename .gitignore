@@ -10,3 +10,4 @@ omp/.config/omp-telegram/env
 /test/goal-watchdog-real/.cache/
 __pycache__/
 /test/tool-loop-guard-real/runs/
+.omp-quality.json

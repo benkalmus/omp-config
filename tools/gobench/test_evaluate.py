@@ -1,10 +1,15 @@
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from evaluate import evaluate_astcheck_gates, evaluate_revision, load_manifest
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.gobench.evaluate import evaluate_astcheck_gates, evaluate_revision, load_manifest
 
 
 def run_git(repo, *args):
