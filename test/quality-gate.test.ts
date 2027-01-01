@@ -2920,3 +2920,64 @@ test("iter28-catches-broken-head-partial-commit-in-other-worktree-and-on-predirt
 		rmSync(preDirtyRepo, { recursive: true, force: true });
 	}
 });
+
+test("hard-blocked-commit-omits-retry-to-proceed-advisory-pause-and-forbids-unchanged-retry-on-stop", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const baseReport = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		const hardBlockedWithHighAdvisory = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+			nolints: [{ file: "a.go", line: 2, directive: "//nolint:gocyclo" }],
+			rule_findings: [
+				{
+					rule: "dup-code",
+					file: "a.go",
+					line: 2,
+					severity: "advisory",
+					source: "astcheck:dup-code:parallel-method",
+					symbol: "Run|Other",
+					value: 88,
+					message: "parallel receiver methods Run (a.go) and Other (b.go) duplicate logic (overlap=0.82)",
+				},
+			],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const rep = dir.includes("quality-rev-") ? baseReport : hardBlockedWithHighAdvisory;
+				return { code: 0, stdout: JSON.stringify(rep), stderr: "" };
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onStop = handlers.get("session_stop")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// Action
+		await onStart({}, headlessCtx);
+		stageRepoFile(repo, "pkg/a.go", "package pkg\n//nolint:gocyclo\nfunc Run() int { return 2 }\n");
+		const blocked = (await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: update Run")' } },
+			headlessCtx,
+		)) as { block?: boolean; reason?: string };
+		const stopCont = (await onStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string };
+
+		// Assert
+		assert.equal(blocked?.block, true);
+		assert.doesNotMatch(blocked?.reason ?? "", /Advisory review/);
+		assert.doesNotMatch(blocked?.reason ?? "", /retry git commit to proceed/);
+		assert.match(blocked?.reason ?? "", /Do NOT re-run git commit or commit\.draft\(\) on unchanged files/);
+		assert.equal(stopCont?.continue, true);
+		assert.match(stopCont?.additionalContext ?? "", /HARD BLOCKERS — do NOT re-run git commit or commit\.draft\(\) on unchanged files/);
+		assert.doesNotMatch(stopCont?.additionalContext ?? "", /re-run your commit command now/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

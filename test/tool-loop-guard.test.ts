@@ -872,7 +872,7 @@ test("nudges on unverified code edit streaks and resets on bash or eval verifica
 	});
 	assert.equal(failedEdit.nudge, undefined);
 
-	// 6 edits across 3 code files triggers MULTI_FILE_EDIT_STREAK_LIMIT.
+	// MULTI_FILE_EDIT_STREAK_LIMIT edits across 3 code files triggers multi-file edit streak nudge.
 	const files = ["pkg/a.go", "pkg/b.go", "pkg/c.go"];
 	for (let i = 1; i < MULTI_FILE_EDIT_STREAK_LIMIT; i += 1) {
 		const res = observeToolResult(state, {
@@ -886,12 +886,12 @@ test("nudges on unverified code edit streaks and resets on bash or eval verifica
 	}
 	const multiNudge = observeToolResult(state, {
 		toolName: "edit",
-		input: { path: "./pkg/c.go", content: "v6" },
-		content: [{ type: "text", text: "ok 6" }],
+		input: { path: "./pkg/c.go", content: `v${MULTI_FILE_EDIT_STREAK_LIMIT}` },
+		content: [{ type: "text", text: `ok ${MULTI_FILE_EDIT_STREAK_LIMIT}` }],
 		isError: false,
 	});
 	assert.equal(multiNudge.stop, false);
-	assert.match(multiNudge.nudge ?? "", /6 code edits across 3 file\(s\) without compiling or running tests/);
+	assert.match(multiNudge.nudge ?? "", /12 code edits across 3 file\(s\) without compiling or running tests/);
 
 	// Verification via bash resets the streak.
 	const verifyBash = observeToolResult(state, {
@@ -902,7 +902,7 @@ test("nudges on unverified code edit streaks and resets on bash or eval verifica
 	});
 	assert.equal(verifyBash.nudge, undefined);
 
-	// 8 edits across 2 code files does not trigger at 6, triggers at UNVERIFIED_EDIT_STREAK_LIMIT (8).
+	// UNVERIFIED_EDIT_STREAK_LIMIT edits across 2 code files does not trigger at 12, triggers at 16.
 	for (let i = 1; i < UNVERIFIED_EDIT_STREAK_LIMIT; i += 1) {
 		const res = observeToolResult(state, {
 			toolName: "edit",
@@ -914,12 +914,12 @@ test("nudges on unverified code edit streaks and resets on bash or eval verifica
 	}
 	const streakNudge = observeToolResult(state, {
 		toolName: "edit",
-		input: { path: "src/a.ts", content: "s8" },
-		content: [{ type: "text", text: "ok 8" }],
+		input: { path: "src/a.ts", content: `s${UNVERIFIED_EDIT_STREAK_LIMIT}` },
+		content: [{ type: "text", text: `ok ${UNVERIFIED_EDIT_STREAK_LIMIT}` }],
 		isError: false,
 	});
 	assert.equal(streakNudge.stop, false);
-	assert.match(streakNudge.nudge ?? "", /8 code edits across 2 file\(s\) without compiling or running tests/);
+	assert.match(streakNudge.nudge ?? "", /16 code edits across 2 file\(s\) without compiling or running tests/);
 
 	// Verification via eval resets the streak as well.
 	observeToolResult(state, {
@@ -954,12 +954,12 @@ test("tracks real edit tool @@open inputs across 3 files and fires multi-file ed
 	}
 	const nudge = observeToolResult(state, {
 		toolName: "edit",
-		input: { input: `${openPrefix}./pkg/c.go\n// edit 6` },
-		content: [{ type: "text", text: "ok 6" }],
+		input: { input: `${openPrefix}./pkg/c.go\n// edit ${MULTI_FILE_EDIT_STREAK_LIMIT}` },
+		content: [{ type: "text", text: `ok ${MULTI_FILE_EDIT_STREAK_LIMIT}` }],
 		isError: false,
 	});
 	assert.equal(nudge.stop, false);
-	assert.match(nudge.nudge ?? "", /6 code edits across 3 file\(s\) without compiling or running tests/);
+	assert.match(nudge.nudge ?? "", /12 code edits across 3 file\(s\) without compiling or running tests/);
 });
 
 test("iter26-readonly-analyzer-and-which-commands-preserve-read-streak", () => {

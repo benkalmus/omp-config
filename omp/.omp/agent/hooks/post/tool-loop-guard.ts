@@ -9,8 +9,8 @@ export const READ_STREAK_DISCOVERY_LIMIT = 18;
 export const READ_LINES_DISCOVERY_LIMIT = 3000;
 export const READ_STREAK_IMPL_LIMIT = 12;
 export const READ_LINES_IMPL_LIMIT = 1800;
-export const UNVERIFIED_EDIT_STREAK_LIMIT = 8;
-export const MULTI_FILE_EDIT_STREAK_LIMIT = 6;
+export const UNVERIFIED_EDIT_STREAK_LIMIT = 16;
+export const MULTI_FILE_EDIT_STREAK_LIMIT = 12;
 export const UNTESTED_MULTI_FILE_CALL_LIMIT = 22;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
@@ -321,7 +321,7 @@ function updateEditStreak(state: GuardState, observation: ToolObservation): stri
 	const multiFileHit = state.editStreak === MULTI_FILE_EDIT_STREAK_LIMIT && state.editedFiles.size >= 3;
 	const streakHit = state.editStreak % UNVERIFIED_EDIT_STREAK_LIMIT === 0;
 	if (!multiFileHit && !streakHit) return undefined;
-	return `${GUARD_TAG} You have made ${state.editStreak} code edits across ${state.editedFiles.size} file(s) without compiling or running tests. Run a fast scoped build/typecheck/test check on your current slice before editing further.`;
+	return `${GUARD_TAG} You have made ${state.editStreak} code edits across ${state.editedFiles.size} file(s) without compiling or running tests. Finish any pending [astcheck-guard] FIX edits in your slice first, then run a fast compile/typecheck (e.g. go build / pyright / tsc — save full test suites for Phase 3).`;
 }
 
 // bashFamilyKey returns the executable of the first command segment that is neither a `cd` nor an assignment, so a `cd repo && cmd` prefix does not hide the command head.

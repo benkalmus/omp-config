@@ -1742,7 +1742,7 @@ function partitionFindings(
 }
 
 const HEADLESS_RETRY_FOOTER =
-	"Fix the blocking findings above and retry git commit (headless mode: do not stop uncommitted, do not present Option A/B/C choices, and do not ask for a waiver; combine small helper pairs into cohesive cyc<=9/cog<=14 helpers or unify duplicates across files until the gate passes, then commit now).";
+	"Do NOT re-run git commit or commit.draft() on unchanged files — retrying without code edits will fail identically. Fix the blocking findings above and retry git commit (headless mode: do not stop uncommitted, do not present Option A/B/C choices, and do not ask for a waiver; combine small helper pairs into cohesive cyc<=9/cog<=14 helpers or unify duplicates across files until the gate passes, then commit now).";
 
 const HEADLESS_PAUSE_FOOTER =
 	"Headless mode (0 hard-blocking findings — 1-shot confirmation pause): address any valid item above, or re-run your commit command now (including any required Allow-*/No-Tests trailer named above; Advisory review items are already marked reviewed and pass immediately on retry). Do not stop with an uncommitted worktree.";
@@ -1897,6 +1897,7 @@ interface DirtyExitState {
 	continuations: number;
 	noToolStreak: number;
 	commitBlockedOrPaused: boolean;
+	lastBlockHard: boolean;
 }
 
 function hashDirtyFileState(repoRoot: string, rel: string): string {
@@ -1988,10 +1989,12 @@ class PendingCommitCheck {
 		const preview = omitted.slice(0, 5).join(", ") + (omitted.length > 5 ? ", ..." : "");
 		if (headCompile.length > 0) {
 			dirtyState.commitBlockedOrPaused = true;
+			dirtyState.lastBlockHard = true;
 			const warn = `${GATE_TAG} Partial commit detected on HEAD (${afterSha.slice(0, 10)}): uncommitted hunks remain in ${omitted.length} session-edited code file(s) (${preview}); HEAD fails to compile:\n${formatFindings(headCompile)}\nInclude or stage only your omitted hunks and amend HEAD, then re-verify before finishing.`;
 			return this.withAdvisory(warn);
 		}
 		dirtyState.commitBlockedOrPaused = false;
+		dirtyState.lastBlockHard = false;
 		const note = `${GATE_TAG} Note: uncommitted changes remain in ${omitted.length} code file(s) after commit on HEAD (${afterSha.slice(0, 10)}): ${preview} (keep separate if this is an intentional multi-commit split).`;
 		return this.withAdvisory(note);
 	}
@@ -2007,6 +2010,7 @@ class PendingCommitCheck {
 			return this.formatOmittedOutcome(pi, afterSha, omitted, dirtyState);
 		}
 		dirtyState.commitBlockedOrPaused = false;
+		dirtyState.lastBlockHard = false;
 		if (!this.advisoryBody) return undefined;
 		return this.withAdvisory(
 			`Commit verified on HEAD (${afterSha.slice(0, 10)}). If no further code changes are planned for this step, check git status --short once and deliver your report.`,
@@ -2124,9 +2128,12 @@ async function checkHeadlessDirtyStop(
 	dirtyState.continuations += 1;
 	dirtyState.noToolStreak += 1;
 	const preview = newlyDirty.slice(0, 5).join(", ") + (newlyDirty.length > 5 ? ", ..." : "");
+	const nextStep = dirtyState.lastBlockHard
+		? "Your last commit hit HARD BLOCKERS — do NOT re-run git commit or commit.draft() on unchanged files. Edit the production files now to resolve every blocking finding reported above, run fast scoped tests, and commit before ending this headless session."
+		: "Address any valid pause item above or re-run your commit command now (including any required Allow-*/No-Tests trailer), then verify a clean tree before ending this headless session.";
 	return {
 		continue: true,
-		additionalContext: `${GATE_TAG} Uncommitted session edits remain in ${newlyDirty.length} code file(s) (${preview}) after an incomplete commit attempt. Apply targeted fixes for any active blockers (or if paused on 0 hard-blocking findings, re-run your commit command now), run scoped verification, and commit before ending this headless session.`,
+		additionalContext: `${GATE_TAG} Uncommitted session edits remain in ${newlyDirty.length} code file(s) (${preview}) after an incomplete commit attempt. ${nextStep}`,
 	};
 }
 
@@ -2140,6 +2147,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		continuations: 0,
 		noToolStreak: 0,
 		commitBlockedOrPaused: false,
+		lastBlockHard: false,
 	};
 
 	pi.registerCommand("gate", {
@@ -2173,6 +2181,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		dirtyState.continuations = 0;
 		dirtyState.noToolStreak = 0;
 		dirtyState.commitBlockedOrPaused = false;
+		dirtyState.lastBlockHard = false;
 		if (ctx?.agent?.kind !== "sub") {
 			await ensureInitialDirtyBaseline(pi, ctx?.cwd, dirtyState);
 		}
@@ -2193,23 +2202,25 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		const { findings, reports, crossAdvisories } = collected;
 		const hints = formatCommitHints(reports);
 		const pauseReason = mode !== "advisory" ? await checkCommitConfirmations(pi, scope, listed, reports) : null;
-		const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, reports, crossAdvisories);
-		const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
 		if (shouldBlock(mode, findings)) {
 			dirtyState.commitBlockedOrPaused = true;
+			dirtyState.lastBlockHard = true;
 			const { blocking, advisory } = partitionFindings(mode, findings);
 			return {
 				block: true,
 				reason: formatGateBlock(mode, ctx, {
 					blockingSummary: formatFindings(blocking),
 					advisorySummary: advisory.length > 0 ? formatFindings(advisory) : "",
-					pauseBlock: combinedPause,
+					pauseBlock: pauseReason ?? "",
 					hints,
 				}),
 			};
 		}
+		const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, reports, crossAdvisories);
+		const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
 		if (combinedPause) {
 			dirtyState.commitBlockedOrPaused = true;
+			dirtyState.lastBlockHard = false;
 			return { block: true, reason: formatPauseBlock(ctx, combinedPause, hints) };
 		}
 		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, findings);

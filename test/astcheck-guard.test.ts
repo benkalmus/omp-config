@@ -237,3 +237,54 @@ test("advisory-dedupe-suppresses-shifted-line-and-changed-cyc-while-emitting-dis
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("deferred-fragment-file-emits-mid-edit-note-when-caller-references-new-private-file", async () => {
+	// Setup
+	const repo = initRepo({ "pkg/a/svc.go": "package a\n" });
+	try {
+		const unitBase = astReport({
+			file_stats: { "svc.go": { lines: 40, cognitive: 20 } },
+			functions: [{ file: "svc.go", name: "Run", line: 10, cyclomatic: 4, cognitive: 6, exported: true }],
+		});
+		const afterWithFragment = astReport({
+			file_stats: {
+				"svc.go": { lines: 38, cognitive: 18 },
+				"search_context.go": { lines: 12, cognitive: 2 },
+			},
+			functions: [{ file: "svc.go", name: "Run", line: 10, cyclomatic: 3, cognitive: 4, exported: true }],
+			rule_findings: [
+				{
+					rule: "fragment-file",
+					file: "search_context.go",
+					line: 1,
+					severity: "error",
+					source: "astcheck:fragment-file",
+					symbol: "search_context.go",
+					value: 1,
+					message:
+						"private-only file search_context.go has total_cognitive=2 (min 12) and 0 types/exports; inline into caller file(s) svc.go",
+				},
+			],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const rep = dir.includes("quality-rev-") ? unitBase : afterWithFragment;
+				return { code: 0, stdout: JSON.stringify(rep), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+
+		// Action
+		const res = (await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/svc.go" } }, { cwd: repo })) as
+			| { additionalContext?: string }
+			| undefined;
+
+		// Assert
+		assert.match(res?.additionalContext ?? "", /NOTE pkg\/a\/svc\.go: fragment-file on search_context\.go/);
+		assert.doesNotMatch(res?.additionalContext ?? "", /FIX pkg\/a\/svc\.go/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

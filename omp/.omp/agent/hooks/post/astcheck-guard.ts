@@ -545,10 +545,16 @@ function prodEditNotes(
 		redundantReceivers.length > 0
 			? `NOTE ${rel}: redundant-receiver-param on ${redundantReceivers.join(", ")} — update signature and callers before commit`
 			: null;
+	const fragmentFiles = midEditDeferredRuleNames(baseline.base, current, "fragment-file");
+	const fragmentNote =
+		fragmentFiles.length > 0
+			? `NOTE ${rel}: fragment-file on ${fragmentFiles.join(", ")} (private-only file below min cognitive=12 with 0 types/exports) — merge into an existing shared helper file or inline into caller file(s) before commit`
+			: null;
 	return [
 		cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
 		deadPrivateNote(rel, baseline.base, current),
 		deferredBagNote(rel, baseline.base, current),
+		fragmentNote,
 		receiverNote,
 		...droppedRationaleNotes(rel, baseline.baseSrc, src),
 	];
@@ -638,7 +644,7 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 		const hasFix = notes.some(n => n.startsWith("FIX ") || n.includes("\n- FIX "));
 		const headlessFooter =
 			!ctx.hasUI && hasFix
-				? "\n(headless mode: do not stop or ask the user; keep only shared client/config fields on scope structs and pass per-call args to methods, finish refactoring the remaining task files to unify duplicate branches, then re-check package totals and commit)"
+				? "\n(headless mode: do not stop or ask the user; resolve - FIX structural/complexity violations in your production files BEFORE writing new test files or running full test suites, because git commit will hard-block on them; merge parallel structs into ONE shared struct, keep unexported structs <=10 fields by passing per-call args to methods, and unify duplicate branches)"
 				: "";
 		return {
 			additionalContext: `[astcheck-guard]\n${notes.map(n => `- ${n}`).join("\n")}${headlessFooter}`,
