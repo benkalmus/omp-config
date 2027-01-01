@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import ipaddress
 import json
 import re
 from collections.abc import Callable
@@ -217,26 +218,45 @@ def _is_exempt_ipv6(addr: str) -> bool:
     return addr in {"::1", "::"} or addr.startswith("2001:db8:")
 
 
-def _find_blocking_ip(text: str) -> str | None:
+def _is_cidr_suffix(text: str, end: int) -> bool:
+    if end >= len(text) or text[end] != "/":
+        return False
+    m = re.match(r"/(\d{1,2})(?:$|[^0-9])", text[end:])
+    return m is not None and 0 <= int(m.group(1)) <= 32
+
+
+def _parse_valid_ipv6(raw: str) -> str | None:
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return None
+    return str(addr).lower() if addr.version == 6 else None
+
+
+def _find_blocking_ipv4(text: str) -> str | None:
     for m in _IPV4_RE.finditer(text):
         octets = _parse_ipv4(m)
-        if octets is None or _is_exempt_ipv4(octets):
+        if octets is None or _is_exempt_ipv4(octets) or _is_cidr_suffix(text, m.end(4)):
             continue
         start, end = m.start(1), m.end(4)
         ip = text[start:end]
         if _is_private_ipv4(octets) or (octets[0] > 0 and _is_public_ip_context(text, ip, start, end)):
             return ip
+    return None
+
+
+def _find_blocking_ip(text: str) -> str | None:
+    ip = _find_blocking_ipv4(text)
+    if ip is not None:
+        return ip
     for m in _BRACKET_IPV6_RE.finditer(text.strip()):
-        addr = m.group(1).lower()
-        if ":" in addr and not _is_exempt_ipv6(addr):
+        parsed = _parse_valid_ipv6(m.group(1))
+        if parsed is not None and not _is_exempt_ipv6(parsed):
             return m.group(0)
     return None
 
 
 def _find_blocking_host(text: str) -> str | None:
-    trimmed = text.strip()
-    if _BARE_HOST_RE.match(trimmed) and _is_internal_host(trimmed):
-        return trimmed
     for m in _ENDPOINT_URL_RE.finditer(text):
         host = urlparse(m.group(0)).hostname or ""
         if _is_internal_host(host):
@@ -272,6 +292,8 @@ def _check_advisory_endpoint(text: str) -> str | None:
     trimmed = text.strip()
     if any(ch.isspace() for ch in trimmed) or _has_placeholder(trimmed):
         return None
+    if _BARE_HOST_RE.match(trimmed) and _is_internal_host(trimmed):
+        return f"possible hardcoded internal hostname {json.dumps(trimmed)}; inject service hostnames via environment variables, config, or service discovery"
     m = _ENDPOINT_URL_RE.search(trimmed)
     if m is None:
         return None

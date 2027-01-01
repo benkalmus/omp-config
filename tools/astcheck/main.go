@@ -529,11 +529,13 @@ func (st *walkState) inspectDecls(pkg *packageData, rel string, file *ast.File) 
 		case *ast.FuncDecl:
 			pkg.funcs = append(pkg.funcs, inspectFuncDecl(st.fset, rel, d, imports, contextAliases))
 			recordFuncTypeUsage(d, pkg)
-			exclude := ""
-			if d.Recv == nil {
-				exclude = d.Name.Name
+			if d.Body != nil {
+				exclude := ""
+				if d.Recv == nil {
+					exclude = d.Name.Name
+				}
+				recordIdentRefs(d.Body, exclude, pkg.identRefs)
 			}
-			recordIdentRefs(d.Body, exclude, pkg.identRefs)
 		}
 	}
 }

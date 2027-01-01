@@ -36,14 +36,14 @@ func isDefaultLookupCall(call *ast.CallExpr) bool {
 }
 
 type literalScanCtx struct {
-	fset            *token.FileSet
-	rel             string
-	owner           string
-	inFunc          bool
-	allowSysPath    bool
-	allowDefaultEx  bool
-	isTestFile      bool
-	findings        []RuleFinding
+	fset           *token.FileSet
+	rel            string
+	owner          string
+	inFunc         bool
+	allowSysPath   bool
+	allowDefaultEx bool
+	isTestFile     bool
+	findings       []RuleFinding
 }
 
 func (c *literalScanCtx) appendFinding(line int, rule, severity, msg string) {
@@ -137,6 +137,9 @@ func scanProdEndpointFile(fset *token.FileSet, pf parsedFile) []RuleFinding {
 	for _, decl := range pf.file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
+			if d.Body == nil {
+				continue
+			}
 			ctx := literalScanCtx{fset: fset, rel: pf.rel, owner: d.Name.Name, inFunc: true, allowSysPath: true}
 			ctx.walk(d.Body)
 			out = append(out, ctx.findings...)
@@ -162,7 +165,7 @@ func scanGenDeclLiterals(fset *token.FileSet, rel string, d *ast.GenDecl) []Rule
 			owner:          name,
 			inFunc:         false,
 			allowSysPath:   !isDefault,
-			allowDefaultEx: isDefault || d.Tok == token.CONST,
+			allowDefaultEx: isDefault,
 		}
 		ctx.walk(vs)
 		out = append(out, ctx.findings...)
@@ -192,6 +195,9 @@ func scanTestPathAndSleepFile(fset *token.FileSet, pf parsedFile) []RuleFinding 
 	for _, decl := range pf.file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
+			if d.Body == nil {
+				continue
+			}
 			ctx := literalScanCtx{fset: fset, rel: pf.rel, owner: d.Name.Name, isTestFile: true}
 			ctx.walk(d.Body)
 			out = append(out, ctx.findings...)

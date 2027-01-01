@@ -1,5 +1,6 @@
 "use strict";
 /** Hardcoded endpoint, path, credential, port, and test-sleep rules for tscheck. */
+const { isIPv6 } = require("node:net");
 const ts = require("typescript");
 
 const UNIX_HOME_RE = /(?:^|[\s=:"'`])(\/(?:Users|home)\/([A-Za-z0-9._-]+)\/[^\s"'`<>|*?${}]+)/g;
@@ -177,18 +178,26 @@ function isExemptIpv6(addr) {
   return addr === "::1" || addr === "::" || addr.startsWith("2001:db8:");
 }
 
-function findBlockingIp(text) {
+function findBlockingIpv4(text) {
   for (const m of text.matchAll(IPV4_RE)) {
     const oct = parseIpv4(m);
     if (!oct || isExemptIpv4(oct)) continue;
     const ip = `${m[1]}.${m[2]}.${m[3]}.${m[4]}`;
     const start = m.index + m[0].indexOf(ip);
     const end = start + ip.length;
+    const cidr = /^\/(\d{1,2})(?:$|[^0-9])/.exec(text.slice(end));
+    if (cidr && Number(cidr[1]) <= 32) continue;
     if (isPrivateIpv4(oct) || (oct[0] > 0 && isPublicIpContext(text, ip, start, end))) return ip;
   }
+  return null;
+}
+
+function findBlockingIp(text) {
+  const ip = findBlockingIpv4(text);
+  if (ip) return ip;
   for (const m of text.matchAll(BRACKET_IPV6_RE)) {
     const addr = m[1].toLowerCase();
-    if (addr.includes(":") && !isExemptIpv6(addr)) return m[0];
+    if (isIPv6(addr) && !isExemptIpv6(addr)) return m[0];
   }
   return null;
 }
@@ -202,8 +211,6 @@ function parseUrlHost(raw) {
 }
 
 function findBlockingHost(text) {
-  const trimmed = text.trim();
-  if (BARE_HOST_RE.test(trimmed) && isInternalHost(trimmed)) return trimmed;
   for (const m of text.matchAll(ENDPOINT_URL_RE)) {
     const host = parseUrlHost(m[0]);
     if (isInternalHost(host)) return host;
@@ -234,6 +241,9 @@ function checkBlockingEndpoint(text) {
 function checkAdvisoryEndpoint(text) {
   const trimmed = text.trim();
   if (/\s/.test(trimmed) || hasPlaceholder(trimmed)) return null;
+  if (BARE_HOST_RE.test(trimmed) && isInternalHost(trimmed)) {
+    return `possible hardcoded internal hostname ${JSON.stringify(trimmed)}; inject service hostnames via environment variables, config, or service discovery`;
+  }
   const m = trimmed.match(ENDPOINT_URL_RE);
   if (!m) return null;
   const host = parseUrlHost(m[0]);

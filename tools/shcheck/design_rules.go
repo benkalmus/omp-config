@@ -71,7 +71,6 @@ func scanProdDesignRules(sc *parsedScript) []RuleFinding {
 	return findings
 }
 
-
 // --- 2. large-string-literal ---
 
 func scanLargeStrings(sc *parsedScript) []RuleFinding {

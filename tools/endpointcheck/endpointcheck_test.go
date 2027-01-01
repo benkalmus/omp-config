@@ -18,6 +18,10 @@ func TestCheckEndpoint(t *testing.T) {
 		{name: "prod-url-advisory", input: "https://api.acme-prod.com/v1", allowAdvisory: true, wantSev: "advisory"},
 		{name: "prod-url-prose-exempt", input: "see https://api.acme-prod.com/v1 for docs", allowAdvisory: true, wantSev: ""},
 		{name: "prod-url-interpolated-exempt", input: "https://${API_HOST}/v1", allowAdvisory: true, wantSev: ""},
+		{name: "bracketed-timestamp-not-ipv6", input: "[12:30]", allowAdvisory: true, wantSev: ""},
+		{name: "bracketed-colon-not-ipv6", input: "[:]", allowAdvisory: true, wantSev: ""},
+		{name: "private-cidr-exempt", input: "10.0.0.0/8", allowAdvisory: true, wantSev: ""},
+		{name: "bare-dotted-key-advisory-not-error", input: "error.internal", allowAdvisory: true, wantSev: "advisory"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

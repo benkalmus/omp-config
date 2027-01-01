@@ -581,3 +581,23 @@ func TestTableSpacedSubtestsAndBranchingTableTest(t *testing.T) {
 	}
 	assertRuleOutcome(t, rep2, "branching-table-test", "", "")
 }
+
+func TestBodylessStubAndNonDefaultConstPath(t *testing.T) {
+	src := strings.Join([]string{
+		`package p`,
+		`const DefaultLogDir = "/var/log/default"`,
+		`const logDir = "/var/log/app"`,
+		`func stub(x int) int`,
+		`func Dir() string { return logDir + DefaultLogDir }`,
+	}, "\n")
+	rep := analyzeLayerFixture(t, map[string]string{"p.go": src})
+	var pathHits []RuleFinding
+	for _, rf := range rep.RuleFindings {
+		if rf.Rule == "no-hardcoded-path" && rf.Severity == "error" {
+			pathHits = append(pathHits, rf)
+		}
+	}
+	if len(pathHits) != 1 || !strings.Contains(pathHits[0].Message, "/var/log/app") {
+		t.Fatalf("pathHits = %+v, want exactly 1 hit for /var/log/app (DefaultLogDir exempt)", pathHits)
+	}
+}

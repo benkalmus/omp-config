@@ -2,6 +2,7 @@ package endpointcheck
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -18,11 +19,11 @@ var (
 	uriCredRe = regexp.MustCompile(`([a-z][a-z0-9+.-]*)://([^/\s:@"'` + "`" + `$]+):([^/\s@"'` + "`" + `$]+)@([^/\s"'` + "`" + `]+)`)
 	awsArnRe  = regexp.MustCompile(`arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:(\d{12}):`)
 
-	ipv4Re         = regexp.MustCompile(`(?:^|[^0-9A-Za-z._-])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:$|[^0-9A-Za-z._-])`)
-	bracketIPv6Re  = regexp.MustCompile(`\[([0-9a-fA-F:]+)\]`)
-	hostPortRe     = regexp.MustCompile(`(?i)(?:^|[\s=:"'` + "`" + `])([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+):(\d{1,5})(?:$|[\s/"'` + "`" + `,;)])`)
-	bareHostRe     = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
-	endpointURLRe  = regexp.MustCompile(`(?i)\b(?:https?|wss?|postgres(?:ql)?|mysql|rediss?|mongodb|amqp)://[^\s"'` + "`" + `<>]+`)
+	ipv4Re          = regexp.MustCompile(`(?:^|[^0-9A-Za-z._-])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:$|[^0-9A-Za-z._-])`)
+	bracketIPv6Re   = regexp.MustCompile(`\[([0-9a-fA-F:]+)\]`)
+	hostPortRe      = regexp.MustCompile(`(?i)(?:^|[\s=:"'` + "`" + `])([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+):(\d{1,5})(?:$|[\s/"'` + "`" + `,;)])`)
+	bareHostRe      = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
+	endpointURLRe   = regexp.MustCompile(`(?i)\b(?:https?|wss?|postgres(?:ql)?|mysql|rediss?|mongodb|amqp)://[^\s"'` + "`" + `<>]+`)
 	hardcodedPortRe = regexp.MustCompile(`^(?:0\.0\.0\.0|localhost)?:(\d{2,5})$`)
 
 	exemptSystemExact = map[string]bool{
@@ -284,6 +285,22 @@ func isExemptIPv6(addr string) bool {
 	return addr == "::1" || addr == "::" || strings.HasPrefix(addr, "2001:db8:")
 }
 
+func isCIDRSuffix(text string, endIdx int) bool {
+	if endIdx >= len(text) || text[endIdx] != '/' {
+		return false
+	}
+	rest := text[endIdx+1:]
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 || digits > 2 {
+		return false
+	}
+	prefix, err := strconv.Atoi(rest[:digits])
+	return err == nil && prefix >= 0 && prefix <= 32
+}
+
 func findBlockingIPv4(text string) (string, bool) {
 	for _, idx := range ipv4Re.FindAllStringSubmatchIndex(text, -1) {
 		parts := []string{
@@ -294,7 +311,7 @@ func findBlockingIPv4(text string) (string, bool) {
 			text[idx[8]:idx[9]],
 		}
 		oct, ok := parseIPv4Octets(parts)
-		if !ok || isExemptIPv4(oct) {
+		if !ok || isExemptIPv4(oct) || isCIDRSuffix(text, idx[9]) {
 			continue
 		}
 		ip := text[idx[2]:idx[9]]
@@ -310,8 +327,11 @@ func findBlockingIP(text string) (string, bool) {
 		return ip, true
 	}
 	for _, m := range bracketIPv6Re.FindAllStringSubmatch(strings.TrimSpace(text), -1) {
-		addr := strings.ToLower(m[1])
-		if strings.Contains(addr, ":") && !isExemptIPv6(addr) {
+		parsed, err := netip.ParseAddr(m[1])
+		if err != nil || !parsed.Is6() {
+			continue
+		}
+		if !isExemptIPv6(strings.ToLower(parsed.String())) {
 			return m[0], true
 		}
 	}
@@ -319,10 +339,6 @@ func findBlockingIP(text string) (string, bool) {
 }
 
 func findBlockingHost(text string) (string, bool) {
-	trimmed := strings.TrimSpace(text)
-	if bareHostRe.MatchString(trimmed) && isInternalHostname(trimmed) {
-		return trimmed, true
-	}
 	for _, m := range endpointURLRe.FindAllString(text, -1) {
 		if u, err := url.Parse(m); err == nil && isInternalHostname(u.Hostname()) {
 			return u.Hostname(), true
@@ -349,6 +365,25 @@ func isExemptAdvisoryHost(host string) bool {
 	return ok && isExemptIPv4(oct)
 }
 
+func checkAdvisoryEndpoint(text string) (string, bool) {
+	trimmed := strings.TrimSpace(text)
+	if strings.ContainsAny(trimmed, " \t\n\r") || hasPlaceholderToken(trimmed) {
+		return "", false
+	}
+	if bareHostRe.MatchString(trimmed) && isInternalHostname(trimmed) {
+		return fmt.Sprintf("possible hardcoded internal hostname %q; inject service hostnames via environment variables, config, or service discovery", trimmed), true
+	}
+	rawURL := endpointURLRe.FindString(trimmed)
+	if rawURL == "" {
+		return "", false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || isExemptAdvisoryHost(u.Hostname()) {
+		return "", false
+	}
+	return fmt.Sprintf("hardcoded endpoint URL %q in function logic; inject base URLs via environment variables, config, or top-level Default* constants", rawURL), true
+}
+
 // CheckEndpoint classifies hardcoded IP/internal-host endpoints (error) and hardcoded URLs (advisory).
 func CheckEndpoint(text string, allowAdvisory bool) (string, string, bool) {
 	if text == "" {
@@ -363,17 +398,8 @@ func CheckEndpoint(text string, allowAdvisory bool) (string, string, bool) {
 	if !allowAdvisory {
 		return "", "", false
 	}
-	trimmed := strings.TrimSpace(text)
-	if strings.ContainsAny(trimmed, " \t\n\r") || hasPlaceholderToken(trimmed) {
-		return "", "", false
+	if msg, ok := checkAdvisoryEndpoint(text); ok {
+		return "advisory", msg, true
 	}
-	rawURL := endpointURLRe.FindString(trimmed)
-	if rawURL == "" {
-		return "", "", false
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil || isExemptAdvisoryHost(u.Hostname()) {
-		return "", "", false
-	}
-	return "advisory", fmt.Sprintf("hardcoded endpoint URL %q in function logic; inject base URLs via environment variables, config, or top-level Default* constants", rawURL), true
+	return "", "", false
 }

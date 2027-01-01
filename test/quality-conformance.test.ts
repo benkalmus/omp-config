@@ -2505,16 +2505,20 @@ test("four-language conformance: no-hardcoded-endpoint, no-hardcoded-path, no-ha
 					"package ep",
 					'import "flag"',
 					'const DefaultDataDir = "/var/lib/app"',
-					'func Allowed() []string {',
+					'const logDir = "/var/log/app"',
+					"func stub(x int) int",
+					"func Allowed() []string {",
 					'\tdir := flag.String("data", "/var/lib/app", "data dir")',
-					'\treturn []string{*dir, "/tmp/work", "/etc/os-release", "127.0.0.1:8080", "192.0.2.10", "v1.2.3.4", "http://www.w3.org/2000/svg"}',
+					'\treturn []string{*dir, "/tmp/work", "/etc/os-release", "127.0.0.1:8080", "192.0.2.10", "v1.2.3.4", "http://www.w3.org/2000/svg", "[12:30]", "[:]", "10.0.0.0/8"}',
 					"}",
 					"func Violations() []string {",
 					"\treturn []string{",
+					'\t\tlogDir,',
 					'\t\t"/var/lib/app/db",',
 					'\t\t"192.168.1.50:8080",',
 					'\t\t"https://api.internal:8443/v1",',
 					'\t\t"https://api.acme-prod.com/v1",',
+					'\t\t"error.internal",',
 					'\t\t"postgres://admin:s3cr3t@db.prod/app",',
 					'\t\t"arn:aws:s3::987654321098:bucket",',
 					'\t\t":8080",',
@@ -2536,15 +2540,18 @@ test("four-language conformance: no-hardcoded-endpoint, no-hardcoded-path, no-ha
 				"app.py": [
 					"import os",
 					'DEFAULT_DATA_DIR = "/var/lib/app"',
+					'LOG_DIR = "/var/log/app"',
 					"def allowed() -> list[str]:",
 					'    data_dir = os.environ.get("DATA_DIR", "/var/lib/app")',
-					'    return [data_dir, "/tmp/work", "/etc/os-release", "127.0.0.1:8080", "192.0.2.10", "v1.2.3.4", "http://www.w3.org/2000/svg"]',
+					'    return [data_dir, "/tmp/work", "/etc/os-release", "127.0.0.1:8080", "192.0.2.10", "v1.2.3.4", "http://www.w3.org/2000/svg", "[12:30]", "[:]", "10.0.0.0/8"]',
 					"def violations() -> list[str]:",
 					"    return [",
+					"        LOG_DIR,",
 					'        "/var/lib/app/db",',
 					'        "192.168.1.50:8080",',
 					'        "https://api.internal:8443/v1",',
 					'        "https://api.acme-prod.com/v1",',
+					'        "error.internal",',
 					'        "postgres://admin:s3cr3t@db.prod/app",',
 					'        "arn:aws:s3::987654321098:bucket",',
 					'        ":8080",',
@@ -2569,16 +2576,19 @@ test("four-language conformance: no-hardcoded-endpoint, no-hardcoded-path, no-ha
 			files: {
 				"app.ts": [
 					'export const DefaultDataDir = "/var/lib/app";',
+					'const logDir = "/var/log/app";',
 					"export function allowed(): string[] {",
 					'\tconst dataDir = process.env.DATA_DIR ?? "/var/lib/app";',
-					'\treturn [dataDir, "/tmp/work", "/etc/os-release", "127.0.0.1:8080", "192.0.2.10", "v1.2.3.4", "http://www.w3.org/2000/svg"];',
+					'\treturn [dataDir, "/tmp/work", "/etc/os-release", "127.0.0.1:8080", "192.0.2.10", "v1.2.3.4", "http://www.w3.org/2000/svg", "[12:30]", "[:]", "10.0.0.0/8"];',
 					"}",
 					"export function violations(): string[] {",
 					"\treturn [",
+					"\t\tlogDir,",
 					'\t\t"/var/lib/app/db",',
 					'\t\t"192.168.1.50:8080",',
 					'\t\t"https://api.internal:8443/v1",',
 					'\t\t"https://api.acme-prod.com/v1",',
+					'\t\t"error.internal",',
 					'\t\t"postgres://admin:s3cr3t@db.prod/app",',
 					'\t\t"arn:aws:s3::987654321098:bucket",',
 					'\t\t":8080",',
@@ -2600,12 +2610,13 @@ test("four-language conformance: no-hardcoded-endpoint, no-hardcoded-path, no-ha
 					"#!/usr/bin/env bash",
 					"set -euo pipefail",
 					'DEFAULT_DATA_DIR="/var/lib/app"',
+					'LOG_DIR="/var/log/app"',
 					"allowed() {",
 					'\tlocal dir="${DATA_DIR:-/var/lib/app}"',
-					'\tprintf "%s\\n" "$dir" "$DEFAULT_DATA_DIR" "/tmp/work" "/etc/os-release" "127.0.0.1:8080" "192.0.2.10" "v1.2.3.4" "http://www.w3.org/2000/svg"',
+					'\tprintf "%s\\n" "$dir" "$DEFAULT_DATA_DIR" "/tmp/work" "/etc/os-release" "127.0.0.1:8080" "192.0.2.10" "v1.2.3.4" "http://www.w3.org/2000/svg" "[12:30]" "[:]" "10.0.0.0/8"',
 					"}",
 					"violations() {",
-					'\tprintf "%s\\n" "/var/lib/app/db" "192.168.1.50:8080" "https://api.internal:8443/v1" "https://api.acme-prod.com/v1" "postgres://admin:s3cr3t@db.prod/app" "arn:aws:s3::987654321098:bucket" ":8080"',
+					'\tprintf "%s\\n" "$LOG_DIR" "/var/lib/app/db" "192.168.1.50:8080" "https://api.internal:8443/v1" "https://api.acme-prod.com/v1" "error.internal" "postgres://admin:s3cr3t@db.prod/app" "arn:aws:s3::987654321098:bucket" ":8080"',
 					"}",
 					"allowed",
 					"violations",
@@ -2631,9 +2642,9 @@ test("four-language conformance: no-hardcoded-endpoint, no-hardcoded-path, no-ha
 			const byRule = (rule: string, sev: string) =>
 				rep.ruleFindings.filter(f => f.rule === rule && f.severity === sev);
 
-			assert.equal(byRule("no-hardcoded-path", "error").length, 1, `${tc.id}: expected 1 no-hardcoded-path error, got ${JSON.stringify(byRule("no-hardcoded-path", "error"))}`);
+			assert.equal(byRule("no-hardcoded-path", "error").length, 2, `${tc.id}: expected 2 no-hardcoded-path errors, got ${JSON.stringify(byRule("no-hardcoded-path", "error"))}`);
 			assert.equal(byRule("no-hardcoded-endpoint", "error").length, 2, `${tc.id}: expected 2 no-hardcoded-endpoint errors, got ${JSON.stringify(byRule("no-hardcoded-endpoint", "error"))}`);
-			assert.equal(byRule("no-hardcoded-endpoint", "advisory").length, 1, `${tc.id}: expected 1 no-hardcoded-endpoint advisory, got ${JSON.stringify(byRule("no-hardcoded-endpoint", "advisory"))}`);
+			assert.equal(byRule("no-hardcoded-endpoint", "advisory").length, 2, `${tc.id}: expected 2 no-hardcoded-endpoint advisories, got ${JSON.stringify(byRule("no-hardcoded-endpoint", "advisory"))}`);
 			assert.equal(byRule("no-hardcoded-credential", "error").length, 2, `${tc.id}: expected 2 no-hardcoded-credential errors, got ${JSON.stringify(byRule("no-hardcoded-credential", "error"))}`);
 			assert.equal(byRule("no-hardcoded-port", "advisory").length, 1, `${tc.id}: expected 1 no-hardcoded-port advisory, got ${JSON.stringify(byRule("no-hardcoded-port", "advisory"))}`);
 			assert.equal(byRule("no-test-sleep", "advisory").length, 1, `${tc.id}: expected 1 no-test-sleep advisory, got ${JSON.stringify(byRule("no-test-sleep", "advisory"))}`);
