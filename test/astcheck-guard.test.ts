@@ -177,3 +177,63 @@ test("live-unit-type-ledger-catches-cross-file-parallel-method-structs-and-unpac
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("advisory-dedupe-suppresses-shifted-line-and-changed-cyc-while-emitting-distinct-symbol", async () => {
+	// Setup
+	const repo = initRepo({ "pkg/a/svc.go": "package a\n" });
+	try {
+		const unitBase = astReport({
+			functions: [
+				{ file: "svc.go", name: "HotOne", line: 10, cyclomatic: 24, cognitive: 30, exported: true },
+				{ file: "svc.go", name: "HotTwo", line: 60, cyclomatic: 22, cognitive: 28, exported: true },
+			],
+		});
+		const edit1 = astReport({
+			functions: [
+				{ file: "svc.go", name: "HotOne", line: 10, cyclomatic: 18, cognitive: 22, exported: true },
+				{ file: "svc.go", name: "HotTwo", line: 60, cyclomatic: 22, cognitive: 28, exported: true },
+			],
+		});
+		const edit2ShiftedAndFurtherReduced = astReport({
+			functions: [
+				{ file: "svc.go", name: "HotOne", line: 14, cyclomatic: 16, cognitive: 19, exported: true },
+				{ file: "svc.go", name: "HotTwo", line: 64, cyclomatic: 22, cognitive: 28, exported: true },
+			],
+		});
+		const edit3DistinctSymbol = astReport({
+			functions: [
+				{ file: "svc.go", name: "HotOne", line: 14, cyclomatic: 16, cognitive: 19, exported: true },
+				{ file: "svc.go", name: "HotTwo", line: 64, cyclomatic: 17, cognitive: 20, exported: true },
+			],
+		});
+		let step = 0;
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) return { code: 0, stdout: JSON.stringify(unitBase), stderr: "" };
+				step += 1;
+				const cur = step === 1 ? edit1 : step === 2 ? edit2ShiftedAndFurtherReduced : edit3DistinctSymbol;
+				return { code: 0, stdout: JSON.stringify(cur), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+
+		// Action
+		const res1 = (await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/svc.go" } }, { cwd: repo })) as
+			| { additionalContext?: string }
+			| undefined;
+		const res2 = await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/svc.go" } }, { cwd: repo });
+		const res3 = (await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/svc.go" } }, { cwd: repo })) as
+			| { additionalContext?: string }
+			| undefined;
+
+		// Assert
+		assert.match(res1?.additionalContext ?? "", /residual-touched-hotspot:.*HotOne/);
+		assert.equal(res2, undefined, "same symbol HotOne with shifted line and updated cyc/cog should stay silent");
+		assert.match(res3?.additionalContext ?? "", /residual-touched-hotspot:.*HotTwo/);
+		assert.doesNotMatch(res3?.additionalContext ?? "", /HotOne/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

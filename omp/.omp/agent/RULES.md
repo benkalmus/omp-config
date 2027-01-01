@@ -60,8 +60,8 @@ Repository-specific guidance belongs in that repository's `AGENTS.md`. Go- and P
 
 ## Verification
 
-- After a change, read the file back and check the logs.
-- Run the repository's test command before implementation to pin expected behavior, and its coverage command after implementation to prove it.
+- Check diagnostics and logs after a change.
+- Run the repository's scoped test and coverage commands in one batched pass after implementation (skip redundant pre-edit test runs on clean HEAD).
 - Run the repository's lint, vet, and build commands before calling the work done.
 - Capture complexity and size metrics on touched code before the first edit and compare after the final edit using the repository's available tool. If no suitable tool is installed, ask before installing or bootstrapping one.
 - Track the repository's size metric before and after. A swelling diff is a red flag.

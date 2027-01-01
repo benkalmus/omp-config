@@ -282,6 +282,7 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"unmerged-target-tests": 83,
 	"dropped-rationale-comment": 83,
 	"uncovered-diff-blocks": 83,
+	"struct-field-bloat": 82,
 	"intra-table-duplicate-row": 82,
 	"duplicate-standalone-test": 82,
 	"two-phase-slice": 81,
@@ -309,7 +310,7 @@ const DYNAMIC_RULE_SCORES: Record<string, DynamicRuleScorer> = {
 	"duplicate-enum": item =>
 		item.severity === "error" ? 95 : Math.min(89, Math.round(65 + (parseSignalRatio(item.message) ?? 0.7) * 25)),
 	"parallel-method-structs": item => (item.severity === "error" ? 91 : 84),
-	"new-struct-sprawl": item => (item.severity === "error" ? 90 : 88),
+	"new-struct-sprawl": () => 88,
 	"mode-param": item => (item.severity === "error" ? 85 : 84),
 	"type-lifetime": item => (item.severity === "error" ? 82 : item.message.includes("unpacked by callers") ? 84 : 60),
 	"similar-function": item => (isSameDirCrossFile(item) ? 83 : 78),

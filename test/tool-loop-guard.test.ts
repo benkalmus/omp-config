@@ -986,3 +986,51 @@ test("iter26-readonly-analyzer-and-which-commands-preserve-read-streak", () => {
 		}
 	}
 });
+
+test("untested-multi-file-drift-nudges-even-after-go-build-and-resets-on-go-test", () => {
+	const state = createGuardState();
+	for (const rel of ["pkg/a.go", "pkg/b.go", "pkg/c.go"]) {
+		observeToolResult(state, {
+			toolName: "write",
+			input: { path: rel, content: "package pkg\n" },
+			content: [{ type: "text", text: `wrote ${rel}` }],
+			isError: false,
+		});
+	}
+	observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go build ./pkg/..." },
+		content: [{ type: "text", text: "build ok" }],
+		isError: false,
+	});
+	let sawNudge = false;
+	for (let i = 0; i < 20; i += 1) {
+		const isEdit = i % 5 === 4;
+		const res = observeToolResult(
+			state,
+			isEdit
+				? {
+					toolName: "edit",
+					input: { path: "pkg/a.go", input: `// step ${i}` },
+					content: [{ type: "text", text: `edited ${i}` }],
+					isError: false,
+				}
+				: {
+					toolName: "read",
+					input: { path: `pkg/other_${i}.go` },
+					content: [{ type: "text", text: `line ${i}` }],
+					isError: false,
+				},
+		);
+		if (res.nudge?.includes("without running tests or committing")) sawNudge = true;
+	}
+	assert.equal(sawNudge, true, "expected untested multi-file drift nudge across interleaved go build + read + edit");
+
+	const afterTest = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: "go test -race ./pkg/..." },
+		content: [{ type: "text", text: "ok pkg" }],
+		isError: false,
+	});
+	assert.equal(afterTest.nudge, undefined);
+});

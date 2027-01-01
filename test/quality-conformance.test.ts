@@ -2480,7 +2480,13 @@ test("polymorphic-interfaces-protocols-inheritance-and-sorters-never-trigger-par
 				[],
 				`${tc.id}: polymorphic types must not trigger parallel-method-structs, got ${JSON.stringify(parHits)}`,
 			);
-			const guardHits = guardViolations(base, rep, false).filter(v => v.includes("parallel-method-structs"));
+			const errParallelMethod = delta.added_rule_findings.filter(
+				f => f.source?.endsWith(":parallel-method") && f.severity === "error",
+			);
+			assert.deepEqual(errParallelMethod, [], `${tc.id}: polymorphic types must not trigger error-severity :parallel-method`);
+			const guardHits = guardViolations(base, rep, false).filter(
+				v => v.includes("parallel-method-structs") || v.includes(":parallel-method"),
+			);
 			assert.deepEqual(guardHits, [], `${tc.id}: guardViolations must not flag polymorphic types`);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

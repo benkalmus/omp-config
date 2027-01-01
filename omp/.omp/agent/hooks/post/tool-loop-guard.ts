@@ -11,6 +11,7 @@ export const READ_STREAK_IMPL_LIMIT = 12;
 export const READ_LINES_IMPL_LIMIT = 1800;
 export const UNVERIFIED_EDIT_STREAK_LIMIT = 8;
 export const MULTI_FILE_EDIT_STREAK_LIMIT = 6;
+export const UNTESTED_MULTI_FILE_CALL_LIMIT = 22;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
@@ -20,6 +21,8 @@ const CODE_FILE_EXT_RE = /\.(?:go|py|tsx?|jsx?|mjs|cjs|rs)$/i;
 const EDIT_OPEN_PREFIX = "@" + "@:open ";
 const VERIFY_CMD_RE =
 	/\b(?:go\s+(?:build|test|vet)|pytest|pyright|ruff|mypy|tsc|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:build|test|check|lint|typecheck))|cargo\s+(?:check|build|test)|make\s+(?:test|check|build|lint))\b/;
+const TEST_OR_COMMIT_CMD_RE =
+	/\b(?:go\s+test|pytest|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+test)|cargo\s+test|make\s+test|git\s+(?:-C\s+\S+\s+)*commit)\b/;
 const READONLY_TOOLS = new Set(["read", "grep", "glob", "find", "lsp", "ast_grep"]);
 const READONLY_BASH_CMDS = new Set([
 	"find", "fd", "rg", "grep", "ls", "ag", "ack",
@@ -107,6 +110,9 @@ function resetReadStreak(state: GuardState): void {
 	state.readLinesSinceNudge = 0;
 }
 
+const callsSinceTestByState = new WeakMap<GuardState, number>();
+const cumulativeEditedByState = new WeakMap<GuardState, Set<string>>();
+
 function resetRunState(state: GuardState): void {
 	state.window = [];
 	state.blockedCalls.clear();
@@ -117,6 +123,8 @@ function resetRunState(state: GuardState): void {
 	state.hasEdited = false;
 	state.editStreak = 0;
 	state.editedFiles.clear();
+	callsSinceTestByState.set(state, 0);
+	cumulativeEditedByState.set(state, new Set());
 }
 
 export function resetGuardState(state: GuardState, sessionId = ""): void {
@@ -267,14 +275,40 @@ function editedCodePathsOf(input: unknown): string[] {
 	return paths;
 }
 
-function isVerificationToolCall(toolName: string, input: unknown): boolean {
-	if (toolName === "bash") return VERIFY_CMD_RE.test(bashCommandOf(input));
+function matchesToolCommand(toolName: string, input: unknown, pattern: RegExp): boolean {
+	if (toolName === "bash") return pattern.test(bashCommandOf(input));
 	if (toolName !== "eval" || !input || typeof input !== "object" || !("code" in input)) return false;
-	return typeof input.code === "string" && VERIFY_CMD_RE.test(input.code);
+	return typeof input.code === "string" && pattern.test(input.code);
+}
+
+function recordCumulativeEdits(state: GuardState, observation: ToolObservation): Set<string> {
+	let files = cumulativeEditedByState.get(state);
+	if (!files) {
+		files = new Set<string>();
+		cumulativeEditedByState.set(state, files);
+	}
+	if (!observation.isError && MUTATING_FILE_TOOLS[observation.toolName]) {
+		for (const p of editedCodePathsOf(observation.input)) files.add(p);
+	}
+	return files;
+}
+
+function updateUntestedMultiFileDrift(state: GuardState, observation: ToolObservation): string | undefined {
+	const cumulativeFiles = recordCumulativeEdits(state, observation);
+	if (!state.hasEdited) return undefined;
+	if (matchesToolCommand(observation.toolName, observation.input, TEST_OR_COMMIT_CMD_RE)) {
+		callsSinceTestByState.set(state, 0);
+		return undefined;
+	}
+	const next = (callsSinceTestByState.get(state) ?? 0) + 1;
+	callsSinceTestByState.set(state, next);
+	if (cumulativeFiles.size < 3 || next < UNTESTED_MULTI_FILE_CALL_LIMIT) return undefined;
+	callsSinceTestByState.set(state, 0);
+	return `${GUARD_TAG} You have run ${next} tool calls across ${cumulativeFiles.size} edited files without running tests or committing. Run your scoped test suite and verification gate now, then commit your clean slice instead of expanding scope across unrelated packages.`;
 }
 
 function updateEditStreak(state: GuardState, observation: ToolObservation): string | undefined {
-	if (isVerificationToolCall(observation.toolName, observation.input)) {
+	if (matchesToolCommand(observation.toolName, observation.input, VERIFY_CMD_RE)) {
 		state.editStreak = 0;
 		state.editedFiles.clear();
 		return undefined;
@@ -402,7 +436,8 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	}
 	const readNudge = updateReadStreak(state, observation, normalized);
 	const editNudge = updateEditStreak(state, observation);
-	const nudge = readNudge ?? editNudge;
+	const driftNudge = updateUntestedMultiFileDrift(state, observation);
+	const nudge = readNudge ?? editNudge ?? driftNudge;
 	return nudge ? { stop: false, nudge } : loop;
 }
 

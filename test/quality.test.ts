@@ -1425,23 +1425,32 @@ test("parallel-method-structs-and-adaptive-topology-rules", () => {
 	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "new-struct-sprawl" && f.severity === "advisory"));
 	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "two-phase-slice" && f.symbol === "matchOutcome"));
 
-	// >=5 new private structs (>=3 single-file) promotes new-struct-sprawl to [90%] error, and reduced legacy func below 15/15 is silent.
-	const fiveStructAfter = report({
+	// Reduced legacy func below 15/15 is silent; struct-field-bloat advises on exported same-file domain structs while skipping unexported/Options/other-file types.
+	const bloatCheckBase = report({
 		prodTypes: [
 			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] },
-			{ file: "setup.go", line: 10, name: "sourceBuilder", exported: false, fields: 6, methods: ["build"] },
-			{ file: "a.go", line: 10, name: "taskState", exported: false, fields: 4, methods: ["run"] },
-			{ file: "b.go", line: 10, name: "searchCtx", exported: false, fields: 4, methods: [] },
-			{ file: "c.go", line: 10, name: "extExec", exported: false, fields: 3, methods: [] },
-			{ file: "d.go", line: 10, name: "builtSrc", exported: false, fields: 3, methods: [] },
+			{ file: "main.go", line: 15, name: "SearchOptions", exported: true, fields: 4, methods: [] },
+			{ file: "main.go", line: 25, name: "scopeState", exported: false, fields: 3, methods: ["step"] },
+		],
+		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 18, cognitive: 36, exported: true })],
+	});
+	const bloatCheckAfter = report({
+		prodTypes: [
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 11, methods: ["Run"] },
+			{ file: "other.go", line: 5, name: "MainSearch", exported: true, fields: 12, methods: [] },
+			{ file: "main.go", line: 15, name: "SearchOptions", exported: true, fields: 10, methods: [] },
+			{ file: "main.go", line: 25, name: "scopeState", exported: false, fields: 9, methods: ["step"] },
 		],
 		functions: [fn({ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 12, cognitive: 13, exported: true })],
 	});
-	const fiveDelta = diffReports(base, fiveStructAfter);
-	assert.equal(fiveDelta.added_rule_findings.some(f => f.rule === "residual-touched-hotspot"), false);
-	const errSprawl = fiveDelta.added_rule_findings.find(f => f.rule === "new-struct-sprawl");
-	assert.equal(errSprawl?.severity, "error");
-	assert.equal(scoreRuleFinding(errSprawl!), 90);
+	const bloatDelta = diffReports(bloatCheckBase, bloatCheckAfter);
+	assert.equal(bloatDelta.added_rule_findings.some(f => f.rule === "residual-touched-hotspot"), false);
+	const bloatHits = bloatDelta.added_rule_findings.filter(f => f.rule === "struct-field-bloat");
+	assert.equal(bloatHits.length, 1);
+	assert.equal(bloatHits[0].file, "main.go");
+	assert.equal(bloatHits[0].symbol, "MainSearch");
+	assert.equal(bloatHits[0].severity, "advisory");
+	assert.equal(scoreRuleFinding(bloatHits[0]), 82);
 });
 
 test("stateful-rule-tension-precedence-resolver-rewrites-conflicting-prescriptions", () => {

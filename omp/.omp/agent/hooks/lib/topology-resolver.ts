@@ -230,18 +230,12 @@ function collectParallelMethodStructFindings(added: ResolvedPrivateType[]): Rule
 	return findings;
 }
 
-function buildSprawlFinding(
-	file: string,
-	line: number,
-	count: number,
-	severity: "error" | "advisory",
-	message: string,
-): RuleFinding {
+function buildSprawlFinding(file: string, line: number, count: number, message: string): RuleFinding {
 	return {
 		rule: "new-struct-sprawl",
 		file,
 		line,
-		severity,
+		severity: "advisory",
 		source: "quality:new-struct-sprawl",
 		symbol: "new-struct-sprawl",
 		value: count,
@@ -258,18 +252,6 @@ function isCognitiveReduction(
 	return before !== null && after.summary.totalCognitive < before.summary.totalCognitive;
 }
 
-function classifyHighSprawl(added: ResolvedPrivateType[], singleFileCount: number, names: string): RuleFinding | null {
-	if (added.length >= 5 && singleFileCount >= 3) {
-		const msg = `refactor added ${added.length} new unexported types (${names}; ${singleFileCount} single-file); collapse single-file helper bags into ONE shared scope struct (${added[0].name} at ${added[0].file}:${added[0].line}) and pass per-call values as method parameters`;
-		return buildSprawlFinding(added[0].file, added[0].line, added.length, "error", msg);
-	}
-	if (added.length >= 4 && singleFileCount >= 2) {
-		const msg = `refactor added ${added.length} new unexported types (${names}; ${singleFileCount} single-file); share ONE cohesive scope/builder struct (${added[0].name} at ${added[0].file}:${added[0].line}) across sibling files instead of minting parallel per-file types`;
-		return buildSprawlFinding(added[0].file, added[0].line, added.length, "advisory", msg);
-	}
-	return null;
-}
-
 function collectAdaptiveStructSprawlFindings(
 	before: QualityReport | null,
 	after: QualityReport,
@@ -279,14 +261,53 @@ function collectAdaptiveStructSprawlFindings(
 	if (!isCognitiveReduction(before, after, opts)) return [];
 	const singleFile = added.filter(t => !t.multiFile);
 	const names = added.slice(0, 6).map(t => t.name).join(", ");
-	const high = classifyHighSprawl(added, singleFile.length, names);
-	if (high) return [high];
+	if (added.length >= 4 && singleFile.length >= 2) {
+		const msg = `refactor added ${added.length} new unexported types (${names}; ${singleFile.length} single-file); share ONE cohesive scope/builder struct (${added[0].name} at ${added[0].file}:${added[0].line}) across sibling files instead of minting parallel per-file types`;
+		return [buildSprawlFinding(added[0].file, added[0].line, added.length, msg)];
+	}
 	const baseHotspots = opts?.baseHotspots ?? before!.summary.hotspotCount;
 	if (after.prodTypes !== undefined && baseHotspots <= 3 && added.length >= 2 && singleFile.length >= 1) {
 		const msg = `unit with ${baseHotspots} baseline hotspot(s) added ${added.length} new unexported types (${names}); reuse ${added[0].name} (${added[0].file}:${added[0].line}) or flat package helpers instead of minting multiple scope/result structs`;
-		return [buildSprawlFinding(added[1].file, added[1].line, added.length, "advisory", msg)];
+		return [buildSprawlFinding(added[1].file, added[1].line, added.length, msg)];
 	}
 	return [];
+}
+
+function isTrackableExportedType(pt: ProdTypeInfo): boolean {
+	return pt.exported && !EXEMPT_TYPE_SUFFIX_RE.test(pt.name);
+}
+
+function indexExportedTypeFields(prodTypes: ProdTypeInfo[]): Map<string, number> {
+	const map = new Map<string, number>();
+	for (const pt of prodTypes) {
+		if (isTrackableExportedType(pt)) map.set(`${pt.file}::${pt.name}`, pt.fields);
+	}
+	return map;
+}
+
+function collectExportedStructBloatFindings(
+	before: QualityReport | null,
+	after: QualityReport,
+	opts?: TopologyOptions,
+): RuleFinding[] {
+	if (!before?.prodTypes || !after.prodTypes || !isCognitiveReduction(before, after, opts)) return [];
+	const beforeFields = indexExportedTypeFields(before.prodTypes);
+	const findings: RuleFinding[] = [];
+	for (const pt of after.prodTypes) {
+		const prev = isTrackableExportedType(pt) ? beforeFields.get(`${pt.file}::${pt.name}`) : undefined;
+		if (prev === undefined || pt.fields - prev < 4) continue;
+		findings.push({
+			rule: "struct-field-bloat",
+			file: pt.file,
+			line: pt.line,
+			severity: "advisory",
+			source: "quality:struct-field-bloat",
+			symbol: pt.name,
+			value: pt.fields,
+			message: `exported type ${pt.name} grew by +${pt.fields - prev} fields (${prev} -> ${pt.fields}) during refactor; avoid stashing temporary build/scratch state on ${pt.name} (use a shared unexported scope struct instead)`,
+		});
+	}
+	return findings;
 }
 
 function hasTwoPhaseShape(t: ResolvedPrivateType): boolean {
@@ -324,12 +345,14 @@ export function collectTopologyFindings(
 	after: QualityReport,
 	opts?: TopologyOptions,
 ): RuleFinding[] {
+	const bloat = collectExportedStructBloatFindings(before, after, opts);
 	const added = collectAddedPrivateTypes(before, after);
-	if (added.length === 0) return [];
+	if (added.length === 0) return bloat;
 	return [
 		...collectParallelMethodStructFindings(added),
 		...collectAdaptiveStructSprawlFindings(before, after, added, opts),
 		...collectTwoPhaseSliceFindings(before, after, added, opts),
+		...bloat,
 	];
 }
 
