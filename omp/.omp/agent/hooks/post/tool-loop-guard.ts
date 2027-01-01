@@ -11,7 +11,7 @@ export const READ_STREAK_IMPL_LIMIT = 12;
 export const READ_LINES_IMPL_LIMIT = 1800;
 export const UNVERIFIED_EDIT_STREAK_LIMIT = 16;
 export const MULTI_FILE_EDIT_STREAK_LIMIT = 12;
-export const UNTESTED_MULTI_FILE_CALL_LIMIT = 22;
+export const UNTESTED_MULTI_FILE_CALL_LIMIT = 45;
 export const POST_GREEN_COMMIT_MIN_CALLS = 55;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
@@ -360,7 +360,7 @@ function updateUntestedMultiFileDrift(
 	if (tracker.editedFiles.size < 3 || tracker.callsSinceTest < UNTESTED_MULTI_FILE_CALL_LIMIT) return undefined;
 	const count = tracker.callsSinceTest;
 	tracker.callsSinceTest = 0;
-	return `${GUARD_TAG} You have run ${count} tool calls across ${tracker.editedFiles.size} edited files without running tests or committing. Run your scoped test suite and verification gate now, then commit your clean slice instead of expanding scope across unrelated packages.`;
+	return `${GUARD_TAG} You have run ${count} tool calls across ${tracker.editedFiles.size} edited files without running tests or committing. Finish any remaining edits in your current task slice, then run fast scoped tests on the touched package only and commit.`;
 }
 
 function updateEditStreak(state: GuardState, observation: ToolObservation): string | undefined {
