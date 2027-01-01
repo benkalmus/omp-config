@@ -2981,3 +2981,81 @@ test("hard-blocked-commit-omits-retry-to-proceed-advisory-pause-and-forbids-unch
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("unchanged-retry-after-advisory-pause-never-double-pauses-when-late-advisory-arrives", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const baseReport = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		let callCount = 0;
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) return { code: 0, stdout: JSON.stringify(baseReport), stderr: "" };
+				callCount += 1;
+				const findings: Array<Record<string, unknown>> = [
+					{
+						rule: "dup-code",
+						file: "a.go",
+						line: 2,
+						severity: "advisory",
+						source: "astcheck:dup-code:parallel-method",
+						symbol: "Run|Other",
+						value: 88,
+						message: "parallel methods Run and Other (overlap=0.82)",
+					},
+				];
+				if (callCount >= 2) {
+					findings.push({
+						rule: "uncovered-diff-blocks",
+						file: "a.go",
+						line: 2,
+						severity: "advisory",
+						source: "quality-gate:uncovered-diff-blocks",
+						symbol: "pkg",
+						value: 83,
+						message: "uncovered diff blocks on warm retry",
+					});
+				}
+				return {
+					code: 0,
+					stdout: JSON.stringify(
+						astReport({
+							functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+							rule_findings: findings,
+						}),
+					),
+					stderr: "",
+				};
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// Action
+		await onStart({}, headlessCtx);
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		const firstPause = (await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: update Run")' } },
+			headlessCtx,
+		)) as { block?: boolean; reason?: string };
+		const unchangedRetry = await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: update Run")' } },
+			headlessCtx,
+		);
+
+		// Assert
+		assert.equal(firstPause?.block, true);
+		assert.match(firstPause?.reason ?? "", /Advisory review/);
+		assert.equal(unchangedRetry, undefined, "unchanged retry after 1-shot advisory pause must pass immediately");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

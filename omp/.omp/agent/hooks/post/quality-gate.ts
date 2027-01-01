@@ -1466,6 +1466,7 @@ export function formatCommitHints(reports: Array<{ pkg: string; diff: QualityDel
 function maybeBlockAdvisoryReview(
 	mode: GateMode,
 	reviewedKeys: Set<string>,
+	dirtyState: DirtyExitState,
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
 	crossAdvisories: RuleFinding[],
 ): string | null {
@@ -1481,8 +1482,9 @@ function maybeBlockAdvisoryReview(
 		seenNow.add(item.key);
 		unseen.push(item);
 	}
-	if (unseen.length === 0) return null;
 	for (const item of unseen) reviewedKeys.add(item.key);
+	if (unseen.length === 0 || dirtyState.advisoryPausePending) return null;
+	dirtyState.advisoryPausePending = true;
 	return (
 		`${GATE_TAG} Advisory review (${unseen.length} high-confidence advisory finding(s) >= ${HIGH_CONFIDENCE_ADVISORY_MIN_SCORE}%):\n` +
 		`${unseen.map(item => item.line).join("\n")}\n` +
@@ -1898,6 +1900,7 @@ interface DirtyExitState {
 	noToolStreak: number;
 	commitBlockedOrPaused: boolean;
 	lastBlockHard: boolean;
+	advisoryPausePending: boolean;
 }
 
 function hashDirtyFileState(repoRoot: string, rel: string): string {
@@ -2081,6 +2084,7 @@ async function recordDirtyToolCall(
 ): Promise<void> {
 	dirtyState.noToolStreak = 0;
 	if (toolName === "edit" || toolName === "write") {
+		dirtyState.advisoryPausePending = false;
 		await ensureInitialDirtyBaseline(pi, ctx.cwd, dirtyState);
 		const targetDir = extractEditedDirHint(toolName, input, ctx.cwd);
 		if (targetDir && targetDir !== ctx.cwd) {
@@ -2148,6 +2152,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		noToolStreak: 0,
 		commitBlockedOrPaused: false,
 		lastBlockHard: false,
+		advisoryPausePending: false,
 	};
 
 	pi.registerCommand("gate", {
@@ -2182,6 +2187,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		dirtyState.noToolStreak = 0;
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
+		dirtyState.advisoryPausePending = false;
 		if (ctx?.agent?.kind !== "sub") {
 			await ensureInitialDirtyBaseline(pi, ctx?.cwd, dirtyState);
 		}
@@ -2216,13 +2222,14 @@ export default function qualityGate(pi: ExtensionAPI): void {
 				}),
 			};
 		}
-		const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, reports, crossAdvisories);
+		const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, dirtyState, reports, crossAdvisories);
 		const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
 		if (combinedPause) {
 			dirtyState.commitBlockedOrPaused = true;
 			dirtyState.lastBlockHard = false;
 			return { block: true, reason: formatPauseBlock(ctx, combinedPause, hints) };
 		}
+		dirtyState.advisoryPausePending = false;
 		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, findings);
 	});
 
