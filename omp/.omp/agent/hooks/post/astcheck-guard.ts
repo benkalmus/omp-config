@@ -64,13 +64,14 @@ class GuardSession {
 	}
 
 	checkHeadlessStop(ctx: { hasUI?: boolean; agent?: { kind?: string } }): { continue: true; additionalContext: string } | undefined {
-		if (ctx.hasUI || ctx.agent?.kind === "sub") return undefined;
+		if (ctx.hasUI) return undefined;
 		if (this.activeFixFiles.size === 0 || this.stopContinuations >= MAX_FIX_STOP_CONTINUATIONS) return undefined;
 		this.stopContinuations += 1;
 		const preview = [...this.activeFixFiles].slice(0, 4).join(", ");
+		const finishStep = ctx.agent?.kind === "sub" ? "run fast scoped checks before returning" : "run fast scoped tests, and commit";
 		return {
 			continue: true,
-			additionalContext: `[astcheck-guard] Unresolved - FIX structural/complexity violations remain (${preview}) on uncommitted edits. Do NOT stop uncommitted: consolidate small step-helper pairs into cohesive cyc<=9/cog<=14 helpers and merge parallel per-file structs into ONE shared struct until - FIX clears, run fast scoped tests, and commit.`,
+			additionalContext: `[astcheck-guard] Unresolved - FIX structural/complexity violations remain (${preview}) on uncommitted edits. Do NOT stop with unresolved violations: consolidate small step-helper pairs into cohesive cyc<=9/cog<=14 helpers and merge parallel per-file structs into ONE shared struct until - FIX clears, then ${finishStep}.`,
 		};
 	}
 

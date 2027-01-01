@@ -89,7 +89,8 @@ async function execSnapshotGit(
 	const opts = deadlineMs === undefined ? { cwd: repoRoot } : { cwd: repoRoot, timeout };
 	const startedAt = Date.now();
 	const res = await pi.exec("git", args, opts).catch(execError);
-	if (isExecTimeout(res.code, `${res.stderr}\n${res.stdout}`, Date.now() - startedAt, timeout)) {
+	if (res.code === 0) return res;
+	if (isExecTimeout(res.code, res.stderr, Date.now() - startedAt, timeout)) {
 		throw new Error("snapshot timed out (commit gate deadline reached)");
 	}
 	return res;

@@ -414,7 +414,7 @@ function combineDiffMintedVerdict(
 	}
 	if (isPromotableDiffDuplicateFn(ruleId, probs, cfg.thresholds)) {
 		return {
-			action: rf.severity !== "error" ? "promote" : "keep",
+			action: rf.severity !== "error" && cfg.promoteAdvisories ? "promote" : "keep",
 			tag: `[adjudicator:diff-duplicate-fn logic=${probs.sameDomainLogic.toFixed(2)} mode=${probs.mergeNeedsModeFlag.toFixed(2)} layer=${probs.crossesLayerBoundary.toFixed(2)}: collapse newly added duplicate functions into one shared helper]`,
 		};
 	}
@@ -531,7 +531,7 @@ function resolvePairVerdict(
 		isPromotableDiffDuplicateFn(ruleId, probs, opts.config.thresholds)
 	) {
 		return {
-			action: rf.severity !== "error" ? "promote" : "keep",
+			action: rf.severity !== "error" && opts.config.promoteAdvisories ? "promote" : "keep",
 			tag: `[adjudicator:diff-duplicate-fn logic=${probs.sameDomainLogic.toFixed(2)} mode=${probs.mergeNeedsModeFlag.toFixed(2)} layer=${probs.crossesLayerBoundary.toFixed(2)}: reuse existing sibling helper instead of adding a duplicate function]`,
 		};
 	}
