@@ -3,10 +3,11 @@ PACKAGES := omp
 # onnxruntime 1.32.0 ships wheels for Python <= 3.14; prefer an interpreter it supports.
 ADJUDICATOR_PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3.13 2>/dev/null || command -v python3.12 2>/dev/null || command -v python3)
 ADJUDICATOR_CACHE := $(HOME)/.cache/omp/adjudicator
+GOBENCH_CACHE := $(HOME)/.cache/omp/gobench
 TARGET ?= .
 MODE ?= suppress
 
-.PHONY: all stow unstow restow backup install-tools install-adjudicator enable-adjudicator disable-adjudicator install-python collab
+.PHONY: all stow unstow restow backup install-tools install-adjudicator enable-adjudicator disable-adjudicator install-gobench install-python collab
 
 all: stow
 
@@ -72,6 +73,14 @@ enable-adjudicator:
 
 disable-adjudicator:
 	node tools/adjudicator/configure.mjs --dir "$(TARGET)" --mode off
+
+# Install the gobench matplotlib + pytest analysis runtime in ~/.cache/omp/gobench/venv.
+install-gobench:
+	mkdir -p "$(GOBENCH_CACHE)"
+	$(ADJUDICATOR_PYTHON) -m venv --clear "$(GOBENCH_CACHE)/venv"
+	"$(GOBENCH_CACHE)/venv/bin/python" -m pip install --quiet --upgrade pip
+	"$(GOBENCH_CACHE)/venv/bin/python" -m pip install --quiet -r tools/gobench/requirements.txt
+	@echo "[gobench] Installed matplotlib + pytest venv at $(GOBENCH_CACHE)/venv"
 
 # Python, Ruff, and Pyright are the Python harness dependencies.
 # pycheck uses only the Python standard library and runs via python3.
