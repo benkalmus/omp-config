@@ -17,6 +17,7 @@ ask:
 tui:
   screen: fullscreen
   mouse: true
+  exitTranscript: false
 task:
   structured: true
   enableLsp: true
@@ -135,7 +136,7 @@ hindsight:
   retainMode: last-turn
   recallMaxTokens: 2048
 power:
-  sleepPrevention: off
+  sleepPrevention: idle
 modelPresets:
   deepseek-1214:
     modelRoles:
