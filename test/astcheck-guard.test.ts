@@ -288,3 +288,45 @@ test("deferred-fragment-file-emits-mid-edit-note-when-caller-references-new-priv
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("headless-session-stop-continues-on-unresolved-fix-and-clears-once-fixed", async () => {
+	// Setup
+	const repo = initRepo({ "pkg/a/svc.go": "package a\n" });
+	try {
+		const unitBase = astReport({
+			functions: [{ file: "svc.go", name: "Run", line: 10, cyclomatic: 3, cognitive: 2, exported: true }],
+		});
+		const brokenAfter = astReport({
+			functions: [{ file: "svc.go", name: "Run", line: 10, cyclomatic: 14, cognitive: 20, exported: true }],
+		});
+		const cleanAfter = astReport({
+			functions: [{ file: "svc.go", name: "Run", line: 10, cyclomatic: 5, cognitive: 6, exported: true }],
+		});
+		let fixed = false;
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const rep = dir.includes("quality-rev-") ? unitBase : fixed ? cleanAfter : brokenAfter;
+				return { code: 0, stdout: JSON.stringify(rep), stderr: "" };
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const onStop = handlers.get("session_stop")!;
+		const headlessCtx = { cwd: repo, hasUI: false };
+
+		// Action
+		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/svc.go" } }, headlessCtx);
+		const stopWhileBroken = (await onStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string };
+		fixed = true;
+		await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/svc.go" } }, headlessCtx);
+		const stopAfterClean = await onStop({}, headlessCtx);
+
+		// Assert
+		assert.equal(stopWhileBroken?.continue, true);
+		assert.match(stopWhileBroken?.additionalContext ?? "", /Unresolved - FIX structural\/complexity violations remain/);
+		assert.equal(stopAfterClean, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

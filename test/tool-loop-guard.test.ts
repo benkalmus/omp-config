@@ -1004,7 +1004,7 @@ test("untested-multi-file-drift-nudges-even-after-go-build-and-resets-on-go-test
 		isError: false,
 	});
 	let sawNudge = false;
-	for (let i = 0; i < 20; i += 1) {
+	for (let i = 0; i < 52; i += 1) {
 		const isEdit = i % 5 === 4;
 		const res = observeToolResult(
 			state,

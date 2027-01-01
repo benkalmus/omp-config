@@ -12,7 +12,7 @@ export const READ_LINES_IMPL_LIMIT = 1800;
 export const UNVERIFIED_EDIT_STREAK_LIMIT = 16;
 export const MULTI_FILE_EDIT_STREAK_LIMIT = 12;
 export const UNTESTED_MULTI_FILE_CALL_LIMIT = 22;
-export const POST_GREEN_COMMIT_MIN_CALLS = 25;
+export const POST_GREEN_COMMIT_MIN_CALLS = 55;
 export const RECOVERY_MARKER = "Auto-continue after stopping a tool-call loop";
 const GUARD_TAG = "[tool-loop-guard]";
 const IGNORED_TOOLS = new Set(["wait"]);
@@ -337,7 +337,7 @@ function evaluatePostGreenCommitNudge(
 	if (!eligible || tracker.totalCalls < POST_GREEN_COMMIT_MIN_CALLS) return undefined;
 	if (!isGreenTestSuiteRun(observation, normalized)) return undefined;
 	tracker.postGreenNudged = true;
-	return `${GUARD_TAG} Test suite passed across ${tracker.editedFiles.size} edited files with 0 commits recorded yet. Lock in this verified green state with one atomic commit now once build/vet and [astcheck-guard] FIX items are clear — do not keep polishing uncommitted (if you refine further afterward, re-verify and git commit --amend --no-edit).`;
+	return `${GUARD_TAG} Test suite passed across ${tracker.editedFiles.size} edited files with 0 commits recorded yet. Once all requested task files/slices are complete and [astcheck-guard] FIX items are clear, create your atomic commit now before optional polishing (if a required task slice is still pending, finish it first; if you refine afterward, re-verify and git commit --amend --no-edit).`;
 }
 
 function updateUntestedMultiFileDrift(

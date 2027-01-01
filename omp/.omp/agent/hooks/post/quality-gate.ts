@@ -2016,7 +2016,7 @@ class PendingCommitCheck {
 		dirtyState.lastBlockHard = false;
 		if (!this.advisoryBody) return undefined;
 		return this.withAdvisory(
-			`Commit verified on HEAD (${afterSha.slice(0, 10)}). If no further code changes are planned for this step, check git status --short once and deliver your report.`,
+			`Commit verified on HEAD (${afterSha.slice(0, 10)}) — all quality gates passed and non-blocking advisories above are already accepted. Do NOT re-edit files just to chase non-blocking advisories; if all requested task slices are complete, check git status --short once and deliver your report now.`,
 		);
 	}
 }

@@ -39,17 +39,39 @@ interface SlicingDelta {
 	hotspotDelta: number;
 }
 
+const MAX_FIX_STOP_CONTINUATIONS = 2;
+
 class GuardSession {
 	readonly sessionBaseByRepo = new Map<string, string>();
 	readonly emittedNotes = new Set<string>();
 	readonly emittedAdvisories = new Set<string>();
 	readonly unitLiveFiles = new Map<string, Map<string, FileComplexityTotals>>();
+	readonly activeFixFiles = new Set<string>();
+	stopContinuations = 0;
 
 	reset(): void {
 		this.sessionBaseByRepo.clear();
 		this.emittedNotes.clear();
 		this.emittedAdvisories.clear();
 		this.unitLiveFiles.clear();
+		this.activeFixFiles.clear();
+		this.stopContinuations = 0;
+	}
+
+	recordFixState(rel: string, hasFix: boolean): void {
+		if (hasFix) this.activeFixFiles.add(rel);
+		else this.activeFixFiles.delete(rel);
+	}
+
+	checkHeadlessStop(ctx: { hasUI?: boolean; agent?: { kind?: string } }): { continue: true; additionalContext: string } | undefined {
+		if (ctx.hasUI || ctx.agent?.kind === "sub") return undefined;
+		if (this.activeFixFiles.size === 0 || this.stopContinuations >= MAX_FIX_STOP_CONTINUATIONS) return undefined;
+		this.stopContinuations += 1;
+		const preview = [...this.activeFixFiles].slice(0, 4).join(", ");
+		return {
+			continue: true,
+			additionalContext: `[astcheck-guard] Unresolved - FIX structural/complexity violations remain (${preview}) on uncommitted edits. Do NOT stop uncommitted: consolidate small step-helper pairs into cohesive cyc<=9/cog<=14 helpers and merge parallel per-file structs into ONE shared struct until - FIX clears, run fast scoped tests, and commit.`,
+		};
 	}
 
 	private recordFreshAdvisory(rel: string, line: string): boolean {
@@ -87,6 +109,7 @@ class GuardSession {
 	): string | null {
 		const parts: string[] = [];
 		const violations = collectGuardViolations(baseline.base, current, true, null);
+		this.recordFixState(rel, violations.length > 0);
 		if (violations.length > 0) parts.push(violationNote(rel, current.summary, violations, ""));
 		const advisoryNote = this.unseenAdvisoryNote(rel, guardAdvisories(baseline.base, current, referenceConfig));
 		recordUnseenNotes(parts, [advisoryNote, testCaseNote(rel, baseline.baseSrc, src)], this.emittedNotes);
@@ -105,6 +128,7 @@ class GuardSession {
 		const slicingDelta = computeSlicingDelta(baseline, current, targetBase, this.unitLiveFiles);
 		const topology = buildTopologyOptions(baseline, slicingDelta);
 		const violations = collectGuardViolations(baseline.base, current, false, slicingDelta, topology);
+		this.recordFixState(rel, violations.length > 0);
 		if (violations.length > 0) {
 			parts.push(violationNote(rel, current.summary, violations, prodLineInfo(baseline, src)));
 		}
@@ -620,6 +644,33 @@ function testCaseNote(rel: string, baseSrc: string | undefined, src: string): st
 	return `NOTE ${rel}: test cases changed vs HEAD (${tcSummary}) — double-check that every removed or edited test case is intentional and behavior is still covered`;
 }
 
+async function handleGuardToolResult(
+	pi: ExtensionAPI,
+	event: { isError?: boolean; toolName: string; input?: unknown },
+	ctx: { cwd: string; hasUI?: boolean },
+	session: GuardSession,
+): Promise<{ additionalContext: string } | undefined> {
+	if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return undefined;
+	const paths = [...new Set(collectEditedPaths(event.toolName, event.input as Record<string, unknown>))].filter(
+		p => adapterForPath(p) !== null,
+	);
+	if (paths.length === 0) return undefined;
+	const notes: string[] = [];
+	for (const rel of paths) {
+		const note = await processEditedPath(pi, ctx.cwd, rel, session);
+		if (note) notes.push(note);
+	}
+	if (notes.length === 0) return undefined;
+	const hasFix = notes.some(n => n.startsWith("FIX ") || n.includes("\n- FIX "));
+	const headlessFooter =
+		!ctx.hasUI && hasFix
+			? "\n(headless mode: do not stop or ask the user; resolve - FIX structural/complexity violations in your production files BEFORE writing new test files or running full test suites, because git commit will hard-block on them; merge parallel structs into ONE shared struct, keep unexported structs <=10 fields by passing per-call args to methods, and unify duplicate branches)"
+			: "";
+	return {
+		additionalContext: `[astcheck-guard]\n${notes.map(n => `- ${n}`).join("\n")}${headlessFooter}`,
+	};
+}
+
 export default function astcheckGuard(pi: ExtensionAPI): void {
 	const session = new GuardSession();
 
@@ -627,27 +678,7 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 		session.reset();
 	});
 
-	pi.on("tool_result", async (event, ctx) => {
-		if (event.isError) return;
-		if (event.toolName !== "edit" && event.toolName !== "write") return;
+	pi.on("tool_result", async (event, ctx) => handleGuardToolResult(pi, event, ctx, session));
 
-		const paths = [...new Set(collectEditedPaths(event.toolName, event.input as Record<string, unknown>))].filter(p => adapterForPath(p) !== null);
-		if (paths.length === 0) return;
-
-		const notes: string[] = [];
-		for (const rel of paths) {
-			const note = await processEditedPath(pi, ctx.cwd, rel, session);
-			if (note) notes.push(note);
-		}
-
-		if (notes.length === 0) return;
-		const hasFix = notes.some(n => n.startsWith("FIX ") || n.includes("\n- FIX "));
-		const headlessFooter =
-			!ctx.hasUI && hasFix
-				? "\n(headless mode: do not stop or ask the user; resolve - FIX structural/complexity violations in your production files BEFORE writing new test files or running full test suites, because git commit will hard-block on them; merge parallel structs into ONE shared struct, keep unexported structs <=10 fields by passing per-call args to methods, and unify duplicate branches)"
-				: "";
-		return {
-			additionalContext: `[astcheck-guard]\n${notes.map(n => `- ${n}`).join("\n")}${headlessFooter}`,
-		};
-	});
+	pi.on("session_stop", async (_event, ctx) => session.checkHeadlessStop(ctx));
 }
