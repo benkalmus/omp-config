@@ -1425,7 +1425,7 @@ test("parallel-method-structs-and-adaptive-topology-rules", () => {
 	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "new-struct-sprawl" && f.severity === "advisory"));
 	assert.ok(lowDelta.added_rule_findings.some(f => f.rule === "two-phase-slice" && f.symbol === "matchOutcome"));
 
-	// Reduced legacy func below 15/15 is silent; struct-field-bloat advises on exported same-file domain structs while skipping unexported/Options/other-file types.
+	// Reduced legacy func below 15/15 is silent; struct-field-bloat blocks >=+3 field growth on exported same-file domain structs while skipping unexported/Options/other-file types.
 	const bloatCheckBase = report({
 		prodTypes: [
 			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 6, methods: ["Run"] },
@@ -1436,7 +1436,7 @@ test("parallel-method-structs-and-adaptive-topology-rules", () => {
 	});
 	const bloatCheckAfter = report({
 		prodTypes: [
-			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 11, methods: ["Run"] },
+			{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 9, methods: ["Run"] },
 			{ file: "other.go", line: 5, name: "MainSearch", exported: true, fields: 12, methods: [] },
 			{ file: "main.go", line: 15, name: "SearchOptions", exported: true, fields: 10, methods: [] },
 			{ file: "main.go", line: 25, name: "scopeState", exported: false, fields: 9, methods: ["step"] },
@@ -1449,8 +1449,8 @@ test("parallel-method-structs-and-adaptive-topology-rules", () => {
 	assert.equal(bloatHits.length, 1);
 	assert.equal(bloatHits[0].file, "main.go");
 	assert.equal(bloatHits[0].symbol, "MainSearch");
-	assert.equal(bloatHits[0].severity, "advisory");
-	assert.equal(scoreRuleFinding(bloatHits[0]), 82);
+	assert.equal(bloatHits[0].severity, "error");
+	assert.equal(scoreRuleFinding(bloatHits[0]), 89);
 });
 
 test("stateful-rule-tension-precedence-resolver-rewrites-conflicting-prescriptions", () => {

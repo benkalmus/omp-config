@@ -1034,3 +1034,48 @@ test("untested-multi-file-drift-nudges-even-after-go-build-and-resets-on-go-test
 	});
 	assert.equal(afterTest.nudge, undefined);
 });
+
+test("headless-main-blocks-writing-task-subagents-while-allowing-readonly-subagents-and-ui-sessions", async () => {
+	// Setup
+	const headless = createHook("refactor injection", "main");
+	headless.ctx.hasUI = false;
+	const onHeadlessCall = headless.handlers.get("tool_call") as Handler;
+
+	const ui = createHook("refactor injection", "main");
+	ui.ctx.hasUI = true;
+	const onUiCall = ui.handlers.get("tool_call") as Handler;
+
+	// Action
+	const blockedDefault = (await onHeadlessCall(
+		{ toolName: "task", input: { context: "g", tasks: [{ task: "edit mainsearch.go", solutionSpace: "s" }] } },
+		headless.ctx,
+	)) as HookResult;
+	const blockedSonic = (await onHeadlessCall(
+		{ toolName: "task", input: { context: "g", tasks: [{ agent: "sonic", task: "edit", solutionSpace: "s" }] } },
+		headless.ctx,
+	)) as HookResult;
+	const allowedReadonly = await onHeadlessCall(
+		{
+			toolName: "task",
+			input: {
+				context: "g",
+				tasks: [
+					{ agent: "scout", task: "inspect", solutionSpace: "s" },
+					{ agent: "architect", task: "blueprint", solutionSpace: "s" },
+				],
+			},
+		},
+		headless.ctx,
+	);
+	const allowedUi = await onUiCall(
+		{ toolName: "task", input: { context: "g", tasks: [{ task: "edit mainsearch.go", solutionSpace: "s" }] } },
+		ui.ctx,
+	);
+
+	// Assert
+	assert.equal(blockedDefault.block, true);
+	assert.match(blockedDefault.reason ?? "", /do not delegate code edits to writing subagents/);
+	assert.equal(blockedSonic.block, true);
+	assert.equal(allowedReadonly, undefined);
+	assert.equal(allowedUi, undefined);
+});

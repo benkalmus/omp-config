@@ -282,7 +282,7 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"unmerged-target-tests": 83,
 	"dropped-rationale-comment": 83,
 	"uncovered-diff-blocks": 83,
-	"struct-field-bloat": 82,
+	"struct-field-bloat": 89,
 	"intra-table-duplicate-row": 82,
 	"duplicate-standalone-test": 82,
 	"two-phase-slice": 81,

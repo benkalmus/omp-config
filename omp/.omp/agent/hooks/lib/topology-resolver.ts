@@ -295,16 +295,16 @@ function collectExportedStructBloatFindings(
 	const findings: RuleFinding[] = [];
 	for (const pt of after.prodTypes) {
 		const prev = isTrackableExportedType(pt) ? beforeFields.get(`${pt.file}::${pt.name}`) : undefined;
-		if (prev === undefined || pt.fields - prev < 4) continue;
+		if (prev === undefined || pt.fields - prev < 3) continue;
 		findings.push({
 			rule: "struct-field-bloat",
 			file: pt.file,
 			line: pt.line,
-			severity: "advisory",
+			severity: "error",
 			source: "quality:struct-field-bloat",
 			symbol: pt.name,
 			value: pt.fields,
-			message: `exported type ${pt.name} grew by +${pt.fields - prev} fields (${prev} -> ${pt.fields}) during refactor; avoid stashing temporary build/scratch state on ${pt.name} (use a shared unexported scope struct instead)`,
+			message: `exported type ${pt.name} grew by +${pt.fields - prev} fields (${prev} -> ${pt.fields}) during refactor; do NOT stash build/task inputs on existing exported types (breaks struct-equality tests and bloats type lifetime) — keep shared inputs on ONE unexported scope struct instead`,
 		});
 	}
 	return findings;

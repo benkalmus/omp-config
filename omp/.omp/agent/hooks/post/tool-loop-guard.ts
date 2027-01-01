@@ -32,6 +32,9 @@ const READONLY_BASH_CMDS = new Set([
 const READONLY_GIT_SUBCMDS = new Set([
 	"status", "diff", "log", "show", "blame", "grep", "rev-parse", "ls-files", "ls-tree",
 ]);
+const READONLY_SUBAGENTS = new Set([
+	"scout", "architect", "challenger", "reviewer", "security-reviewer", "critic-behavior", "critic-style",
+]);
 const RECOVERY_POLL_MS = 200;
 const RECOVERY_MAX_POLLS = 75;
 
@@ -325,6 +328,22 @@ function updateEditStreak(state: GuardState, observation: ToolObservation): stri
 }
 
 // bashFamilyKey returns the executable of the first command segment that is neither a `cd` nor an assignment, so a `cd repo && cmd` prefix does not hide the command head.
+function taskItemAgent(item: unknown): string {
+	if (!item || typeof item !== "object") return "";
+	const raw = (item as { agent?: unknown }).agent;
+	return typeof raw === "string" ? raw.trim() : "";
+}
+
+function hasWritingTaskSubagent(input: unknown): boolean {
+	const tasks = (input as { tasks?: unknown } | null)?.tasks;
+	if (!Array.isArray(tasks) || tasks.length === 0) return false;
+	for (const item of tasks) {
+		const agent = taskItemAgent(item);
+		if (!agent || !READONLY_SUBAGENTS.has(agent)) return true;
+	}
+	return false;
+}
+
 function bashFamilyKey(input: unknown): string {
 	const cmd = bashCommandOf(input).replace(HARMLESS_REDIR_RE, " ").trim();
 	if (!cmd) return "";
@@ -583,6 +602,12 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", async (event, ctx) => {
 		syncSession(state, ctx);
+		if (event.toolName === "task" && !ctx.hasUI && !isSubagent(ctx) && hasWritingTaskSubagent(event.input)) {
+			return {
+				block: true,
+				reason: `${GUARD_TAG} Headless Lean Implementer mode: do not delegate code edits to writing subagents (task/sonic) — parallel subagents fragment shared package types, bypass unit-wide [astcheck-guard] deduplication, and add multi-minute coordination overhead. Edit the target files directly in this main session.`,
+			};
+		}
 		if (!isBlockedCall(state, event.toolName, event.input)) return;
 		const summary = `blocked repeat of ${event.toolName}`;
 		return { block: true, reason: stopLoop(ctx, summary) };
