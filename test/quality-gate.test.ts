@@ -3112,3 +3112,69 @@ test("headless-partial-commit-omitting-untracked-test-file-flags-incomplete-comm
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("headless-unattempted-dirty-stop-continues-once-unless-prompt-forbids-commit", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const rep = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		const { pi, handlers } = makePi({
+			astcheck: () => ({ code: 0, stdout: JSON.stringify(rep), stderr: "" }),
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const onStop = handlers.get("session_stop")!;
+
+		// Action 1: prompt explicitly says "do not commit" -> never continues on stop.
+		const forbidCtx = {
+			cwd: repo,
+			hasUI: false,
+			ui: { notify() {} },
+			sessionManager: { getBranch: () => [{ message: { role: "user", content: "Edit pkg/a.go; do not commit." } }] },
+		};
+		await onStart({}, forbidCtx);
+		await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, forbidCtx);
+		writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		assert.equal(await onStop({}, forbidCtx), undefined);
+
+		// Action 2: normal headless session edits pkg/a.go and stops with 0 commits -> continues once, then clean commit emits headless confirmation.
+		gitRun(repo, ["checkout", "--", "pkg/a.go"]);
+		const headlessCtx = {
+			cwd: repo,
+			hasUI: false,
+			ui: { notify() {} },
+			sessionManager: { getBranch: () => [{ message: { role: "user", content: "Update Run to return 2 and commit locally." } }] },
+		};
+		await onStart({}, headlessCtx);
+		await onCall({ toolName: "write", input: { path: "pkg/a.go" } }, headlessCtx);
+		writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		writeRepoFile(
+			repo,
+			"pkg/a_test.go",
+			'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 1 { t.Fatal() } }\nfunc TestRunTwo(t *testing.T) { if Run() != 2 { t.Fatal() } }\n',
+		);
+
+		const stop1 = (await onStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string };
+		const stop2 = await onStop({}, headlessCtx);
+		const commitEvt = { toolName: "eval", input: { code: 'await d.commit("feat: return 2")' } };
+		assert.equal(await onCall(commitEvt, headlessCtx), undefined);
+		gitRun(repo, ["add", "pkg/a.go", "pkg/a_test.go"]);
+		gitRun(repo, ["commit", "-m", "feat: return 2"]);
+		const cleanPost = (await onResult({ ...commitEvt, isError: false }, headlessCtx)) as { additionalContext?: string };
+
+		// Assert
+		assert.equal(stop1?.continue, true);
+		assert.match(stop1?.additionalContext ?? "", /with 0 commits recorded yet/);
+		assert.equal(stop2, undefined, "unattempted dirty stop must only fire once");
+		assert.match(cleanPost?.additionalContext ?? "", /Clean commit verified on HEAD/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

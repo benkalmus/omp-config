@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible 3-head DistilBERT trainer, real-only val calibrator, and int8 CPU ONNX exporter."""
+"""Reproducible 3-head CodeBERTa trainer, real-only val calibrator, and int8 CPU ONNX exporter."""
 
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ from typing import Any
 
 if str(Path(__file__).resolve().parents[2]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.adjudicator.adjudicator_worker import format_pair_prompt
+from tools.adjudicator.adjudicator_worker import encode_balanced_pair
 
-MODEL_NAME = "distilbert/distilbert-base-uncased"
-MAX_LEN = 384
+MODEL_NAME = "huggingface/CodeBERTa-small-v1"
+MAX_LEN = 512
 PRED_NAMES = ("same_domain_logic", "merge_needs_mode_flag", "crosses_layer_boundary")
 SYNTH_PREFIXES = ("synth:", "extra_fam_")
 
@@ -32,8 +32,9 @@ class TrainConfig:
     val_jsonl: Path
     holdout_jsonl: Path
     out_dir: Path
+    model_name: str = MODEL_NAME
     epochs: int = 5
-    batch_size: int = 24
+    batch_size: int = 16
     lr: float = 3e-5
     seed: int = 42
 
@@ -89,8 +90,23 @@ def prepare_splits(cfg: TrainConfig) -> tuple[list[dict[str, Any]], list[dict[st
 
 
 def _encode_split(tokenizer: Any, np_mod: Any, rows: list[dict[str, Any]]) -> tuple[dict[str, Any], Any]:
-    texts = [format_pair_prompt(str(r["rule"]), str(r["snippetA"]), str(r["snippetB"])) for r in rows]
-    enc = tokenizer(texts, truncation=True, padding=True, max_length=MAX_LEN, return_tensors="pt")
+    torch_mod = importlib.import_module("torch")
+    backend = tokenizer.backend_tokenizer
+    backend.no_truncation()
+    backend.no_padding()
+    pad_id = int(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 1)
+
+    seq_ids = [
+        encode_balanced_pair(backend, str(r["rule"]), str(r["snippetA"]), str(r["snippetB"]), MAX_LEN)
+        for r in rows
+    ]
+    width = max((len(s) for s in seq_ids), default=1)
+    padded_ids = [s + [pad_id] * (width - len(s)) for s in seq_ids]
+    padded_mask = [[1] * len(s) + [0] * (width - len(s)) for s in seq_ids]
+    enc = {
+        "input_ids": torch_mod.tensor(padded_ids, dtype=torch_mod.long),
+        "attention_mask": torch_mod.tensor(padded_mask, dtype=torch_mod.long),
+    }
     labels = np_mod.array([r["labels"] for r in rows], dtype=np_mod.float32)
     return enc, labels
 
@@ -162,9 +178,9 @@ def train_and_calibrate(cfg: TrainConfig, train_rows: list[dict[str, Any]], val_
     np_mod.random.seed(cfg.seed)
     rng = random.Random(cfg.seed)
 
-    tokenizer = tf_mod.AutoTokenizer.from_pretrained(MODEL_NAME)
+    tokenizer = tf_mod.AutoTokenizer.from_pretrained(cfg.model_name)
     model = tf_mod.AutoModelForSequenceClassification.from_pretrained(
-        MODEL_NAME, num_labels=3, problem_type="multi_label_classification"
+        cfg.model_name, num_labels=3, problem_type="multi_label_classification"
     )
     device = torch_mod.device("mps" if torch_mod.backends.mps.is_available() else "cpu")
     model.to(device)
@@ -200,7 +216,13 @@ def train_and_calibrate(cfg: TrainConfig, train_rows: list[dict[str, Any]], val_
     return model, tokenizer, _calibrate_temperatures(best_logits, y_va)
 
 
-def export_int8_onnx(model: Any, tokenizer: Any, temps: list[float], out_dir: Path) -> dict[str, Any]:
+def export_int8_onnx(
+    model: Any,
+    tokenizer: Any,
+    temps: list[float],
+    out_dir: Path,
+    model_name: str = MODEL_NAME,
+) -> dict[str, Any]:
     """Export fp32 ONNX, quantize dynamically to int8, and return SHA-256 manifest metadata."""
     torch_mod = importlib.import_module("torch")
     quant_mod = importlib.import_module("onnxruntime.quantization")
@@ -225,7 +247,7 @@ def export_int8_onnx(model: Any, tokenizer: Any, temps: list[float], out_dir: Pa
     fp32_path.unlink(missing_ok=True)
 
     cal = {
-        "model_name": MODEL_NAME,
+        "model_name": model_name,
         "quantization": "int8_dynamic",
         "max_length": MAX_LEN,
         "predicates": list(PRED_NAMES),
@@ -255,12 +277,12 @@ def _wilson_ci(k: int, n: int) -> list[float]:
 
 
 def _infer_holdout_row(sess: Any, tok: Any, np_mod: Any, row: dict[str, Any], temps: list[float]) -> tuple[list[float], float]:
-    prompt = format_pair_prompt(str(row["rule"]), str(row["snippetA"]), str(row["snippetB"]))
     s0 = time.perf_counter()
-    enc = tok.encode(prompt)
+    token_ids = encode_balanced_pair(tok, str(row["rule"]), str(row["snippetA"]), str(row["snippetB"]), MAX_LEN)
+    ids = np_mod.array([token_ids], dtype=np_mod.int64)
     feeds = {
-        "input_ids": np_mod.array([enc.ids], dtype=np_mod.int64),
-        "attention_mask": np_mod.array([enc.attention_mask], dtype=np_mod.int64),
+        "input_ids": ids,
+        "attention_mask": np_mod.ones_like(ids, dtype=np_mod.int64),
     }
     logits = sess.run(["logits"], feeds)[0][0]
     probs = [1.0 / (1.0 + math.exp(-float(logits[0]) / temps[0])), 1.0 / (1.0 + math.exp(-float(logits[1]) / temps[1])), 1.0 / (1.0 + math.exp(-float(logits[2]) / temps[2]))]
@@ -293,7 +315,8 @@ def evaluate_holdout(out_dir: Path, holdout: list[dict[str, Any]], temps: list[f
 
     t0 = time.perf_counter()
     tok = tok_mod.Tokenizer.from_file(str(out_dir / "tokenizer.json"))
-    tok.enable_truncation(max_length=MAX_LEN)
+    tok.no_truncation()
+    tok.no_padding()
     opts = ort_mod.SessionOptions()
     opts.intra_op_num_threads = 4
     sess = ort_mod.InferenceSession(str(out_dir / "adjudicator_int8.onnx"), sess_options=opts, providers=["CPUExecutionProvider"])
@@ -337,6 +360,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--holdout-jsonl", type=Path, required=True)
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--manifest-out", type=Path, default=None)
+    p.add_argument("--model-name", type=str, default=MODEL_NAME)
     p.add_argument("--epochs", type=int, default=5)
     args = p.parse_args(argv)
 
@@ -345,11 +369,12 @@ def main(argv: list[str] | None = None) -> int:
         val_jsonl=args.val_jsonl,
         holdout_jsonl=args.holdout_jsonl,
         out_dir=args.out_dir,
+        model_name=args.model_name,
         epochs=args.epochs,
     )
     train_rows, val_rows, holdout = prepare_splits(cfg)
     model, tokenizer, temps = train_and_calibrate(cfg, train_rows, val_rows)
-    manifest = export_int8_onnx(model, tokenizer, temps, cfg.out_dir)
+    manifest = export_int8_onnx(model, tokenizer, temps, cfg.out_dir, model_name=cfg.model_name)
     manifest["train_rows"] = len(train_rows)
     manifest["real_val_rows"] = len(val_rows)
     manifest["holdout_eval"] = evaluate_holdout(cfg.out_dir, holdout, temps)

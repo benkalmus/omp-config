@@ -53,6 +53,33 @@ const IGNORED_OVERLAP_METHODS = new Set([
 
 const APPLY_METHOD_NAMES = new Set(["apply", "writeback", "write_back", "commit"]);
 
+const INVERSE_METHOD_SUFFIXES = new Set([
+	"add|delete",
+	"add|remove",
+	"after|before",
+	"begin|end",
+	"close|open",
+	"dec|inc",
+	"decode|encode",
+	"down|up",
+	"enter|exit",
+	"first|last",
+	"format|parse",
+	"from|to",
+	"get|set",
+	"head|tail",
+	"in|out",
+	"left|right",
+	"load|save",
+	"load|store",
+	"lock|unlock",
+	"marshal|unmarshal",
+	"max|min",
+	"pop|push",
+	"read|write",
+	"start|stop",
+]);
+
 function normalizeMethodReceiver(fnName: string): { recv: string; method: string } | null {
 	const dot = fnName.indexOf(".");
 	if (dot <= 0) return null;
@@ -230,12 +257,78 @@ function collectParallelMethodStructFindings(added: ResolvedPrivateType[]): Rule
 	return findings;
 }
 
-function buildSprawlFinding(file: string, line: number, count: number, message: string): RuleFinding {
+function groupMethodStemsBySuffix(methods: string[]): Map<string, Set<string>> {
+	const bySuffix = new Map<string, Set<string>>();
+	for (const method of methods) {
+		if (IGNORED_OVERLAP_METHODS.has(method.toLowerCase())) continue;
+		const tokens = method
+			.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+			.replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+			.split(/_+/)
+			.filter(Boolean);
+		if (tokens.length < 2) continue;
+		const stem = tokens.slice(0, -1).map(tok => tok.toLowerCase()).join("_");
+		const suffix = tokens[tokens.length - 1]!.toLowerCase();
+		let stems = bySuffix.get(suffix);
+		if (!stems) {
+			stems = new Set();
+			bySuffix.set(suffix, stems);
+		}
+		stems.add(stem);
+	}
+	return bySuffix;
+}
+
+function findTwinSuffixStems(
+	bySuffix: Map<string, Set<string>>,
+): { sufA: string; sufB: string; shared: string[] } | null {
+	const suffixes = [...bySuffix.keys()].sort();
+	for (let i = 0; i < suffixes.length; i++) {
+		for (let j = i + 1; j < suffixes.length; j++) {
+			const sufA = suffixes[i]!;
+			const sufB = suffixes[j]!;
+			if (INVERSE_METHOD_SUFFIXES.has(`${sufA}|${sufB}`)) continue;
+			const stemsB = bySuffix.get(sufB)!;
+			const shared = [...bySuffix.get(sufA)!].filter(stem => stemsB.has(stem)).sort();
+			if (shared.length === 2 && INVERSE_METHOD_SUFFIXES.has(`${shared[0]}|${shared[1]}`)) continue;
+			if (shared.length >= 2) return { sufA, sufB, shared };
+		}
+	}
+	return null;
+}
+
+function collectParallelTwinMethodFindings(added: ResolvedPrivateType[]): RuleFinding[] {
+	const findings: RuleFinding[] = [];
+	for (const t of added) {
+		if (t.methods.length < 4) continue;
+		const twin = findTwinSuffixStems(groupMethodStemsBySuffix(t.methods));
+		if (!twin) continue;
+		findings.push({
+			rule: "parallel-twin-methods",
+			file: t.file,
+			line: t.line,
+			severity: "error",
+			source: "quality:parallel-twin-methods",
+			symbol: `${t.name}:${twin.sufA}|${twin.sufB}`,
+			value: twin.shared.length,
+			message: `newly added unexported type ${t.name} (${t.file}:${t.line}) defines parallel *${twin.sufA}/*${twin.sufB} twin methods across [${twin.shared.join(", ")}]; collapse shared setup/branching into ONE cohesive method per concern and pass caller-varying values as arguments (without a bool mode flag)`,
+		});
+	}
+	return findings;
+}
+
+function buildSprawlFinding(
+	file: string,
+	line: number,
+	count: number,
+	severity: "error" | "advisory",
+	message: string,
+): RuleFinding {
 	return {
 		rule: "new-struct-sprawl",
 		file,
 		line,
-		severity: "advisory",
+		severity,
 		source: "quality:new-struct-sprawl",
 		symbol: "new-struct-sprawl",
 		value: count,
@@ -263,12 +356,12 @@ function collectAdaptiveStructSprawlFindings(
 	const names = added.slice(0, 6).map(t => t.name).join(", ");
 	if (added.length >= 4 && singleFile.length >= 2) {
 		const msg = `refactor added ${added.length} new unexported types (${names}; ${singleFile.length} single-file); share ONE cohesive scope/builder struct (${added[0].name} at ${added[0].file}:${added[0].line}) across sibling files instead of minting parallel per-file types`;
-		return [buildSprawlFinding(added[0].file, added[0].line, added.length, msg)];
+		return [buildSprawlFinding(added[0].file, added[0].line, added.length, "error", msg)];
 	}
 	const baseHotspots = opts?.baseHotspots ?? before!.summary.hotspotCount;
 	if (after.prodTypes !== undefined && baseHotspots <= 3 && added.length >= 2 && singleFile.length >= 1) {
 		const msg = `unit with ${baseHotspots} baseline hotspot(s) added ${added.length} new unexported types (${names}); reuse ${added[0].name} (${added[0].file}:${added[0].line}) or flat package helpers instead of minting multiple scope/result structs`;
-		return [buildSprawlFinding(added[1].file, added[1].line, added.length, msg)];
+		return [buildSprawlFinding(added[1].file, added[1].line, added.length, "advisory", msg)];
 	}
 	return [];
 }
@@ -350,6 +443,7 @@ export function collectTopologyFindings(
 	if (added.length === 0) return bloat;
 	return [
 		...collectParallelMethodStructFindings(added),
+		...collectParallelTwinMethodFindings(added),
 		...collectAdaptiveStructSprawlFindings(before, after, added, opts),
 		...collectTwoPhaseSliceFindings(before, after, added, opts),
 		...bloat,
@@ -399,8 +493,19 @@ function parallelPairKey(symbol: string | undefined): string | null {
 	return parts.length === 2 ? `${parts[0]}|${parts[1]}` : null;
 }
 
+function dirOfRelFile(file: string): string {
+	const norm = file.replaceAll("\\", "/");
+	const idx = norm.lastIndexOf("/");
+	return idx >= 0 ? norm.slice(0, idx) : "";
+}
+
+function canShareAcrossFiles(primary: ResolvedPrivateType, targetFile: string): boolean {
+	if (primary.multiFile || primary.file === targetFile) return true;
+	return primary.file.endsWith(".go") && targetFile.endsWith(".go") && dirOfRelFile(primary.file) === dirOfRelFile(targetFile);
+}
+
 function rewriteWideReturnTuple(rf: RuleFinding, primary: ResolvedPrivateType | null): RuleFinding {
-	if (!primary || rf.rule !== "wide-return-tuple") return rf;
+	if (!primary || rf.rule !== "wide-return-tuple" || !canShareAcrossFiles(primary, rf.file)) return rf;
 	const sym = rf.symbol || "helper";
 	const total = rf.value ?? 4;
 	return {
@@ -409,18 +514,41 @@ function rewriteWideReturnTuple(rf: RuleFinding, primary: ResolvedPrivateType | 
 	};
 }
 
-function rewriteResidualHotspot(rf: RuleFinding, budget: SlicingBudgetContext | undefined): RuleFinding {
+const HOTSPOT_DUP_SOURCE_RE = /:(?:similar-function|shared-skeleton|shared-block)$/;
+
+function pairedSpanForFile(file: string, cand: RuleFinding): string | null {
+	if (!cand.spanA || !cand.spanB) return null;
+	if (cand.spanA.file === file) return `${cand.spanB.file}:${cand.spanB.startLine}`;
+	return cand.spanB.file === file ? `${cand.spanA.file}:${cand.spanA.startLine}` : null;
+}
+
+function findPairedDupTarget(file: string, candidates: RuleFinding[]): string | null {
+	for (const cand of candidates) {
+		if (cand.rule !== "dup-code" || !HOTSPOT_DUP_SOURCE_RE.test(cand.source ?? "")) continue;
+		const target = pairedSpanForFile(file, cand);
+		if (target) return target;
+	}
+	return null;
+}
+
+function rewriteResidualHotspot(
+	rf: RuleFinding,
+	budget: SlicingBudgetContext | undefined,
+	dupCandidates: RuleFinding[],
+): RuleFinding {
 	if (!budget || rf.rule !== "residual-touched-hotspot" || budget.cogDelta >= 0) return rf;
+	const paired = findPairedDupTarget(rf.file, dupCandidates);
+	const dupHint = paired ? ` (starting with duplicated block at ${paired})` : "";
 	if (budget.hardMax - budget.cycDelta <= 2) {
 		return {
 			...rf,
 			source: "quality:residual-touched-hotspot:slicing-tight",
-			message: `${rf.symbol || "edited function"} still exceeds hotspot limits while total_cyclomatic is +${budget.cycDelta} near commit hard max +${budget.hardMax}; do NOT extract 1-caller leaf helpers — lower complexity ONLY by unifying duplicated blocks across sibling callers or simplifying inline branches`,
+			message: `${rf.symbol || "edited function"} still exceeds hotspot limits while total_cyclomatic is +${budget.cycDelta} near commit hard max +${budget.hardMax}; do NOT extract 1-caller leaf helpers — lower complexity ONLY by unifying duplicated blocks across sibling callers${dupHint} or simplifying inline branches`,
 		};
 	}
 	return {
 		...rf,
-		message: `${rf.message} (unit cyc budget +${budget.cycDelta}/+${budget.hardMax}: unify duplicated blocks across sibling callers rather than extracting 1-caller leaves)`,
+		message: `${rf.message} (unit cyc budget +${budget.cycDelta}/+${budget.hardMax}: unify duplicated blocks across sibling callers${dupHint} rather than extracting 1-caller leaves)`,
 	};
 }
 
@@ -467,11 +595,12 @@ export function resolveRuleTensions(
 	if (findings.length === 0) return findings;
 	const primary = selectPrimarySharedStruct(after, collectAddedPrivateTypes(before, after));
 	const coveredPairs = collectCoveredParallelPairs(findings);
+	const dupCandidates = [...findings, ...(after.ruleFindings ?? [])];
 	const out: RuleFinding[] = [];
 	for (const rf of findings) {
 		if (isSupersededByParallelRule(rf, coveredPairs)) continue;
 		const step1 = rewriteWideReturnTuple(rf, primary);
-		const step2 = rewriteResidualHotspot(step1, opts?.slicingBudget);
+		const step2 = rewriteResidualHotspot(step1, opts?.slicingBudget, dupCandidates);
 		out.push(rewriteTypeLifetimeUnderSlicing(step2, opts?.slicingBudget));
 	}
 	return out;

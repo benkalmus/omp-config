@@ -1,17 +1,17 @@
 {
-  "model_name": "distilbert/distilbert-base-uncased",
+  "model_name": "huggingface/CodeBERTa-small-v1",
   "quantization": "int8_dynamic",
-  "max_length": 384,
+  "max_length": 512,
   "predicates": [
     "same_domain_logic",
     "merge_needs_mode_flag",
     "crosses_layer_boundary"
   ],
   "temperatures": [
-    0.75,
-    0.725,
-    0.5
+    1.15,
+    0.3,
+    0.2
   ],
-  "int8_size_mb": 64.27,
-  "calibration_split": "real_only_val (n=68, 0 synthetic rows)"
+  "int8_size_mb": 80.0,
+  "calibration_split": "real_only_val_v2 (n=231, 0 synthetic rows, 0 Metis rows)"
 }

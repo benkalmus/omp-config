@@ -166,7 +166,8 @@ def _score_feature_subtraction(delta: ds.ScopeDelta, cov: ds.CoverageCounts | No
     cog_score = _clamp(100.0 * math.exp(-max(0.0, cog_density - 0.12) * 2.2))
     anti_slice = _clamp(100.0 * math.exp(-max(0.0, cyc_density - 0.18) * 2.0))
     hot_score = 100.0 if delta.hotspot_count <= 0 else _clamp(100.0 - 35.0 * delta.hotspot_count)
-    sub = 0.45 * cog_score + 0.35 * anti_slice + 0.20 * hot_score
+    unreq_churn = max(0.0, float(-delta.total_cognitive) - 15.0) + 0.5 * max(0.0, float(-delta.production_lines) - 30.0)
+    sub = (0.45 * cog_score + 0.35 * anti_slice + 0.20 * hot_score) * math.exp(-unreq_churn / 60.0)
     return round(_clamp(sub), 2), round(anti_slice, 2)
 
 
