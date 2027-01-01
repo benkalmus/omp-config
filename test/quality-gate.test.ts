@@ -2713,3 +2713,91 @@ test("iter26-partial-eval-commit-detects-omitted-hunks-compiles-head-and-suppres
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("iter27-eval-commit-ignores-preexisting-dirty-files-and-fails-closed-when-git-diff-errors", async () => {
+	const repo = initRepo({
+		"go.mod": "module example.com/preclean\n\ngo 1.22\n",
+		"pkg/user_wip.go": "package pkg\nfunc UserWIP() int { return 1 }\n",
+		"pkg/feature.go": "package pkg\nfunc Feature() int { return 1 }\n",
+		"pkg/feature_test.go": 'package pkg\nimport "testing"\nfunc TestFeature(t *testing.T) { if Feature() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		// Pre-existing user edit present before session_start (even in interactive UI mode).
+		writeRepoFile(repo, "pkg/user_wip.go", "package pkg\nfunc UserWIP() int { return 99 }\n");
+		let failPostDiff = false;
+		const baseFuncs = [
+			{ name: "Feature", file: "pkg/feature.go", line: 2, cyclomatic: 2, cognitive: 2, exported: true, param_count: 0 },
+		];
+		const curFuncs = [
+			{ name: "Feature", file: "pkg/feature.go", line: 2, cyclomatic: 4, cognitive: 8, exported: true, param_count: 0 },
+		];
+		const { pi, handlers } = makePi({
+			astcheck: (args: string[]) => ({
+				code: 0,
+				stdout: JSON.stringify(
+					astReport({
+						functions: args.some(a => a.includes("quality-rev-")) ? baseFuncs : curFuncs,
+					}),
+				),
+				stderr: "",
+			}),
+			exec(cmd, args) {
+				if (failPostDiff && cmd === "git" && args[0] === "diff" && args[1] === "--name-only" && args[2] === "HEAD") {
+					return { code: 128, stdout: "", stderr: "fatal: git diff failed" };
+				}
+				return undefined;
+			},
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const uiCtx = { cwd: repo, hasUI: true, ui: { notify() {} } };
+
+		await onStart({}, uiCtx);
+
+		// Agent updates Feature() + adds TestFeatureNonZero (leaving TestFeature untouched and pkg/user_wip.go dirty).
+		writeRepoFile(
+			repo,
+			"pkg/feature.go",
+			"package pkg\nfunc Feature() int { return 1 }\nfunc helper() int { return 2 }\n",
+		);
+		writeRepoFile(
+			repo,
+			"pkg/feature_test.go",
+			'package pkg\nimport "testing"\nfunc TestFeature(t *testing.T) { if Feature() != 1 { t.Fatal() } }\nfunc TestFeatureHelper(t *testing.T) { if helper() != 2 { t.Fatal() } }\n',
+		);
+
+		const commitEvent = { toolName: "eval", input: { code: 'await d.commit("feat: add helper")' } };
+		assert.equal(await onCall(commitEvent, uiCtx), undefined);
+		gitRun(repo, ["add", "pkg/feature.go", "pkg/feature_test.go"]);
+		gitRun(repo, ["commit", "-m", "feat: add helper"]);
+
+		const cleanPost = (await onResult({ ...commitEvent, isError: false }, uiCtx)) as { additionalContext?: string } | undefined;
+		assert.doesNotMatch(cleanPost?.additionalContext ?? "", /Partial commit|amend HEAD|user_wip\.go/);
+		assert.match(cleanPost?.additionalContext ?? "", /Commit verified on HEAD/);
+
+		// Now verify fail-closed behavior if post-commit `git diff --name-only HEAD` errors on a newly edited file.
+		failPostDiff = true;
+		writeRepoFile(
+			repo,
+			"pkg/feature.go",
+			"package pkg\nfunc Feature() int { return 1 }\nfunc helper() int { return 3 }\n",
+		);
+		writeRepoFile(
+			repo,
+			"pkg/feature_test.go",
+			'package pkg\nimport "testing"\nfunc TestFeature(t *testing.T) { if Feature() != 1 { t.Fatal() } }\nfunc TestFeatureHelper(t *testing.T) { if helper() != 3 { t.Fatal() } }\n',
+		);
+		const commitEvent2 = { toolName: "eval", input: { code: 'await d.commit("feat: bump helper", ["Allow-Test-Edit: updated TestFeatureHelper"])' } };
+		assert.equal(await onCall(commitEvent2, uiCtx), undefined);
+		gitRun(repo, ["add", "pkg/feature.go", "pkg/feature_test.go"]);
+		gitRun(repo, ["commit", "-m", "feat: bump Feature"]);
+
+		const failedDiffPost = (await onResult({ ...commitEvent2, isError: false }, uiCtx)) as { additionalContext?: string };
+		assert.match(failedDiffPost?.additionalContext ?? "", /Post-commit worktree diff check skipped/);
+		assert.doesNotMatch(failedDiffPost?.additionalContext ?? "", /Commit verified on HEAD/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
