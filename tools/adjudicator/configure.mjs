@@ -27,7 +27,7 @@ function parseCliArgs(argv) {
 }
 
 function runSmokeTest() {
-	const pyBin = join(homedir(), ".cache", "omp", "adjudicator", "venv", "bin", "python");
+	const pyBin = process.env.OMP_ADJUDICATOR_PYTHON?.trim() || join(homedir(), ".cache", "omp", "adjudicator", "venv", "bin", "python");
 	const worker = resolveWorkerScriptPath();
 	if (!worker) {
 		throw new Error("Adjudicator worker script not found");
