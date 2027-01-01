@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -18,13 +17,6 @@ const (
 )
 
 var (
-	unixHomePathRe    = regexp.MustCompile("(?:^|[\\s=:\"'`])(/(?:Users|home)/([A-Za-z0-9._-]+)/[^\\s\"'`<>|*?$}{]+)")
-	winHomePathRe     = regexp.MustCompile("(?i)(?:^|[\\s=:\"'`])([A-Za-z]:[/\\\\]Users[/\\\\][A-Za-z0-9._-]+[/\\\\][^\\s\"'`<>|*?$}{]+)")
-	privateTempPathRe = regexp.MustCompile("(?:^|[\\s=:\"'`])(/private/(?:var/folders|tmp)/[^\\s\"'`<>|*?$}{]+)")
-	tildeHomePathRe   = regexp.MustCompile("(?:^|[\\s=:\"'`])(~/([A-Za-z0-9._][^\\s\"'`<>|*?${}]*))")
-	unixHomeSkip      = map[string]bool{"linuxbrew": true}
-	tildeHomeSkip     = map[string]bool{"...": true}
-
 	tableLabelFields = map[string]bool{
 		"name":        true,
 		"desc":        true,
@@ -708,76 +700,6 @@ func isRegexpCompileCall(call *ast.CallExpr) bool {
 	return strings.HasPrefix(sel.Sel.Name, "Compile") || strings.HasPrefix(sel.Sel.Name, "MustCompile")
 }
 
-func hasPathSubmatch(re *regexp.Regexp, content string, skip map[string]bool) bool {
-	for _, m := range re.FindAllStringSubmatch(content, -1) {
-		if len(m) >= 3 && !skip[m[2]] {
-			return true
-		}
-	}
-	return false
-}
-
-func isHardcodedHomePath(content string) bool {
-	if content == "" || strings.Contains(content, "://") {
-		return false
-	}
-	if hasPathSubmatch(unixHomePathRe, content, unixHomeSkip) || winHomePathRe.MatchString(content) || privateTempPathRe.MatchString(content) {
-		return true
-	}
-	return hasPathSubmatch(tildeHomePathRe, content, tildeHomeSkip)
-}
-
-func scanHardcodedPathsInNode(fset *token.FileSet, rel, owner string, node ast.Node) []RuleFinding {
-	var out []RuleFinding
-	ast.Inspect(node, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok && isRegexpCompileCall(call) {
-			return false
-		}
-		lit, ok := n.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			return true
-		}
-		content := unquoteGoString(lit.Value)
-		if !isHardcodedHomePath(content) {
-			return true
-		}
-		out = append(out, RuleFinding{
-			File:     rel,
-			Line:     fset.Position(lit.Pos()).Line,
-			Rule:     "no-hardcoded-path",
-			Source:   "astcheck:no-hardcoded-path",
-			Severity: "error",
-			Symbol:   owner,
-			Value:    1,
-			Message: fmt.Sprintf(
-				"hardcoded user/home path %q in %s; use $HOME / os.UserHomeDir / Path.home() / os.homedir(), config/env variables, temp dirs, or relative paths",
-				content, owner,
-			),
-		})
-		return true
-	})
-	return out
-}
-
-func scanHardcodedPathsInFile(fset *token.FileSet, pf parsedFile) []RuleFinding {
-	if pf.file == nil || ast.IsGenerated(pf.file) {
-		return nil
-	}
-	var out []RuleFinding
-	for _, decl := range pf.file.Decls {
-		switch d := decl.(type) {
-		case *ast.FuncDecl:
-			out = append(out, scanHardcodedPathsInNode(fset, pf.rel, d.Name.Name, d)...)
-		case *ast.GenDecl:
-			for _, spec := range d.Specs {
-				if vs, ok := spec.(*ast.ValueSpec); ok && len(vs.Names) > 0 {
-					out = append(out, scanHardcodedPathsInNode(fset, pf.rel, vs.Names[0].Name, vs)...)
-				}
-			}
-		}
-	}
-	return out
-}
 
 var assertionRecvNames = map[string]bool{
 	"t":       true,
@@ -881,13 +803,3 @@ func (g *pkgRuleGraph) checkBranchingTableTests(rel string, fd *ast.FuncDecl) []
 	return out
 }
 
-func findHardcodedPathFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
-	var findings []RuleFinding
-	for _, pf := range pkg.prodFiles {
-		findings = append(findings, scanHardcodedPathsInFile(fset, pf)...)
-	}
-	for _, pf := range pkg.testFiles {
-		findings = append(findings, scanHardcodedPathsInFile(fset, pf)...)
-	}
-	return findings
-}

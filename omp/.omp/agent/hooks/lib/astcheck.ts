@@ -1,16 +1,21 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { findExecutableIn, findRepoToolSourceDir, goInstallDirs } from "./adapters.ts";
 
 const FAILED_PREFIX = "[astcheck-install]";
 
 function newestSourceMtime(dir: string): number {
+	const dirs = [dir];
+	const sharedDir = join(dirname(dir), "endpointcheck");
+	if (existsSync(sharedDir)) dirs.push(sharedDir);
 	let newest = 0;
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		if (!entry.isFile() || (!entry.name.endsWith(".go") && entry.name !== "go.mod")) continue;
-		const mtime = statSync(join(dir, entry.name)).mtimeMs;
-		if (mtime > newest) newest = mtime;
+	for (const cur of dirs) {
+		for (const entry of readdirSync(cur, { withFileTypes: true })) {
+			if (!entry.isFile() || (!entry.name.endsWith(".go") && entry.name !== "go.mod")) continue;
+			const mtime = statSync(join(cur, entry.name)).mtimeMs;
+			if (mtime > newest) newest = mtime;
+		}
 	}
 	return newest;
 }
