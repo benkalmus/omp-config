@@ -14,6 +14,7 @@ import {
 	type DecisionClient,
 } from "./adjudicator-client.ts";
 import { partitionBaselineRuleFindings, type CodeSpan, type QualityReport, type RuleFinding } from "./quality.ts";
+import { collectDiffAddedSymbols } from "./topology-resolver.ts";
 
 export type { AdjudicatorClientResult, AdjudicatorProbabilities, DecisionClient };
 export { OnnxWorkerDecisionClient, SystemOneHttpDecisionClient, resolveBundledModelDir };
@@ -50,6 +51,7 @@ export interface AdjudicateOptions {
 	client?: DecisionClient;
 	cache?: AdjudicatorCache;
 	deadlineMs?: number;
+	addedSymbols?: ReadonlySet<string>;
 }
 
 export interface VerdictCombination {
@@ -325,6 +327,79 @@ function fpVerdictForTension(
 	return null;
 }
 
+const DIFF_STRUCTURAL_RULES = new Set([
+	"dup-code:similar-struct",
+	"dup-code:duplicate-struct",
+	"dup-code:parallel-method",
+]);
+
+function isSymbolInDiffSet(raw: string, addedSymbols: ReadonlySet<string>): boolean {
+	if (addedSymbols.has(raw)) return true;
+	const dot = raw.indexOf(".");
+	if (dot <= 0) return false;
+	const recv = raw.slice(0, dot).replace(/^\(\*?|\)$/g, "");
+	return addedSymbols.has(recv) || addedSymbols.has(`${recv}.${raw.slice(dot + 1)}`);
+}
+
+function isDiffMintedPair(rf: RuleFinding, addedSymbols?: ReadonlySet<string>): boolean {
+	if (!addedSymbols || addedSymbols.size === 0 || !rf.symbol?.startsWith("pair:")) return false;
+	const parts = rf.symbol.slice(5).split("|");
+	if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+	return isSymbolInDiffSet(parts[0], addedSymbols) && isSymbolInDiffSet(parts[1], addedSymbols);
+}
+
+function isSameDirFinding(rf: RuleFinding): boolean {
+	if (!rf.spanA || !rf.spanB) return true;
+	return dirname(rf.spanA.file.replaceAll("\\", "/")) === dirname(rf.spanB.file.replaceAll("\\", "/"));
+}
+
+function combineDiffStructuralVerdict(
+	probs: AdjudicatorProbabilities,
+	originalSeverity: string | undefined,
+	cfg: AdjudicatorConfig,
+): VerdictCombination {
+	if (probs.mergeNeedsModeFlag >= cfg.thresholds.modeFlagFpMin) {
+		const action: AdjudicatorAction = originalSeverity === "error" ? "downgrade" : "keep";
+		return {
+			action,
+			tag: `[adjudicator:diff-split-hooks mode=${probs.mergeNeedsModeFlag.toFixed(2)}: share one struct/skeleton and pass caller differences as values or separate methods without a mode flag]`,
+		};
+	}
+	const promote = originalSeverity !== "error" && cfg.promoteAdvisories && probs.sameDomainLogic >= cfg.thresholds.sameLogicTpMin;
+	return {
+		action: promote ? "promote" : "keep",
+		tag: `[adjudicator:diff-minted-pair logic=${probs.sameDomainLogic.toFixed(2)}]`,
+	};
+}
+
+function combineDiffMintedVerdict(
+	ruleId: string,
+	rf: RuleFinding,
+	probs: AdjudicatorProbabilities,
+	cfg: AdjudicatorConfig,
+): VerdictCombination {
+	if (DIFF_STRUCTURAL_RULES.has(ruleId)) {
+		return combineDiffStructuralVerdict(probs, rf.severity, cfg);
+	}
+	if (probs.sameDomainLogic <= cfg.thresholds.sameLogicFpMax * 0.6) {
+		return { action: "suppress", tag: `[adjudicator:fp boilerplate p=${probs.sameDomainLogic.toFixed(2)}]` };
+	}
+	if (probs.crossesLayerBoundary >= cfg.thresholds.layerBoundaryFpMin && !isSameDirFinding(rf)) {
+		return {
+			action: tensionAction(rf.severity),
+			tag: `[adjudicator:fp layer-boundary p=${probs.crossesLayerBoundary.toFixed(2)}]`,
+		};
+	}
+	if (probs.mergeNeedsModeFlag >= cfg.thresholds.modeFlagFpMin) {
+		const action: AdjudicatorAction = rf.severity === "error" ? "downgrade" : "keep";
+		return {
+			action,
+			tag: `[adjudicator:extract-shared-steps mode=${probs.mergeNeedsModeFlag.toFixed(2)}: unify shared setup/fallback steps without adding a boolean/string mode flag]`,
+		};
+	}
+	return combineAdjudicatorVerdict(probs, rf.severity, cfg);
+}
+
 export function combineAdjudicatorVerdict(
 	probs: AdjudicatorProbabilities,
 	originalSeverity: string | undefined,
@@ -442,7 +517,9 @@ async function adjudicateSingleFinding(
 		});
 		return rf;
 	}
-	const verdict = combineAdjudicatorVerdict(resolved.probs, rf.severity, opts.config);
+	const verdict = isDiffMintedPair(rf, opts.addedSymbols)
+		? combineDiffMintedVerdict(ruleId, rf, resolved.probs, opts.config)
+		: combineAdjudicatorVerdict(resolved.probs, rf.severity, opts.config);
 	appendShadowTelemetry(opts.config, {
 		key: resolved.key,
 		rule: ruleId,
@@ -530,8 +607,9 @@ export async function adjudicateGuardReport(
 		curRules.filter(rf => rf.severity === "advisory"),
 	);
 	if (redPart.newlyAdded.length === 0 && amberPart.newlyAdded.length === 0) return current;
-	const adjRed = await adjudicateNewFindings(redPart.newlyAdded, opts);
-	const adjAmber = await adjudicateNewFindings(amberPart.newlyAdded, opts);
+	const withSymbols = opts.addedSymbols ? opts : { ...opts, addedSymbols: collectDiffAddedSymbols(base, current) };
+	const adjRed = await adjudicateNewFindings(redPart.newlyAdded, withSymbols);
+	const adjAmber = await adjudicateNewFindings(amberPart.newlyAdded, withSymbols);
 	return {
 		...current,
 		ruleFindings: [...hints, ...redPart.matchedBaseline, ...amberPart.matchedBaseline, ...adjRed, ...adjAmber],

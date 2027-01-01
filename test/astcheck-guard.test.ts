@@ -93,3 +93,68 @@ test("preexisting-redundant-receiver-param-stays-silent-mid-edit", async () => {
 		rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("live-unit-type-ledger-catches-cross-file-parallel-method-structs-and-unpack-return-bag-immediately", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a/main.go": "package a\n",
+		"pkg/a/injected.go": "package a\n",
+	});
+	try {
+		const unitBase = astReport({
+			prod_types: [{ file: "main.go", line: 5, name: "MainSearch", exported: true, fields: 5, methods: ["Run"] }],
+			functions: [{ file: "main.go", name: "MainSearch.Run", line: 10, cyclomatic: 18, cognitive: 35, exported: true }],
+		});
+		const mainEdited = astReport({
+			prod_types: [{ file: "main.go", line: 20, name: "mainScope", exported: false, fields: 5, methods: ["build", "search"] }],
+			functions: [{ file: "main.go", name: "(*mainScope).build", line: 25, cyclomatic: 3, cognitive: 4 }],
+		});
+		const injectedEdited = astReport({
+			prod_types: [{ file: "injected.go", line: 15, name: "injectedScope", exported: false, fields: 5, methods: ["build", "search"] }],
+			functions: [{ file: "injected.go", name: "(*injectedScope).build", line: 20, cyclomatic: 3, cognitive: 4 }],
+			rule_findings: [
+				{
+					file: "injected.go",
+					line: 40,
+					rule: "type-lifetime",
+					source: "astcheck:type-lifetime:unpack-return-bag",
+					severity: "error",
+					symbol: "unpackResult",
+					message: "unexported 0-method struct unpackResult (4 fields) is only returned by 1 helper and unpacked by callers",
+					value: 1,
+				},
+			],
+		});
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				if (dir.includes("quality-rev-")) return { code: 0, stdout: JSON.stringify(unitBase), stderr: "" };
+				const fileIdx = args.indexOf("-file");
+				const fileArg = fileIdx >= 0 ? args[fileIdx + 1] : "";
+				return {
+					code: 0,
+					stdout: JSON.stringify(fileArg === "main.go" ? mainEdited : injectedEdited),
+					stderr: "",
+				};
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+
+		// Action
+		const step1 = await toolResult({ isError: false, toolName: "write", input: { path: "pkg/a/main.go" } }, { cwd: repo });
+		const step2 = (await toolResult(
+			{ isError: false, toolName: "write", input: { path: "pkg/a/injected.go" } },
+			{ cwd: repo },
+		)) as { additionalContext?: string } | undefined;
+
+		// Assert
+		assert.equal(step1, undefined);
+		const ctx2 = step2?.additionalContext ?? "";
+		assert.match(ctx2, /FIX pkg\/a\/injected\.go/);
+		assert.match(ctx2, /\[91%\] parallel-method-structs: newly added unexported types mainScope \(main\.go:20\) and injectedScope \(injected\.go:15\)/);
+		assert.match(ctx2, /\[84%\] type-lifetime: unexported 0-method struct unpackResult/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});

@@ -2216,3 +2216,137 @@ test("iter18-four-language-wide-return-tuple-conformance", async () => {
 		}
 	}
 });
+
+test("cross-language-prod-types-and-unpack-return-bag-conformance", async () => {
+	const cases = [
+		{
+			id: "go",
+			adapter: goAdapter,
+			files: {
+				"a.go": [
+					"package p",
+					"type matchBag struct { a, b, c int; Found bool }",
+					"type sharedScope struct { x int }",
+					"func (s *sharedScope) stepOne() int { return s.x }",
+					"func (s *sharedScope) stepTwo() int { return s.x + 1 }",
+					"func buildBag(v int) matchBag { return matchBag{a: v, b: v + 1, c: v + 2, Found: v > 0} }",
+					"func Run(v int) int {",
+					"\tbag := buildBag(v)",
+					"\ts := &sharedScope{x: bag.a}",
+					"\tif bag.Found { return s.stepOne() + bag.b + bag.c }",
+					"\treturn s.stepTwo()",
+					"}",
+				].join("\n"),
+			},
+			bagName: "matchBag",
+			scopeName: "sharedScope",
+			expectedMethods: ["stepOne", "stepTwo"],
+			expectedStatus: ["Found"],
+		},
+		{
+			id: "python",
+			adapter: pythonAdapter,
+			files: {
+				"a.py": [
+					"class _MatchBag:",
+					"    a: int",
+					"    b: int",
+					"    c: int",
+					"    found: bool",
+					"    def __init__(self, a: int, b: int, c: int, found: bool) -> None:",
+					"        self.a = a",
+					"        self.b = b",
+					"        self.c = c",
+					"        self.found = found",
+					"",
+					"class _SharedScope:",
+					"    x: int",
+					"    def __init__(self, x: int) -> None:",
+					"        self.x = x",
+					"    def step_one(self) -> int:",
+					"        return self.x",
+					"    def step_two(self) -> int:",
+					"        return self.x + 1",
+					"",
+					"def _build_bag(v: int) -> _MatchBag:",
+					"    return _MatchBag(v, v + 1, v + 2, v > 0)",
+					"",
+					"def run(v: int) -> int:",
+					"    bag = _build_bag(v)",
+					"    scope = _SharedScope(bag.a)",
+					"    if bag.found:",
+					"        return scope.step_one() + bag.b + bag.c",
+					"    return scope.step_two()",
+				].join("\n"),
+			},
+			bagName: "_MatchBag",
+			scopeName: "_SharedScope",
+			expectedMethods: ["step_one", "step_two"],
+			expectedStatus: ["found"],
+		},
+		{
+			id: "ts",
+			adapter: tsAdapter,
+			files: {
+				"a.ts": [
+					"class MatchBag {",
+					"\ta = 0;",
+					"\tb = 0;",
+					"\tc = 0;",
+					"\tfound: boolean = false;",
+					"}",
+					"class SharedScope {",
+					"\tx = 0;",
+					"\tstepOne(): number { return this.x; }",
+					"\tstepTwo(): number { return this.x + 1; }",
+					"}",
+					"function buildBag(v: number): MatchBag {",
+					"\tconst bag = new MatchBag();",
+					"\tbag.a = v; bag.b = v + 1; bag.c = v + 2; bag.found = v > 0;",
+					"\treturn bag;",
+					"}",
+					"export function run(v: number): number {",
+					"\tconst bag = buildBag(v);",
+					"\tconst scope = new SharedScope();",
+					"\tscope.x = bag.a;",
+					"\treturn bag.found ? scope.stepOne() + bag.b + bag.c : scope.stepTwo();",
+					"}",
+				].join("\n"),
+			},
+			bagName: "MatchBag",
+			scopeName: "SharedScope",
+			expectedMethods: ["stepOne", "stepTwo"],
+			expectedStatus: ["found"],
+		},
+	];
+
+	for (const tc of cases) {
+		const dir = mkdtempSync(join(tmpdir(), `iter29-prodtypes-${tc.id}-`));
+		try {
+			for (const [name, content] of Object.entries(tc.files)) writeFileSync(join(dir, name), content, "utf8");
+			const { pi } = makePi({
+				astcheck: (args, cwd) => runCommand(cwd || dir, "astcheck", args),
+				shcheck: (args, cwd) => runCommand(cwd || dir, "shcheck", args),
+			});
+			const rep = await tc.adapter.analyze(pi as ExtensionAPI, { unitDir: dir, cwd: dir });
+			assert.ok(Array.isArray(rep.prodTypes), `${tc.id}: expected prodTypes array`);
+			const bagType = rep.prodTypes!.find(t => t.name === tc.bagName);
+			const scopeType = rep.prodTypes!.find(t => t.name === tc.scopeName);
+			assert.ok(bagType, `${tc.id}: missing ${tc.bagName} in ${JSON.stringify(rep.prodTypes)}`);
+			assert.deepEqual(bagType!.statusFields, tc.expectedStatus);
+			assert.ok(scopeType, `${tc.id}: missing ${tc.scopeName} in ${JSON.stringify(rep.prodTypes)}`);
+			assert.deepEqual(scopeType!.methods, tc.expectedMethods);
+
+			const unpackHit = rep.ruleFindings.find(f => f.rule === "type-lifetime" && f.symbol === tc.bagName);
+			assert.ok(unpackHit, `${tc.id}: expected unpack-return-bag finding on ${tc.bagName}`);
+			assert.match(unpackHit!.source ?? "", /:type-lifetime:unpack-return-bag$/);
+			const guardHits = guardViolations(null, rep, false);
+			assert.ok(
+				guardHits.some(v => v.includes(tc.bagName) && v.includes("[84%] type-lifetime")),
+				`${tc.id}: expected unpack-return-bag to surface immediately in guardViolations, got ${JSON.stringify(guardHits)}`,
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});

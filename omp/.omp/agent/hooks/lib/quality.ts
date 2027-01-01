@@ -1,3 +1,12 @@
+import {
+	collectTopologyFindings,
+	resolveParamViolationAdvice,
+	resolveRuleTensions,
+	type SlicingBudgetContext,
+	type TopologyOptions,
+} from "./topology-resolver.ts";
+
+export type { SlicingBudgetContext, TopologyOptions };
 export type GateMode = "advisory" | "strict" | "refactor" | "off";
 export type ReferenceCorpus = "unit" | "package" | "repo";
 
@@ -85,6 +94,16 @@ export interface SymbolItem {
 	name: string;
 }
 
+export interface ProdTypeInfo {
+	file: string;
+	line: number;
+	name: string;
+	exported: boolean;
+	fields: number;
+	methods: string[];
+	statusFields?: string[];
+}
+
 export interface FindingSpan {
 	file: string;
 	startLine: number;
@@ -110,6 +129,7 @@ export interface AdvisoryDisplayOptions {
 	advisoryMaxItems?: number;
 	maxFileCognitive?: number;
 	splitFileCognitive?: number;
+	topology?: TopologyOptions;
 }
 
 export interface ScoredAdvisoryItem {
@@ -143,6 +163,7 @@ export interface QualityReport {
 	metadata?: AnalyzerMetadata;
 	summary: QualitySummary;
 	fileStats?: Record<string, FileBudgetStat>;
+	prodTypes?: ProdTypeInfo[];
 	functions: FunctionMetric[];
 	testFunctions?: SymbolItem[];
 	singleUse: SingleUseItem[];
@@ -214,6 +235,7 @@ const MID_EDIT_SUPPRESSED_RULES = new Set([
 ]);
 
 function isMidEditDeferredBagRule(item: RuleFinding): boolean {
+	if (item.source?.endsWith(":unpack-return-bag")) return false;
 	return item.rule === "type-lifetime" && item.value !== undefined && item.value <= 1;
 }
 
@@ -228,6 +250,7 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"duplicate-error": 95,
 	"duplicate-mock": 95,
 	"unsafe-rm-or-eval": 92,
+	"parallel-method-structs": 91,
 	"fragment-file": 90,
 	"no-hardcoded-path": 90,
 	"zero-diff-coverage-test": 89,
@@ -251,6 +274,7 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"premature-file-split": 85,
 	"large-string-literal": 85,
 	"redundant-receiver-param": 85,
+	"unpack-return-bag": 84,
 	"unguarded-xtrace": 84,
 	"tautological-mock-matrix": 84,
 	"e2e-error-matrix": 84,
@@ -260,6 +284,8 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"uncovered-diff-blocks": 83,
 	"intra-table-duplicate-row": 82,
 	"duplicate-standalone-test": 82,
+	"two-phase-slice": 81,
+	"slicing-tight": 74,
 	"subsumed-subtest-row": 68,
 	"repeated-literal": 78,
 	"swallowed-error": 76,
@@ -282,6 +308,7 @@ const DYNAMIC_RULE_SCORES: Record<string, DynamicRuleScorer> = {
 		item.severity === "error" ? 95 : Math.min(89, Math.round(65 + (parseSignalRatio(item.message) ?? 0.7) * 25)),
 	"duplicate-enum": item =>
 		item.severity === "error" ? 95 : Math.min(89, Math.round(65 + (parseSignalRatio(item.message) ?? 0.7) * 25)),
+	"parallel-method-structs": item => (item.severity === "error" ? 91 : 84),
 	"mode-param": item => (item.severity === "error" ? 85 : 84),
 	"type-lifetime": item => (item.severity === "error" ? 82 : item.message.includes("unpacked by callers") ? 84 : 60),
 	"similar-function": item => (isSameDirCrossFile(item) ? 83 : 78),
@@ -383,6 +410,7 @@ export function makeQualityReport(input: QualityReportInput): QualityReport {
 	return {
 		metadata: input.metadata,
 		fileStats: input.fileStats,
+		...(input.prodTypes !== undefined ? { prodTypes: input.prodTypes } : {}),
 		summary: {
 			productionLines: input.productionLines,
 			totalCognitive,
@@ -423,75 +451,25 @@ export function shouldBlock(mode: GateMode, findings: GateFinding[]): boolean {
 	return findings.some(f => f.severity === "universal");
 }
 
-interface TrackedPrivateType {
-	name: string;
-	file: string;
-	line: number;
-	files: Set<string>;
-	multiFile: boolean;
-}
-
-function recordPrivateType(
-	map: Map<string, TrackedPrivateType>,
-	name: string,
-	file: string,
-	line: number,
-	multiFile = false,
-): void {
-	const cur = map.get(name);
-	if (cur) {
-		cur.files.add(file);
-		if (multiFile) cur.multiFile = true;
-		return;
-	}
-	map.set(name, { name, file, line, files: new Set([file]), multiFile });
-}
-
-function extractPrivateTypesFromFunctions(functions: FunctionMetric[], out: Map<string, TrackedPrivateType>): void {
-	for (const fn of functions) {
-		const dot = fn.name.indexOf(".");
-		if (dot <= 0) continue;
-		const recv = fn.name.slice(0, dot).replace(/^\(\*?|\)$/g, "");
-		if (recv && /^[a-z_]/.test(recv)) {
-			recordPrivateType(out, recv, fn.file, fn.line);
-		}
-	}
-}
-
-function isPrivateTypeLifetime(rf: RuleFinding): boolean {
-	if (rf.rule !== "type-lifetime" || !rf.symbol || rf.symbol.includes(".")) return false;
-	return /^[a-z_]/.test(rf.symbol) || rf.message.includes("unexported") || rf.message.includes("private");
-}
-
-function collectPrivateTypeMap(report: QualityReport): Map<string, TrackedPrivateType> {
-	const out = new Map<string, TrackedPrivateType>();
-	extractPrivateTypesFromFunctions(report.functions, out);
-	for (const item of report.singleUse ?? []) {
-		recordPrivateType(out, item.name, item.file, item.line);
-	}
-	for (const rf of report.ruleFindings ?? []) {
-		if (isPrivateTypeLifetime(rf)) recordPrivateType(out, rf.symbol!, rf.file, rf.line, (rf.value ?? 1) > 1);
-	}
-	return out;
-}
-
-function collectNewStructSprawlFindings(before: QualityReport, after: QualityReport): RuleFinding[] {
-	if (after.summary.totalCognitive >= before.summary.totalCognitive) return [];
-	const beforeMap = collectPrivateTypeMap(before);
-	const added = [...collectPrivateTypeMap(after).values()].filter(t => !beforeMap.has(t.name));
-	const singleFile = added.filter(t => !t.multiFile && t.files.size <= 1);
-	if (added.length < 4 || singleFile.length < 2) return [];
-	const names = added.slice(0, 6).map(t => t.name).join(", ");
-	return [{
-		rule: "new-struct-sprawl",
-		file: added[0].file,
-		line: added[0].line,
-		severity: "advisory",
-		source: "quality:new-struct-sprawl",
-		symbol: "new-struct-sprawl",
-		value: added.length,
-		message: `refactor added ${added.length} new unexported types (${names}; ${singleFile.length} single-file); double-check whether callers can share one cohesive builder/scope struct instead of minting parallel per-file types`,
-	}];
+function defaultTopologyOptions(
+	before: QualityReport,
+	after: QualityReport,
+	explicit?: TopologyOptions,
+): TopologyOptions {
+	if (explicit?.slicingBudget) return explicit;
+	const cogDelta = after.summary.totalCognitive - before.summary.totalCognitive;
+	const cycDelta = after.summary.totalCyclomatic - before.summary.totalCyclomatic;
+	const hotspotDelta = after.summary.hotspotCount - before.summary.hotspotCount;
+	return {
+		baseHotspots: explicit?.baseHotspots ?? before.summary.hotspotCount,
+		slicingBudget: {
+			cycDelta,
+			cogDelta,
+			hotspotDelta,
+			hardMax: maxRefactorCyclomaticDelta(cogDelta, hotspotDelta),
+			softMax: softRefactorCyclomaticDelta(cogDelta),
+		},
+	};
 }
 
 function promoteNewHelperModeParams(addedFuncs: FunctionMetric[], findings: RuleFinding[]): RuleFinding[] {
@@ -544,6 +522,19 @@ export function diffReports(
 	const b = before.summary;
 	const a = after.summary;
 	const fnDiff = diffFunctions(before.functions, after.functions);
+	const topology = defaultTopologyOptions(before, after, options?.topology);
+	const rawFindings = [
+		...promoteNewHelperModeParams(
+			fnDiff.added,
+			filterNewlyIntroducedRules(
+				before,
+				diffRuleFindings(before.ruleFindings, after.ruleFindings),
+				options?.splitFileCognitive,
+			),
+		),
+		...collectResidualHotspotFindings(fnDiff),
+		...collectTopologyFindings(before, after, topology),
+	];
 	return {
 		delta: {
 			production_lines: a.productionLines - b.productionLines,
@@ -562,18 +553,7 @@ export function diffReports(
 		added_dead_private: diffFileNamedItems(before.deadPrivate, after.deadPrivate),
 		added_single_use: diffFileNamedItems(before.singleUse, after.singleUse),
 		added_spaced_subtests: diffSubtests(before.spacedSubtests, after.spacedSubtests),
-		added_rule_findings: [
-			...promoteNewHelperModeParams(
-				fnDiff.added,
-				filterNewlyIntroducedRules(
-					before,
-					diffRuleFindings(before.ruleFindings, after.ruleFindings),
-					options?.splitFileCognitive,
-				),
-			),
-			...collectResidualHotspotFindings(fnDiff),
-			...collectNewStructSprawlFindings(before, after),
-		],
+		added_rule_findings: resolveRuleTensions(before, after, rawFindings, topology),
 		file_cognitive_growth: diffFileCognitiveGrowth(before.functions, after.functions),
 		functions: fnDiff,
 	};
@@ -1003,10 +983,11 @@ export function guardViolations(
 	base: QualityReport | null,
 	current: QualityReport,
 	isTestFile: boolean,
+	topology?: TopologyOptions,
 ): string[] {
 	const violations: string[] = [];
 	if (!isTestFile) {
-		violations.push(...productionViolations(base, current));
+		violations.push(...productionViolations(base, current, topology));
 	}
 	const addedFuncs = diffFunctions(base?.functions ?? [], current.functions).added;
 	const promotedCur = promoteNewHelperModeParams(addedFuncs, current.ruleFindings ?? []);
@@ -1014,7 +995,15 @@ export function guardViolations(
 		item => item.severity !== "advisory" && item.severity !== "commit-hint" && !isMidEditSuppressedRule(item),
 	);
 	const baseRed = (base?.ruleFindings ?? []).filter(item => item.severity !== "advisory" && item.severity !== "commit-hint");
-	const addedRed = filterNewlyIntroducedRules(base, diffRuleFindings(baseRed, currentRed));
+	const topoRed = isTestFile
+		? []
+		: collectTopologyFindings(base, current, topology).filter(item => item.severity === "error");
+	const addedRed = resolveRuleTensions(
+		base,
+		current,
+		[...filterNewlyIntroducedRules(base, diffRuleFindings(baseRed, currentRed)), ...topoRed],
+		topology,
+	);
 	violations.push(
 		...formatRuleDetails(rankRuleFindings(addedRed)),
 		...countKeyViolations(current.suppressions, countByText(base?.suppressions ?? []), hit => hit.text, hit => `${hit.file}:${hit.line} new suppression (${hit.text})${hit.source ? ` [${hit.source}]` : ""}`),
@@ -1043,10 +1032,11 @@ export function guardAdvisories(
 	if (base !== null) {
 		addedAmber.push(
 			...collectResidualHotspotFindings(diffFunctions(base.functions, current.functions)),
-			...collectNewStructSprawlFindings(base, current),
+			...collectTopologyFindings(base, current, options?.topology).filter(item => item.severity === "advisory"),
 		);
 	}
-	const clustered = clusterAdvisoryDupFindings(addedAmber);
+	const resolvedAmber = resolveRuleTensions(base, current, addedAmber, options?.topology);
+	const clustered = clusterAdvisoryDupFindings(resolvedAmber);
 	const { shown, omitted } = rankAndCapAdvisories(clustered, options);
 	const lines = shown.map(hit => `${hit.file}:${hit.line} [${hit.score}%] ${hit.rule}: ${hit.message}`);
 	if (omitted > 0) lines.push(`(+${omitted} lower-priority advisories omitted)`);
@@ -1055,16 +1045,25 @@ export function guardAdvisories(
 	return lines;
 }
 
-function productionViolations(base: QualityReport | null, current: QualityReport): string[] {
+function productionViolations(
+	base: QualityReport | null,
+	current: QualityReport,
+	topology?: TopologyOptions,
+): string[] {
 	const diff = diffFunctions(base?.functions ?? [], current.functions);
 	const pairs: Array<{ after: FunctionMetric; before?: FunctionMetric }> = [
 		...diff.added.map(after => ({ after })),
 		...diff.changed,
 	].sort((a, b) => a.after.line - b.after.line);
-	return pairs.flatMap(pair => metricViolations(pair.after, pair.before));
+	const paramAdvice = resolveParamViolationAdvice(base, current, topology);
+	return pairs.flatMap(pair => metricViolations(pair.after, pair.before, paramAdvice));
 }
 
-function metricViolations(fn: FunctionMetric, prev: FunctionMetric | undefined): string[] {
+function metricViolations(
+	fn: FunctionMetric,
+	prev: FunctionMetric | undefined,
+	paramAdvice: string,
+): string[] {
 	const violations: string[] = [];
 	if (complexityExceeded(fn, prev)) {
 		violations.push(`${fn.file}:${fn.line} ${fn.name} (cyc=${fn.cyclomatic}, cog=${fn.cognitive})`);
@@ -1073,9 +1072,7 @@ function metricViolations(fn: FunctionMetric, prev: FunctionMetric | undefined):
 		violations.push(`${fn.file}:${fn.line} ${fn.name} (pass-through wrapper)`);
 	}
 	if (paramsExceeded(fn, prev)) {
-		violations.push(
-			`${fn.file}:${fn.line} ${fn.name} (params=${fn.paramCount}, max 6; reuse an existing package struct or extract a cohesive scope struct with <= 10 fields and >= 1 method — no 0-method one-shot parameter bags)`,
-		);
+		violations.push(`${fn.file}:${fn.line} ${fn.name} (params=${fn.paramCount}, max 6; ${paramAdvice})`);
 	}
 	return violations;
 }

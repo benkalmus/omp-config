@@ -1571,9 +1571,11 @@ function buildReport(options) {
 
   const ruleFindings = collectDesignRuleFindings({ modules, productionModules: reported.productionModules, reportedModules, allFunctions, corpus, stripUnit }, options);
   const testFunctions = collectReportedTestFunctions(reportedModules, corpus, stripUnit);
+  const prodTypes = collectUnitProdTypes(modules, unit, unitPrefix, stripUnit);
   const summary = buildSummary(reported, singleUse, modules);
   return {
     summary,
+    prodTypes,
     functions: reported.functions.map(({ id, resolvedCallees, returnsConstructed, ...rest }) => ({ ...rest, callees: resolvedCallees.length, callDepth: rest.callDepth })),
     singleUse,
     spacedSubtests: [],
@@ -1945,10 +1947,56 @@ class TsReturnBagIndex {
     return {
       file, line, rule: "type-lifetime",
       message: `unexported 0-method class ${name} (${fields} fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); ${remedy}`,
-      source: "tscheck:type-lifetime", severity: "error", symbol: name, value: breadth,
+      source: "tscheck:type-lifetime:unpack-return-bag", severity: "error", symbol: name, value: breadth,
     };
   }
 
+}
+
+const TS_STATUS_FIELD_NAMES = new Set(["found", "matched", "exists", "valid", "ok", "handled"]);
+
+function collectTsMemberStatusFields(members) {
+  const out = [];
+  for (const m of members) {
+    if ((!ts.isPropertyDeclaration(m) && !ts.isPropertySignature(m)) || !ts.isIdentifier(m.name)) continue;
+    if (m.type && m.type.kind === ts.SyntaxKind.BooleanKeyword && TS_STATUS_FIELD_NAMES.has(m.name.text.toLowerCase())) {
+      out.push(m.name.text);
+    }
+  }
+  return out;
+}
+
+function toTsProdTypeEntry(node, sf, file) {
+  if (ts.isClassDeclaration(node) && node.name) {
+    const methods = node.members.filter((m) => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)).map((m) => m.name.text).sort();
+    const statusFields = collectTsMemberStatusFields(node.members);
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    return { file, line, name: node.name.text, exported: tsHasExportModifier(node), fields: collectClassFieldNames(node).size, methods, ...(statusFields.length > 0 ? { statusFields } : {}) };
+  }
+  if (ts.isInterfaceDeclaration(node)) {
+    const methods = node.members.filter((m) => ts.isMethodSignature(m) && ts.isIdentifier(m.name)).map((m) => m.name.text).sort();
+    const fields = node.members.filter((m) => ts.isPropertySignature(m)).length;
+    const statusFields = collectTsMemberStatusFields(node.members);
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+    return { file, line, name: node.name.text, exported: tsHasExportModifier(node), fields, methods, ...(statusFields.length > 0 ? { statusFields } : {}) };
+  }
+  return null;
+}
+
+function collectUnitProdTypes(modules, unit, unitPrefix, stripUnit) {
+  const out = [];
+  for (const mod of modules) {
+    if (mod.isTest) continue;
+    const inUnit = unit === "." || mod.relFile === unit || mod.relFile.startsWith(unitPrefix);
+    if (!inUnit) continue;
+    const file = stripUnit(mod.relFile);
+    for (const stmt of mod.sourceFile.statements) {
+      const entry = toTsProdTypeEntry(stmt, mod.sourceFile, file);
+      if (entry) out.push(entry);
+    }
+  }
+  out.sort((a, b) => (a.file !== b.file ? (a.file < b.file ? -1 : 1) : a.line - b.line || (a.name < b.name ? -1 : 1)));
+  return out;
 }
 
 function collectTypeRefNamesInNode(typeNode, out) {

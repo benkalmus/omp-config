@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -834,9 +835,88 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 			remedy = fmt.Sprintf("return the %d values directly or put cohesive methods on %s", fields, name)
 		}
 		msg := fmt.Sprintf("unexported 0-method struct %s (%d fields) is only returned by 1 helper and unpacked by callers (0 param/field refs); %s", name, fields, remedy)
-		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name, ctorName)), true
+		finding := structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name, ctorName))
+		finding.Source = "astcheck:type-lifetime:unpack-return-bag"
+		return finding, true
 	}
 	return RuleFinding{}, false
+}
+
+func isStatusFieldName(name string) bool {
+	switch strings.ToLower(name) {
+	case "found", "matched", "exists", "valid", "ok", "handled":
+		return true
+	}
+	return false
+}
+
+func isBoolTypeIdent(expr ast.Expr) bool {
+	id, ok := expr.(*ast.Ident)
+	return ok && id.Name == "bool"
+}
+
+func extractStructStatusFields(st *ast.StructType) []string {
+	if st.Fields == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range st.Fields.List {
+		if !isBoolTypeIdent(f.Type) {
+			continue
+		}
+		for _, name := range f.Names {
+			if isStatusFieldName(name.Name) {
+				out = append(out, name.Name)
+			}
+		}
+	}
+	return out
+}
+
+func collectPackageProdTypes(fset *token.FileSet, pkg *packageData) []ProdType {
+	methodsByType := collectProdTypeMethodSets(pkg)
+	var out []ProdType
+	for _, item := range prodTypeDecls(pkg) {
+		st, ok := item.spec.Type.(*ast.StructType)
+		if !ok {
+			continue
+		}
+		name := item.spec.Name.Name
+		fields, _ := countStructFields(st)
+		methods := sortedBoolMapKeys(methodsByType[name])
+		out = append(out, ProdType{
+			File:         item.rel,
+			Line:         fset.Position(item.spec.Pos()).Line,
+			Name:         name,
+			Exported:     ast.IsExported(name),
+			Fields:       fields,
+			Methods:      methods,
+			StatusFields: extractStructStatusFields(st),
+		})
+	}
+	return out
+}
+
+func sortedBoolMapKeys(m map[string]bool) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func compareProdTypes(a, b ProdType) int {
+	if a.File != b.File {
+		return cmp.Compare(a.File, b.File)
+	}
+	if a.Line != b.Line {
+		return cmp.Compare(a.Line, b.Line)
+	}
+	return cmp.Compare(a.Name, b.Name)
 }
 
 func collectProdTypeMethodSets(pkg *packageData) map[string]map[string]bool {

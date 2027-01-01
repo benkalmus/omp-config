@@ -8,6 +8,7 @@ import {
 	type FileBudgetStat,
 	type QualityReport,
 	type FunctionMetric,
+	type ProdTypeInfo,
 	type SingleUseItem,
 	type SubtestItem,
 	type DirectiveItem,
@@ -36,7 +37,7 @@ interface RawSymbol {
 	name: string;
 }
 
-interface RawReport {
+type RawReport = Record<string, unknown> & {
 	production_lines?: number;
 	file_stats?: Record<string, FileBudgetStat>;
 	functions?: RawFuncMetric[];
@@ -47,7 +48,7 @@ interface RawReport {
 	test_skips?: DirectiveItem[];
 	dead_unexported?: RawSymbol[];
 	rule_findings?: RuleFinding[];
-}
+};
 
 const goAdapter: LanguageAdapter = {
 	id: "go",
@@ -191,6 +192,7 @@ function mapReport(parsed: RawReport): QualityReport {
 		...makeQualityReport({
 			productionLines: parsed.production_lines ?? 0,
 			fileStats: parsed.file_stats,
+			prodTypes: mapRawProdTypes(parsed.prod_types),
 			metadata: {
 				language: "go",
 				analyzer: "astcheck",
@@ -211,4 +213,19 @@ function mapReport(parsed: RawReport): QualityReport {
 	};
 }
 
+function mapRawProdTypes(raw: unknown): ProdTypeInfo[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	return raw.map((item: Record<string, unknown>) => {
+		const status = Array.isArray(item.status_fields) ? (item.status_fields as string[]) : undefined;
+		return {
+			file: String(item.file ?? ""),
+			line: Number(item.line ?? 1),
+			name: String(item.name ?? ""),
+			exported: Boolean(item.exported),
+			fields: Number(item.fields ?? 0),
+			methods: Array.isArray(item.methods) ? (item.methods as string[]) : [],
+			...(status && status.length > 0 ? { statusFields: status } : {}),
+		};
+	});
+}
 export { goAdapter };

@@ -23,6 +23,7 @@ import {
 	makeQualityReport,
 	type DirectiveItem,
 	type FunctionMetric,
+	type ProdTypeInfo,
 	type QualityReport,
 	type QualitySummary,
 	type RuleFinding,
@@ -627,8 +628,10 @@ function mapReport(raw: Record<string, unknown>): QualityReport {
 		name: hit.name,
 	}));
 	const ruleFindings = rawList<RuleFinding>(raw, "ruleFindings", "rule_findings");
+	const prodTypes = Array.isArray(raw.prodTypes) ? (raw.prodTypes as ProdTypeInfo[]) : undefined;
 	return makeQualityReport({
 		productionLines: firstNum(raw.production_lines as number | undefined, raw.productionLines as number | undefined),
+		...(prodTypes !== undefined ? { prodTypes } : {}),
 		functions,
 		testFunctions,
 		singleUse,

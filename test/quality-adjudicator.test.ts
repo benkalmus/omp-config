@@ -513,3 +513,79 @@ test("adjudicator-bundled-model-matches-manifest-sha256-and-config-helper-merges
 		rmSync(repoDir, { recursive: true, force: true });
 	}
 });
+
+test("diff-provenance-gate-preserves-newly-minted-pairs-while-suppressing-preexisting-pairs", async () => {
+	const dir = makeTempWorkspace({
+		"main.go": "package p\ntype MainSearch struct { a, b int }\ntype mainScope struct { a, b int }\nfunc runMain() int { return 1 }\n",
+		"injected.go": "package p\ntype injectedScope struct { a, b int }\nfunc runInjected() int { return 1 }\n",
+	});
+	try {
+		const cfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress" };
+		const boilerplateClient: DecisionClient = {
+			async evaluate(_req: ClientRequest) {
+				return {
+					probabilities: { sameDomainLogic: 0.12, mergeNeedsModeFlag: 0.1, crossesLayerBoundary: 0.1 },
+					latencyMs: 2,
+				};
+			},
+		};
+		const modeTensionClient: DecisionClient = {
+			async evaluate(_req: ClientRequest) {
+				return {
+					probabilities: { sameDomainLogic: 0.72, mergeNeedsModeFlag: 0.88, crossesLayerBoundary: 0.1 },
+					latencyMs: 2,
+				};
+			},
+		};
+
+		const legacyVsNew = makeDupFinding({
+			file: "main.go",
+			source: "astcheck:dup-code:similar-struct",
+			severity: "advisory",
+			symbol: "pair:MainSearch|mainScope",
+			spanA: { file: "main.go", startLine: 2, endLine: 2 },
+			spanB: { file: "main.go", startLine: 3, endLine: 3 },
+		});
+		const bothNewStructs = makeDupFinding({
+			file: "injected.go",
+			source: "astcheck:dup-code:similar-struct",
+			severity: "advisory",
+			symbol: "pair:mainScope|injectedScope",
+			spanA: { file: "main.go", startLine: 3, endLine: 3 },
+			spanB: { file: "injected.go", startLine: 2, endLine: 2 },
+		});
+		const bothNewFuncs = makeDupFinding({
+			file: "injected.go",
+			source: "astcheck:dup-code:similar-function",
+			severity: "advisory",
+			symbol: "pair:runMain|runInjected",
+			spanA: { file: "main.go", startLine: 4, endLine: 4 },
+			spanB: { file: "injected.go", startLine: 3, endLine: 3 },
+		});
+
+		const addedSymbols = new Set(["mainScope", "injectedScope", "runMain", "runInjected"]);
+		const res1 = await adjudicateNewFindings([legacyVsNew, bothNewStructs], {
+			config: cfg,
+			snapshotDir: dir,
+			client: boilerplateClient,
+			cache: new AdjudicatorCache(),
+			addedSymbols,
+		});
+		assert.equal(res1.length, 1, "MainSearch|mainScope should be suppressed while mainScope|injectedScope is preserved");
+		assert.equal(res1[0].symbol, "pair:mainScope|injectedScope");
+		assert.match(res1[0].message, /\[adjudicator:diff-minted-pair/);
+
+		const res2 = await adjudicateNewFindings([bothNewStructs, bothNewFuncs], {
+			config: cfg,
+			snapshotDir: dir,
+			client: modeTensionClient,
+			cache: new AdjudicatorCache(),
+			addedSymbols,
+		});
+		assert.equal(res2.length, 2, "same-dir newly minted pairs with mode tension stay as tension-guided advisories");
+		assert.match(res2[0].message, /\[adjudicator:diff-split-hooks/);
+		assert.match(res2[1].message, /\[adjudicator:extract-shared-steps/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

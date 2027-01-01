@@ -51,6 +51,7 @@ import {
 	writeAdjudicatorModeConfig,
 	type AdjudicatorMode,
 } from "../lib/adjudicator.ts";
+import { collectDiffAddedSymbols } from "../lib/topology-resolver.ts";
 import {
 	defaultReferenceConfig,
 	loadReferenceConfig,
@@ -933,6 +934,7 @@ async function evaluateUnitReports(
 		snapshotDir: dirs.currentUnitDir,
 		fallbackDir: resolve(dirs.repoRoot, unit.relDir),
 		deadlineMs: dirs.deadlineMs,
+		addedSymbols: collectDiffAddedSymbols(baseReport, effectiveCurrent, diff.functions.added),
 	});
 	const unitFindings = downgradeAdvisory(
 		evaluateGateDelta(unit.relDir, diff, {

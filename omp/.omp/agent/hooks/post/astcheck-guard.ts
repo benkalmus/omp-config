@@ -13,9 +13,12 @@ import {
 	midEditDeferredBagNames,
 	midEditDeferredRuleNames,
 	softRefactorCyclomaticDelta,
+	type ProdTypeInfo,
 	type QualityReport,
 	type QualitySummary,
+	type TopologyOptions,
 } from "../lib/quality.ts";
+import { mergeUnitLiveProdTypes } from "../lib/topology-resolver.ts";
 import { canonicalize, resolveGitRoot, snapshotUnits, type UnitSnapshotSpec } from "../lib/snapshot.ts";
 import { loadReferenceConfig, type QualityReferenceConfig } from "../lib/reference.ts";
 import { extractAllCommentWordSets, findDroppedRationaleComments } from "../lib/rationale-comments.ts";
@@ -36,6 +39,66 @@ interface SlicingDelta {
 	cogDelta: number;
 	funcDelta: number;
 	hotspotDelta: number;
+}
+
+class GuardSession {
+	readonly sessionBaseByRepo = new Map<string, string>();
+	readonly emittedNotes = new Set<string>();
+	readonly unitLiveFiles = new Map<string, Map<string, FileComplexityTotals>>();
+	readonly unitLiveTypes = new Map<string, Map<string, ProdTypeInfo[]>>();
+
+	reset(): void {
+		this.sessionBaseByRepo.clear();
+		this.emittedNotes.clear();
+		this.unitLiveFiles.clear();
+		this.unitLiveTypes.clear();
+	}
+
+	formatTestEdit(
+		rel: string,
+		src: string,
+		baseline: BaselineResult,
+		current: QualityReport,
+		referenceConfig: QualityReferenceConfig | undefined,
+	): string | null {
+		const parts: string[] = [];
+		const violations = collectGuardViolations(baseline.base, current, true, null);
+		if (violations.length > 0) parts.push(violationNote(rel, current.summary, violations, ""));
+		const advisories = guardAdvisories(baseline.base, current, referenceConfig);
+		const advisoryNote = advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null;
+		recordUnseenNotes(parts, [advisoryNote, testCaseNote(rel, baseline.baseSrc, src)], this.emittedNotes);
+		return parts.length > 0 ? parts.join("\n- ") : null;
+	}
+
+	formatProdEdit(
+		rel: string,
+		src: string,
+		targetBase: string,
+		baseline: BaselineResult,
+		rawCurrent: QualityReport,
+		referenceConfig: QualityReferenceConfig | undefined,
+	): string | null {
+		const liveProdTypes = mergeUnitLiveProdTypes(
+			baseline.unitReport,
+			rawCurrent,
+			targetBase,
+			this.unitLiveTypes,
+			baseline.unitCacheKey,
+		);
+		const current = liveProdTypes === rawCurrent.prodTypes ? rawCurrent : { ...rawCurrent, prodTypes: liveProdTypes };
+		const parts: string[] = [];
+		const slicingDelta = computeSlicingDelta(baseline, current, targetBase, this.unitLiveFiles);
+		const topology = buildTopologyOptions(baseline, slicingDelta);
+		const violations = collectGuardViolations(baseline.base, current, false, slicingDelta, topology);
+		if (violations.length > 0) {
+			parts.push(violationNote(rel, current.summary, violations, prodLineInfo(baseline, src)));
+		}
+		const advisories = guardAdvisories(baseline.base, current, { ...referenceConfig, topology });
+		const advisoryNote = advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null;
+		const extraNotes = prodEditNotes(rel, baseline, current, slicingDelta, src);
+		recordUnseenNotes(parts, [advisoryNote, ...extraNotes], this.emittedNotes);
+		return parts.length > 0 ? parts.join("\n- ") : null;
+	}
 }
 
 interface BaselineResult {
@@ -136,6 +199,7 @@ function scopeBaseReportForFile(unitBase: QualityReport, targetBase: string): Qu
 	const scoped = makeQualityReport({
 		productionLines: unitBase.summary.productionLines,
 		metadata: unitBase.metadata,
+		prodTypes: unitBase.prodTypes,
 		functions: fileFuncs,
 		testFunctions: unitBase.testFunctions,
 		singleUse: unitBase.singleUse.filter(s => matchesTargetFile(s.file, targetBase)),
@@ -403,13 +467,36 @@ function runawaySlicingViolation(slicingDelta: SlicingDelta | null): string | nu
 	return `runaway helper slicing: total_cyclomatic grew +${slicingDelta.cycDelta} (+${slicingDelta.funcDelta} funcs vs commit hard max +${hardMax}); unify shared logic into ONE shared helper/scope across callers and combine small step-helper pairs into cohesive cyc<=9/cog<=14 helpers instead of per-caller helper chains`;
 }
 
+function buildTopologyOptions(
+	baseline: BaselineResult,
+	slicingDelta: SlicingDelta | null,
+): TopologyOptions | undefined {
+	const baseHotspots = baseline.unitReport?.summary.hotspotCount ?? baseline.base?.summary.hotspotCount;
+	if (baseHotspots === undefined && !slicingDelta) return undefined;
+	return {
+		...(baseHotspots !== undefined ? { baseHotspots } : {}),
+		...(slicingDelta
+			? {
+				slicingBudget: {
+					cycDelta: slicingDelta.cycDelta,
+					cogDelta: slicingDelta.cogDelta,
+					hotspotDelta: slicingDelta.hotspotDelta,
+					hardMax: maxRefactorCyclomaticDelta(slicingDelta.cogDelta, slicingDelta.hotspotDelta),
+					softMax: softRefactorCyclomaticDelta(slicingDelta.cogDelta),
+				},
+			}
+			: {}),
+	};
+}
+
 function collectGuardViolations(
 	base: QualityReport | null,
 	current: QualityReport,
 	isTestFile: boolean,
 	slicingDelta: SlicingDelta | null,
+	topology?: TopologyOptions,
 ): string[] {
-	const violations = guardViolations(base, current, isTestFile);
+	const violations = guardViolations(base, current, isTestFile, topology);
 	const runaway = runawaySlicingViolation(slicingDelta);
 	if (runaway) violations.push(runaway);
 	return violations;
@@ -454,35 +541,23 @@ async function processEditedPath(
 	pi: ExtensionAPI,
 	cwd: string,
 	rel: string,
-	sessionBaseByRepo: Map<string, string>,
-	emittedNotes: Set<string>,
-	unitLiveFiles: Map<string, Map<string, FileComplexityTotals>>,
+	session: GuardSession,
 ): Promise<string | null> {
 	const absPath = resolve(cwd, rel);
 	if (!existsSync(absPath)) return null;
 	const realAbs = realpathSync(absPath);
 	const adapter = adapterForPath(realAbs);
 	if (!adapter) return null;
-	const loaded = await loadEditReports(pi, adapter, realAbs, rel, sessionBaseByRepo);
+	const loaded = await loadEditReports(pi, adapter, realAbs, rel, session.sessionBaseByRepo);
 	if ("error" in loaded) return loaded.error;
 
-	const { current, baseline, referenceConfig } = loaded;
+	const { current: rawCurrent, baseline, referenceConfig } = loaded;
 	const targetBase = basename(realAbs);
-	const isTestFile = adapter.isTestFile(targetBase);
 	const src = readFileSync(realAbs, "utf8");
-	const parts: string[] = [];
-	const slicingDelta = isTestFile ? null : computeSlicingDelta(baseline, current, targetBase, unitLiveFiles);
-	const violations = collectGuardViolations(baseline.base, current, isTestFile, slicingDelta);
-	if (violations.length > 0) {
-		parts.push(violationNote(rel, current.summary, violations, isTestFile ? "" : prodLineInfo(baseline, src)));
+	if (adapter.isTestFile(targetBase)) {
+		return session.formatTestEdit(rel, src, baseline, rawCurrent, referenceConfig);
 	}
-	const advisories = guardAdvisories(baseline.base, current, referenceConfig);
-	const advisoryNote = advisories.length > 0 ? `NOTE ${rel} (near-limit advisory): ${advisories.join("; ")}` : null;
-	const extraNotes = isTestFile
-		? [testCaseNote(rel, baseline.baseSrc, src)]
-		: prodEditNotes(rel, baseline, current, slicingDelta, src);
-	recordUnseenNotes(parts, [advisoryNote, ...extraNotes], emittedNotes);
-	return parts.length > 0 ? parts.join("\n- ") : null;
+	return session.formatProdEdit(rel, src, targetBase, baseline, rawCurrent, referenceConfig);
 }
 
 function cyclomaticSlicingNote(
@@ -523,14 +598,10 @@ function testCaseNote(rel: string, baseSrc: string | undefined, src: string): st
 }
 
 export default function astcheckGuard(pi: ExtensionAPI): void {
-	const sessionBaseByRepo = new Map<string, string>();
-	const emittedNotes = new Set<string>();
-	const unitLiveFiles = new Map<string, Map<string, FileComplexityTotals>>();
+	const session = new GuardSession();
 
 	pi.on("session_start", async () => {
-		sessionBaseByRepo.clear();
-		emittedNotes.clear();
-		unitLiveFiles.clear();
+		session.reset();
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
@@ -542,7 +613,7 @@ export default function astcheckGuard(pi: ExtensionAPI): void {
 
 		const notes: string[] = [];
 		for (const rel of paths) {
-			const note = await processEditedPath(pi, ctx.cwd, rel, sessionBaseByRepo, emittedNotes, unitLiveFiles);
+			const note = await processEditedPath(pi, ctx.cwd, rel, session);
 			if (note) notes.push(note);
 		}
 
