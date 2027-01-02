@@ -445,12 +445,23 @@ function indexTsFnSpans(prodMods, stripUnit) {
   return spans;
 }
 
+function tsParamIndexMap(fnNode) {
+  const map = new Map();
+  let argIdx = 0;
+  for (const p of fnNode.parameters || []) {
+    if (ts.isIdentifier(p.name) && p.name.text === "this") continue;
+    if (ts.isIdentifier(p.name)) map.set(p.name.text, argIdx);
+    argIdx++;
+  }
+  return map;
+}
+
 function scanTsDeadParamFallbacks(fnInfo, callsByName) {
   const { fnNode, fnName, bareName, exported, sf, file } = fnInfo;
   if (!fnNode.body || !ts.isBlock(fnNode.body)) return [];
-  const params = tsParamNames(fnNode);
-  if (params.length === 0) return [];
-  const paramSet = new Set(params);
+  const paramIdx = tsParamIndexMap(fnNode);
+  if (paramIdx.size === 0) return [];
+  const paramSet = new Set(paramIdx.keys());
   const stmts = fnNode.body.statements.slice(0, 3);
   const out = [];
   const seen = new Set();
@@ -458,7 +469,7 @@ function scanTsDeadParamFallbacks(fnInfo, callsByName) {
     const pname = matchTsPrologueParamFallback(stmt, paramSet);
     if (!pname || seen.has(pname)) continue;
     seen.add(pname);
-    const idx = params.indexOf(pname);
+    const idx = paramIdx.get(pname);
     const sev = exported ? "advisory" : unexportedTsDeadParamSeverity(callsByName.get(bareName), idx);
     const span = tsNodeSpan(sf, file, stmt);
     out.push({

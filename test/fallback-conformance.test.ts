@@ -355,4 +355,16 @@ test("cross-language-conformance-fallback-error-catch-dual-field-and-dead-param"
 		0,
 		"Promise catch { reject(err) } propagates error and must not emit fallback-error-catch",
 	);
+
+	const destructuredOmittedRep = await analyzeTempUnit("typescript", {
+		"destr.ts": "function f({ a }: { a: number }, b?: number): number {\n\tif (!b) b = 1;\n\treturn a + b;\n}\nexport function run(): number { return f({ a: 1 }); }\n",
+	});
+	const omittedHit = destructuredOmittedRep.ruleFindings.find(f => f.rule === "dead-param-fallback");
+	assert.equal(omittedHit?.severity, "advisory", "destructured first param must preserve arg index so omitted b stays advisory");
+
+	const destructuredProvidedRep = await analyzeTempUnit("typescript", {
+		"destr.ts": "function f({ a }: { a: number }, b?: number): number {\n\tif (!b) b = 1;\n\treturn a + b;\n}\nexport function run(): number { return f({ a: 1 }, 2); }\n",
+	});
+	const providedHit = destructuredProvidedRep.ruleFindings.find(f => f.rule === "dead-param-fallback");
+	assert.equal(providedHit?.severity, "error", "destructured first param with explicit second arg must promote dead-param-fallback to error");
 });
