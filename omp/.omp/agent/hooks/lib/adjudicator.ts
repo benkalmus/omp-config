@@ -697,7 +697,7 @@ const FALLBACK_SUPPRESS_RESILIENCE_MIN = 0.85;
 const FALLBACK_SUPPRESS_UNREQUESTED_MAX = 0.15;
 const FALLBACK_SUPPRESS_MASKING_MAX = 0.30;
 const PROVENANCE_TAG_RE = /\[provenance:[^\]]+\]/;
-
+const PRE_EXISTING_HEAD_PROVENANCE_RE = /\[provenance:[^\]]*(?:primary=HEAD\s+secondary=HEAD|relocated=HEAD)[^\]]*\]/i;
 
 function applyFallbackVerdict(
 	rf: RuleFinding,
@@ -706,7 +706,7 @@ function applyFallbackVerdict(
 	mode: AdjudicatorMode,
 ): RuleFinding | null {
 	if (mode === "shadow") return rf;
-	if (probs.unrequestedFallback >= FALLBACK_PROMOTE_UNREQUESTED_MIN) {
+	if (!PRE_EXISTING_HEAD_PROVENANCE_RE.test(rf.message) && probs.unrequestedFallback >= FALLBACK_PROMOTE_UNREQUESTED_MIN) {
 		const tag = `[fallback-adjudicator:unrequested p=${probs.unrequestedFallback.toFixed(2)}]`;
 		const message = rf.message.includes(tag) ? rf.message : `${rf.message} ${tag}`;
 		return { ...rf, severity: "error", message };

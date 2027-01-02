@@ -121,6 +121,7 @@ export function annotateFallbackFindings(
 	before: QualityReport,
 	fnDiff: QualityDelta["functions"],
 	findings: RuleFinding[],
+	removedBaseFindings: readonly RuleFinding[] = [],
 ): RuleFinding[] {
 	const hasFallback = findings.some(
 		rf => rf.rule === "fallback-error-catch" || rf.rule === "fallback-dual-field",
@@ -128,6 +129,13 @@ export function annotateFallbackFindings(
 	if (!hasFallback) return findings;
 	const beforeSymbols = collectFunctionSymbols(before.functions);
 	for (const ref of before.symbolRefs ?? []) beforeSymbols.add(ref.name);
+	const removedFallbackCounts = new Map<string, number>();
+	for (const brf of removedBaseFindings) {
+		const bp = parseFallbackPairTokens(brf);
+		if (!bp) continue;
+		const key = `${brf.rule}|${bp[1]}`;
+		removedFallbackCounts.set(key, (removedFallbackCounts.get(key) ?? 0) + 1);
+	}
 	const addedSymbols = collectFunctionSymbols(fnDiff.added);
 	return findings.map(rf => {
 		if (rf.rule !== "fallback-error-catch" && rf.rule !== "fallback-dual-field") return rf;
@@ -136,9 +144,13 @@ export function annotateFallbackFindings(
 		if (!pair) return rf;
 		const primary = classifyFindingProvenance(pair[0], addedSymbols, beforeSymbols);
 		const secondary = classifyFindingProvenance(pair[1], addedSymbols, beforeSymbols);
+		const key = `${rf.rule}|${pair[1]}`;
+		const rem = removedFallbackCounts.get(key) ?? 0;
+		const relocated = rem > 0 ? " relocated=HEAD" : "";
+		if (rem > 0) removedFallbackCounts.set(key, rem - 1);
 		return {
 			...rf,
-			message: `${rf.message} [provenance: primary=${primary} secondary=${secondary}]`,
+			message: `${rf.message} [provenance: primary=${primary} secondary=${secondary}${relocated}]`,
 		};
 	});
 }

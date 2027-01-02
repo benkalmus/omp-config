@@ -162,6 +162,7 @@ export interface ScoredAdvisoryItem {
 	key: string;
 	score: number;
 	line: string;
+	relPaths?: string[];
 }
 
 export interface FileBudgetStat {
@@ -704,7 +705,8 @@ export function diffReports(
 		cogDelta < 0 && before.functions.length > 0
 			? promoteRefactorEagerErrorArgs(fnDiff.added, modePromoted)
 			: modePromoted;
-	const enriched = annotateFallbackFindings(before, fnDiff, promoted);
+	const removedBaseFindings = diffRuleFindings(after.ruleFindings, before.ruleFindings);
+	const enriched = annotateFallbackFindings(before, fnDiff, promoted, removedBaseFindings);
 	const rawFindings = [
 		...enriched,
 		...collectTestPinnedDeadCodeFindings(before, after),
@@ -1376,6 +1378,19 @@ function collectAdvisoryRules(
 	return entries;
 }
 
+function prefixPkgPath(pkg: string | undefined, file: string): string {
+	if (!pkg || pkg === "." || file.startsWith(`${pkg}/`)) return file;
+	return `${pkg}/${file}`;
+}
+
+function collectAdvisoryRelPaths(pkg: string | undefined, item: RuleFinding): string[] {
+	const paths = new Set<string>();
+	if (item.file) paths.add(prefixPkgPath(pkg, item.file));
+	if (item.spanA?.file) paths.add(prefixPkgPath(pkg, item.spanA.file));
+	if (item.spanB?.file) paths.add(prefixPkgPath(pkg, item.spanB.file));
+	return [...paths].sort();
+}
+
 export function extractHighConfidenceAdvisories(
 	reportsOrFindings: RuleFinding[] | Array<{ pkg: string; diff: QualityDelta }>,
 	minScore = 80,
@@ -1389,10 +1404,12 @@ export function extractHighConfidenceAdvisories(
 		if (seen.has(key)) continue;
 		seen.add(key);
 		const prefix = pkg ? `[${pkg}] ` : "";
+		const relPaths = collectAdvisoryRelPaths(pkg, item);
 		out.push({
 			key,
 			score,
 			line: `  - ${prefix}${item.file}:${item.line} [${score}%] ${item.rule}: ${item.message}`,
+			relPaths,
 		});
 	}
 	return out.sort((a, b) => b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
