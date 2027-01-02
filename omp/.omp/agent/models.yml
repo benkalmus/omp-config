@@ -286,6 +286,17 @@ providers:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: low
+      - id: current-or-gemma4
+        name: Current or Gemma 4
+        reasoning: true
+        input: [text]
+        supportsTools: true
+        contextWindow: 51200
+        maxTokens: 8192
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: minimal
   shared-speech:
     baseUrl: http://100.64.0.1:8002/v1
     apiKey: speaches-local
