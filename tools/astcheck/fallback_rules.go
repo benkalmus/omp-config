@@ -885,6 +885,23 @@ func recordGoVarSource(stmt ast.Stmt, varSources map[string]string) {
 	}
 }
 
+func isGoStructOverlayAssign(condSrc string, stmt ast.Stmt) bool {
+	assign, ok := stmt.(*ast.AssignStmt)
+	if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+		return false
+	}
+	lhsSrc := goFieldOrEnvSource(assign.Lhs[0])
+	rhsSrc := goFieldOrEnvSource(assign.Rhs[0])
+	if lhsSrc != condSrc || rhsSrc == "" {
+		return false
+	}
+	lDot, rDot := strings.LastIndex(lhsSrc, "."), strings.LastIndex(rhsSrc, ".")
+	if lDot <= 0 || rDot <= 0 {
+		return false
+	}
+	return lhsSrc[:lDot] != rhsSrc[:rDot] && lhsSrc[lDot+1:] == rhsSrc[rDot+1:]
+}
+
 func matchGoDualFieldIf(stmt ast.Stmt, varSources map[string]string) (string, string, bool) {
 	ifStmt, ok := stmt.(*ast.IfStmt)
 	if !ok || ifStmt.Body == nil || len(ifStmt.Body.List) != 1 {
@@ -892,6 +909,9 @@ func matchGoDualFieldIf(stmt ast.Stmt, varSources map[string]string) (string, st
 	}
 	condSrc, targetVar := goEmptyFieldOrVarCond(ifStmt.Cond, varSources)
 	if condSrc == "" {
+		return "", "", false
+	}
+	if targetVar == "" && isGoStructOverlayAssign(condSrc, ifStmt.Body.List[0]) {
 		return "", "", false
 	}
 	rhsSrc := goAssignedDualFieldSource(ifStmt.Body.List[0], targetVar)

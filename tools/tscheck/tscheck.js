@@ -13,8 +13,9 @@ const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs",
 const commandStarted = Date.now()
 const elapsedMs = () => Date.now() - commandStarted;
 const IGNORE_DIRS = new Set([
-  ".git", "node_modules", "vendor", "dist", "build", "out", ".next", "coverage",
-  ".cache", ".turbo", ".parcel-cache", ".vercel", ".svelte-kit", "testdata", "__pycache__",
+  ".git", "node_modules", "vendor", "third_party", "site-packages", ".venv", "venv",
+  "dist", "build", "out", ".next", "coverage",
+  ".cache", ".turbo", ".parcel-cache", ".vercel", ".svelte-kit", "testdata", "__pycache__", ".eggs",
 ]);
 const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 const TEST_FILE_RE = /(^|[/.])(test|spec|__tests__)([/.]|$)|\.(test|spec)\.[cm]?[jt]sx?$/i;
@@ -58,7 +59,11 @@ function walkSourceFiles(rootDir, timeoutMs = 0) {
     for (const entry of readDirEntries(current)) {
       checkAnalysisTimeout(timeoutMs);
       const full = path.join(current, entry.name);
-      const keepDir = entry.isDirectory() && !IGNORE_DIRS.has(entry.name) && !entry.name.startsWith(".");
+      const keepDir =
+        entry.isDirectory() &&
+        !IGNORE_DIRS.has(entry.name) &&
+        !entry.name.startsWith(".") &&
+        !fs.existsSync(path.join(full, ".git"));
       if (keepDir) stack.push(full);
       else if (entry.isFile() && SOURCE_EXTENSIONS.includes(path.extname(entry.name).toLowerCase())) files.push(full);
     }

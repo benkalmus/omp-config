@@ -558,3 +558,21 @@ func TestSafeExemptPatternsPass(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzeDirSkipsExternalDepsAndNestedGitRepos(t *testing.T) {
+	// Setup
+	dir := writeTestFiles(t, map[string]string{
+		"main.sh":                "#!/usr/bin/env bash\nmain_fn() { echo ok; }\nmain_fn\n",
+		"third_party/lib/ext.sh": "#!/usr/bin/env bash\next_fn() { echo ext; }\next_fn\n",
+		"deps/sub/.git/HEAD":     "ref: refs/heads/main\n",
+		"deps/sub/nested.sh":     "#!/usr/bin/env bash\nnested_fn() { echo nested; }\nnested_fn\n",
+	})
+
+	// Action
+	rep := analyzeTestDir(t, dir)
+
+	// Assert
+	if len(rep.Functions) != 1 || rep.Functions[0].Name != "main_fn" {
+		t.Fatalf("expected only main_fn from project root, got %+v", rep.Functions)
+	}
+}

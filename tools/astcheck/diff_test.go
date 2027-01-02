@@ -201,3 +201,40 @@ func TestAnalyzeDiffStagedDivergence(t *testing.T) {
 		t.Errorf("staged clean falsely flagged unstaged worktree: nolints=%+v dead=%+v", stagedClean.AddedNolints, stagedClean.AddedDeadUnexported)
 	}
 }
+
+func TestShouldAnalyzeRelPathSkipsExternalDeps(t *testing.T) {
+	tests := []struct {
+		name     string
+		relPath  string
+		wantKeep bool
+	}{
+		{
+			name:     "keeps-project-go-file",
+			relPath:  "pkg/service/run.go",
+			wantKeep: true,
+		},
+		{
+			name:     "skips-third-party-go-file",
+			relPath:  "third_party/lib/a.go",
+			wantKeep: false,
+		},
+		{
+			name:     "skips-site-packages-go-file",
+			relPath:  "site-packages/mod/a.go",
+			wantKeep: false,
+		},
+		{
+			name:     "skips-vendor-go-file",
+			relPath:  "vendor/github.com/x/a.go",
+			wantKeep: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isIncludedGoPath(tt.relPath); got != tt.wantKeep {
+				t.Fatalf("isIncludedGoPath(%q) = %v, want %v", tt.relPath, got, tt.wantKeep)
+			}
+		})
+	}
+}

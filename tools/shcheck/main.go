@@ -106,13 +106,18 @@ type parsedScript struct {
 
 var (
 	skipDirNames = map[string]bool{
-		".git":         true,
-		"node_modules": true,
-		"vendor":       true,
-		"dist":         true,
-		".venv":        true,
-		"venv":         true,
-		"testdata":     true,
+		".git":          true,
+		"node_modules":  true,
+		"vendor":        true,
+		"third_party":   true,
+		"site-packages": true,
+		"dist":          true,
+		"build":         true,
+		"out":           true,
+		".venv":         true,
+		"venv":          true,
+		".eggs":         true,
+		"testdata":      true,
 	}
 	shellExts = map[string]bool{
 		".sh":   true,
@@ -245,6 +250,17 @@ func discoverShallowScripts(root string) ([]*parsedScript, error) {
 	return scripts, nil
 }
 
+func shouldSkipShellDir(root, path, name string) bool {
+	if path == root {
+		return false
+	}
+	if skipDirNames[name] {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(path, ".git"))
+	return err == nil
+}
+
 func walkRecursiveScript(root, path string, d fs.DirEntry, walkErr error, deadline time.Time, scripts *[]*parsedScript) error {
 	if walkErr != nil {
 		return walkErr
@@ -253,7 +269,7 @@ func walkRecursiveScript(root, path string, d fs.DirEntry, walkErr error, deadli
 		return fs.SkipAll
 	}
 	if d.IsDir() {
-		if path != root && skipDirNames[d.Name()] {
+		if shouldSkipShellDir(root, path, d.Name()) {
 			return fs.SkipDir
 		}
 		return nil

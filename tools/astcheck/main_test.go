@@ -378,3 +378,52 @@ func Run() {}
 		t.Fatalf("max_entry_call_depth for Worker.Run = %d, want 2", methodRep.MaxEntryCallDepth)
 	}
 }
+
+func TestAnalyzeDirSkipsExternalDepsAndNestedGitRepos(t *testing.T) {
+	tests := []struct {
+		name     string
+		files    map[string]string
+		wantFunc string
+	}{
+		{
+			name: "skips-third-party-and-vendor",
+			files: map[string]string{
+				"main.go":                "package app\n\nfunc Main() int { return 1 }\n",
+				"third_party/lib/lib.go": "package lib\n\nfunc External() int { return 2 }\n",
+				"vendor/mod/mod.go":      "package mod\n\nfunc Vendored() int { return 4 }\n",
+			},
+			wantFunc: "Main",
+		},
+		{
+			name: "skips-nested-git-repo",
+			files: map[string]string{
+				"main.go":                   "package app\n\nfunc Main() int { return 1 }\n",
+				"deps/nested/.git/HEAD":     "ref: refs/heads/main\n",
+				"deps/nested/pkg/nested.go": "package pkg\n\nfunc Nested() int { return 3 }\n",
+			},
+			wantFunc: "Main",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for rel, content := range tt.files {
+				full := filepath.Join(dir, rel)
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatalf("mkdir %s: %v", rel, err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+					t.Fatalf("write %s: %v", rel, err)
+				}
+			}
+			rep, err := analyzeDir(dir, "", "", false)
+			if err != nil {
+				t.Fatalf("analyzeDir: %v", err)
+			}
+			if len(rep.Functions) != 1 || rep.Functions[0].Name != tt.wantFunc {
+				t.Fatalf("expected only %s from project root, got %+v", tt.wantFunc, rep.Functions)
+			}
+		})
+	}
+}
