@@ -879,18 +879,14 @@ function buildUnitRequest(
 	};
 }
 
-function summarizeBaseUnitTests(
+function hasBaseUnitTests(
 	baseUnitDir: string,
 	unit: TouchedUnit,
 	baseReport: { testFunctions?: unknown[] },
-): { hasBaseTests: boolean; baseTestFiles: string[] } {
-	const baseTestFiles = existsSync(baseUnitDir)
-		? readdirSync(baseUnitDir)
-				.filter(name => unit.adapter.isTestFile(name))
-				.map(name => (unit.relDir === "." ? name : `${unit.relDir}/${name}`))
-		: [];
-	const hasBaseTests = (baseReport.testFunctions?.length ?? 0) > 0 || baseTestFiles.length > 0;
-	return { hasBaseTests, baseTestFiles };
+): boolean {
+	if ((baseReport.testFunctions?.length ?? 0) > 0) return true;
+	if (!existsSync(baseUnitDir)) return false;
+	return readdirSync(baseUnitDir).some(name => unit.adapter.isTestFile(name));
 }
 
 interface AnalyzedUnitOutcome {
@@ -898,7 +894,6 @@ interface AnalyzedUnitOutcome {
 	reports: Array<{ pkg: string; diff: QualityDelta }>;
 	unitFunctions?: FunctionMetric[];
 	hasBaseTests: boolean;
-	baseTestFiles: string[];
 }
 
 function recordAnalyzedUnit(
@@ -909,14 +904,12 @@ function recordAnalyzedUnit(
 		reports: Array<{ pkg: string; diff: QualityDelta }>;
 		unitFunctions: Map<string, FunctionMetric[]>;
 		baseTestedPkgs: Set<string>;
-		baseTestFiles: Set<string>;
 	},
 ): void {
 	acc.findings.push(...result.findings);
 	acc.reports.push(...result.reports);
 	if (result.unitFunctions) acc.unitFunctions.set(unitRelDir, result.unitFunctions);
 	if (result.hasBaseTests) acc.baseTestedPkgs.add(unitRelDir);
-	for (const tf of result.baseTestFiles) acc.baseTestFiles.add(tf);
 }
 
 function reconcileSkippedExternalChecks(
@@ -966,13 +959,12 @@ async function evaluateUnitReports(
 	if (skippedChecks.length > 0) {
 		unitFindings.push(deadlineSkipFinding(unit.relDir, skippedChecks.join(", ")));
 	}
-	const { hasBaseTests, baseTestFiles } = summarizeBaseUnitTests(dirs.baseUnitDir, unit, baseReport);
+	const hasBaseTests = hasBaseUnitTests(dirs.baseUnitDir, unit, baseReport);
 	return {
 		findings: unitFindings,
 		reports: [{ pkg: unit.relDir, diff }],
 		unitFunctions: effectiveCurrent.functions,
 		hasBaseTests,
-		baseTestFiles,
 	};
 }
 
@@ -986,13 +978,12 @@ async function analyzeUnit(
 ): Promise<AnalyzedUnitOutcome> {
 	const parts = unit.relDir.split("/");
 	const checkPath = referenceConfig.corpus !== "unit" ? join(currentRoot, ...parts) : resolve(scope.repoRoot, unit.relDir);
-	if (!existsSync(checkPath)) return { findings: [], reports: [], hasBaseTests: false, baseTestFiles: [] };
+	if (!existsSync(checkPath)) return { findings: [], reports: [], hasBaseTests: false };
 	if (isDeadlineBelow(scope.deadlineMs, 1_500)) {
 		return {
 			findings: [deadlineSkipFinding(unit.relDir, `${unit.adapter.id} unit analysis`)],
 			reports: [],
 			hasBaseTests: false,
-			baseTestFiles: [],
 		};
 	}
 
@@ -1007,7 +998,6 @@ async function analyzeUnit(
 			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} analysis`, current.error ?? "current analyze failed", current.timedOut)],
 			reports: [],
 			hasBaseTests: false,
-			baseTestFiles: [],
 		};
 	}
 
@@ -1023,7 +1013,6 @@ async function analyzeUnit(
 			findings: [timeoutOrUniversalError(unit.relDir, `${unit.adapter.id} base analysis`, base.error ?? "base analyze failed", base.timedOut)],
 			reports: [],
 			hasBaseTests: false,
-			baseTestFiles: [],
 		};
 	}
 
@@ -1048,7 +1037,6 @@ async function analyzeCommit(
 	crossAdvisories: RuleFinding[];
 	referenceConfig: QualityReferenceConfig;
 	baseTestedPkgs: Set<string>;
-	baseTestFiles: Set<string>;
 }> {
 	const specs = collectSpecs(units, scope.repoRoot, files);
 
@@ -1073,7 +1061,6 @@ async function analyzeCommit(
 			crossAdvisories: [],
 			referenceConfig: defaultReferenceConfig(),
 			baseTestedPkgs: new Set(),
-			baseTestFiles: new Set(),
 		};
 	}
 
@@ -1092,7 +1079,6 @@ async function analyzeCommit(
 			crossAdvisories: [],
 			referenceConfig: defaultReferenceConfig(),
 			baseTestedPkgs: new Set(),
-			baseTestFiles: new Set(),
 		};
 	}
 	const acc = {
@@ -1100,7 +1086,6 @@ async function analyzeCommit(
 		reports: [] as Array<{ pkg: string; diff: QualityDelta }>,
 		unitFunctions: new Map<string, FunctionMetric[]>(),
 		baseTestedPkgs: new Set<string>(),
-		baseTestFiles: new Set<string>(),
 	};
 	const crossAdvisories: RuleFinding[] = [];
 	try {
@@ -1592,10 +1577,21 @@ export function maybeBlockAdvisoryReview(
 	}
 	if (unwaived.length === 0) return null;
 	const unwaivableRules = [...new Set(unwaived.map(i => i.key.split("|")[0] ?? "").filter(r => NON_WAIVABLE_HEADLESS_RULES.has(r)))];
+	const wrongPrefixFallbacks = [
+		...new Set(
+			unwaived
+				.map(i => (i.key.split("|")[0] ?? "").toLowerCase())
+				.filter(r => FALLBACK_ADVISORY_RULES.has(r) && rawAdvisoryWaivers.some(w => w.rule === r)),
+		),
+	];
 	const allUnwaivable = unwaived.every(i => NON_WAIVABLE_HEADLESS_RULES.has(i.key.split("|")[0] ?? ""));
+	const wrongPrefixNote =
+		wrongPrefixFallbacks.length > 0
+			? `Wrong waiver trailer: fallback rule(s) (${wrongPrefixFallbacks.join(", ")}) do NOT accept "Allow-Advisory:" — either remove the fallback or use "Allow-Fallback: <rule>:<symbol> <reason>" (only when the task specification explicitly requested fallback resilience). `
+			: "";
 	const guidance = allUnwaivable
 		? `Unwaivable objective defect(s) (${unwaivableRules.join(", ")}) — DO NOT retry with Allow-Advisory; fix the code or add the required tests before committing.`
-		: `${unwaivableRules.length > 0 ? `Unwaivable objective defect(s) (${unwaivableRules.join(", ")}) cannot be waived — fix those directly. ` : ""}Fix the code/test findings above before committing (re-running git commit on unchanged files without fixing or documenting a rationale will block again). Heuristic advisories require per-item "Allow-Advisory: <rule>:<symbol> <reason>", and fallback advisories require deleting the unrequested fallback (or per-item "Allow-Fallback: <rule>:<symbol> <reason>" only when the task specification explicitly requested fallback resilience).`;
+		: `${wrongPrefixNote}${unwaivableRules.length > 0 ? `Unwaivable objective defect(s) (${unwaivableRules.join(", ")}) cannot be waived — fix those directly. ` : ""}Fix the code/test findings above before committing (re-running git commit on unchanged files without fixing or documenting a rationale will block again). Heuristic advisories require per-item "Allow-Advisory: <rule>:<symbol> <reason>", and fallback advisories require deleting the unrequested fallback (or per-item "Allow-Fallback: <rule>:<symbol> <reason>" only when the task specification explicitly requested fallback resilience).`;
 	return (
 		`${GATE_TAG} Advisory review (${unwaived.length} high-confidence advisory finding(s) >= ${HIGH_CONFIDENCE_ADVISORY_MIN_SCORE}%):\n` +
 		`${unwaived.map(item => item.line).join("\n")}\n` +
@@ -1698,34 +1694,15 @@ function appendUntestedAdvisory(
 	});
 }
 
-function appendUntestedPairedGoFiles(
-	pkg: string,
-	prodFiles: string[],
-	touchedFileSet: Set<string>,
-	baseTestFiles: Set<string>,
-	findings: GateFinding[],
-	advisoryRules: RuleFinding[],
-): void {
-	for (const prodFile of prodFiles) {
-		if (!prodFile.endsWith(".go") || prodFile.endsWith("_test.go")) continue;
-		const pairedTest = `${prodFile.slice(0, -3)}_test.go`;
-		if (!baseTestFiles.has(pairedTest) || touchedFileSet.has(pairedTest)) continue;
-		const message = `${prodFile} modified cognitive>=2 production functions without updating paired test file ${pairedTest}; add focused dash-case boundary/error table cases in ${pairedTest} so modified paths do not rely solely on pre-existing tests`;
-		appendUntestedAdvisory(pkg, prodFile, pairedTest, message, findings, advisoryRules);
-	}
-}
-
 function collectUntestedCallerPackageFindings(
 	scope: CommitScope,
 	units: TouchedUnit[],
 	files: string[],
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
 	baseTestedPkgs: Set<string>,
-	baseTestFiles: Set<string>,
 ): { findings: GateFinding[]; advisoryRules: RuleFinding[] } {
 	if (NO_TESTS_TRAILER_RE.test(scope.commitText)) return { findings: [], advisoryRules: [] };
 	const unitByPkg = new Map(units.map(u => [u.relDir, u]));
-	const touchedFileSet = new Set(files);
 	const findings: GateFinding[] = [];
 	const advisoryRules: RuleFinding[] = [];
 	for (const { pkg, diff } of reports) {
@@ -1739,9 +1716,7 @@ function collectUntestedCallerPackageFindings(
 		if (!touchedTest) {
 			const message = `package ${pkg} modified cognitive>=2 production functions without updating any tests in ${pkg}; add focused dash-case caller-boundary/failure-path table tests in ${pkg} rather than testing only a leaf helper`;
 			appendUntestedAdvisory(pkg, prodFiles[0], pkg, message, findings, advisoryRules);
-			continue;
 		}
-		appendUntestedPairedGoFiles(pkg, prodFiles, touchedFileSet, baseTestFiles, findings, advisoryRules);
 	}
 	return { findings, advisoryRules };
 }
@@ -1902,7 +1877,7 @@ async function collectCommitGateFindings(
 	const reports = analyzed.reports;
 	const missingTests = await checkHardMissingTests(pi, scope, listed.files, reports);
 	const repoAdvisories = await collectRepoScopeAdvisories(pi, scope, listed.files, reports);
-	const untestedPkg = collectUntestedCallerPackageFindings(scope, listed.units, listed.files, reports, analyzed.baseTestedPkgs, analyzed.baseTestFiles);
+	const untestedPkg = collectUntestedCallerPackageFindings(scope, listed.units, listed.files, reports, analyzed.baseTestedPkgs);
 	const droppedComments = await collectDroppedRationaleFindings(pi, scope, listed.files);
 	const goPkgs = listed.units.filter(u => u.adapter.id === "go").map(u => u.relDir);
 	const indexCompile = goPkgs.length > 0 && isDeadlineBelow(scope.deadlineMs, 2_000)

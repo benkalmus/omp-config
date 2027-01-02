@@ -13,6 +13,7 @@ from tools.gobench.evaluate import (
     evaluate_astcheck_gates,
     evaluate_revision,
     load_manifest,
+    parse_go_test_config,
 )
 
 
@@ -165,6 +166,67 @@ class TestGoBenchEvaluate(unittest.TestCase):
         self.assertFalse(strict_loc["simplification_pass"])
         cog_only = evaluate_astcheck_gates("refactor", flatten_diff, ["validator"], ["validator"], require_loc_non_growth=False)
         self.assertTrue(cog_only["simplification_pass"])
+
+    def test_parse_go_test_config_and_manifest_skip_propagation(self):
+        cfg = parse_go_test_config([
+            "go", "test", "-race", "-count=1", "-tags", "integration",
+            "-skip=^TestBackupJob$", "-short", "-timeout=30s",
+            "-coverprofile=coverage.out", "./pkg/...",
+        ])
+        self.assertEqual(cfg.compile_flags, ("-tags", "integration"))
+        self.assertEqual(cfg.run_flags, ("-skip=^TestBackupJob$", "-short", "-timeout=30s"))
+        self.assertEqual(cfg.pkgs, ("./pkg/...",))
+        self.assertEqual(
+            cfg.binary_run_flags(),
+            ["-test.skip=^TestBackupJob$", "-test.short", "-test.timeout=30s"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            self._init_go_repo(repo)
+            pkg = repo / "pkg"
+            pkg.mkdir(exist_ok=True)
+            (pkg / "calc.go").write_text("package pkg\n\nfunc Calc(x int) int {\n\tif x > 0 {\n\t\treturn x\n\t}\n\treturn 0\n}\n")
+            (pkg / "calc_test.go").write_text(
+                'package pkg\n\nimport "testing"\n\n'
+                'func TestCalc(t *testing.T) { if Calc(2) != 2 { t.Fatal("bad") } }\n'
+                'func TestNeedsDB(t *testing.T) { panic("POSTGRES_URL missing") }\n'
+            )
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "base")
+            base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+            (pkg / "calc.go").write_text(
+                "package pkg\n\nfunc Calc(x int) int {\n\tif x > 10 {\n\t\treturn 10\n\t}\n\tif x > 0 {\n\t\treturn x\n\t}\n\treturn 0\n}\n"
+            )
+            (pkg / "calc_test.go").write_text(
+                'package pkg\n\nimport "testing"\n\n'
+                'func TestCalc(t *testing.T) { if Calc(20) != 10 || Calc(2) != 2 { t.Fatal("bad") } }\n'
+                'func TestNeedsDB(t *testing.T) { panic("POSTGRES_URL missing") }\n'
+            )
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "clamp")
+
+            manifest = {
+                "name": "skip-flag-check",
+                "mode": "feature",
+                "base_sha": base_sha,
+                "target_packages": ["pkg"],
+                "core_packages": ["pkg"],
+                "astcheck_roots": {},
+                "protected_files": [],
+                "max_coverage_drop_pts": 1.0,
+                "commands": {
+                    "build": ["go", "build", "./..."],
+                    "vet": ["go", "vet", "./..."],
+                    "lint": [],
+                    "test": ["go", "test", "-race", "-count=1", "-skip=^TestNeedsDB$", "-coverprofile=coverage.out", "./pkg/..."],
+                },
+            }
+            res = evaluate_revision(repo, manifest, head_rev="HEAD")
+            self.assertTrue(res["gates"]["test_pass"])
+            self.assertGreater(res["coverage_efficiency"].get("covered_diff_blocks", 0), 0)
 
 
 if __name__ == "__main__":

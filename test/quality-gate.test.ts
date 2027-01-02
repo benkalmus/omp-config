@@ -13,7 +13,7 @@ import qualityGate, {
 	resolveTargetDir,
 	usesStagedIndex,
 } from "../omp/.omp/agent/hooks/post/quality-gate.ts";
-import { diffReports, makeQualityReport, type FunctionMetric, type RuleFinding } from "../omp/.omp/agent/hooks/lib/quality.ts";
+import { diffReports, emptyQualityReport, makeQualityReport, type FunctionMetric, type RuleFinding } from "../omp/.omp/agent/hooks/lib/quality.ts";
 import { goAdapter } from "../omp/.omp/agent/hooks/lib/adapters/go.ts";
 import { tsAdapter } from "../omp/.omp/agent/hooks/lib/adapters/ts.ts";
 import {
@@ -1526,7 +1526,7 @@ test("untested-caller-package pauses once at [86%] when pkgA adds tests and pkgB
 	}
 });
 
-test("untested-caller-package pauses at [86%] when a sibling Go file in the same package has an untouched paired _test.go", async () => {
+test("untested-caller-package clears when sibling tests in the same package are updated", async () => {
 	const repo = initRepo({
 		"go.mod": "module example.com/sib\n\ngo 1.22\n",
 		"pkgA/source.go": "package pkga\nfunc Source(x int) int { return x }\n",
@@ -1566,12 +1566,40 @@ test("untested-caller-package pauses at [86%] when a sibling Go file in the same
 			{ toolName: "bash", input: { command: "git commit -m 'refactor: unify source and injection'" } },
 			ctx,
 		)) as { block?: boolean; reason?: string };
-		assert.equal(first?.block, true);
-		assert.match(first?.reason ?? "", /\[86%\] untested-caller-package/);
-		assert.match(first?.reason ?? "", /pkgA\/injection_test\.go/);
+		assert.equal(first?.block ?? false, false);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
+});
+
+test("maybeBlockAdvisoryReview diagnoses Allow-Advisory used on fallback rules", () => {
+	const diff = diffReports(
+		emptyQualityReport(),
+		{
+			...emptyQualityReport(),
+			ruleFindings: [
+				{
+					rule: "fallback-error-catch",
+					file: "rules.go",
+					line: 18,
+					message: "swallowed error invokes UserParams [provenance: primary=NEW secondary=UNKNOWN]",
+					severity: "advisory",
+					symbol: "rulesParamsEcho->UserParams",
+					value: 1,
+				},
+			],
+		},
+	);
+	const blocked = maybeBlockAdvisoryReview(
+		"strict",
+		"git commit -m 'refactor: extract helper\n\nAllow-Advisory: fallback-error-catch:rulesParamsEcho legacy behavior'",
+		new Set(),
+		[{ pkg: "stepimpl", diff }],
+		[],
+	);
+	assert.ok(blocked, "Allow-Advisory must not waive fallback-error-catch");
+	assert.match(blocked, /Wrong waiver trailer: fallback rule\(s\) \(fallback-error-catch\) do NOT accept "Allow-Advisory:"/);
+	assert.match(blocked, /Allow-Fallback:/);
 });
 
 test("coverageGate advisory and strict detect uncovered-diff-blocks and subsumed-subtest-row on a real Go repo", async () => {

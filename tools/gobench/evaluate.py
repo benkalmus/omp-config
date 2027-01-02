@@ -81,12 +81,60 @@ class _CoveragePartition:
 
 
 @dataclass(frozen=True)
+class GoTestConfig:
+    compile_flags: tuple[str, ...] = ()
+    run_flags: tuple[str, ...] = ()
+    pkgs: tuple[str, ...] = ()
+
+    def all_flags(self) -> list[str]:
+        return [*self.compile_flags, *self.run_flags]
+
+    def binary_run_flags(self) -> list[str]:
+        out: list[str] = []
+        i = 0
+        while i < len(self.run_flags):
+            flag = self.run_flags[i]
+            if flag in ("-skip", "-timeout") and i + 1 < len(self.run_flags):
+                out.append(f"-test.{flag[1:]}={self.run_flags[i + 1]}")
+                i += 2
+                continue
+            if flag.startswith(("-skip=", "-timeout=")):
+                out.append(f"-test.{flag[1:]}")
+            elif flag == "-short":
+                out.append("-test.short")
+            i += 1
+        return out
+
+
+def parse_go_test_config(base_test_cmd: list[str] | None) -> GoTestConfig:
+    """Derive reusable Go test compile/run flags and packages once from a manifest test command."""
+    compile_flags: list[str] = []
+    run_flags: list[str] = []
+    pkgs: list[str] = []
+    args = base_test_cmd or []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        target = compile_flags if arg.startswith("-tags") else run_flags
+        if arg.startswith("./"):
+            pkgs.append(arg)
+        elif arg in ("-tags", "-skip", "-timeout") and i + 1 < len(args):
+            target.extend((arg, args[i + 1]))
+            i += 1
+        elif arg.startswith(("-tags=", "-skip=", "-timeout=")) or arg == "-short":
+            target.append(arg)
+        i += 1
+    return GoTestConfig(tuple(compile_flags), tuple(run_flags), tuple(pkgs))
+
+
+@dataclass(frozen=True)
 class SubtestProfileEnv:
     snapshot: Path
     tmp_dir: Path
     coverpkg_csv: str
     module_path: str
     target_keys: set[str]
+    test_cfg: GoTestConfig = GoTestConfig()
 
 
 @dataclass(frozen=True)
@@ -787,15 +835,31 @@ def _partition_coverage_blocks(
 def _compile_cover_test_bin(env: SubtestProfileEnv, pkg: str) -> Path | None:
     test_bin = env.tmp_dir / f"{pkg.replace('/', '_')}.test"
     cproc = run_cmd(
-        ["go", "test", "-c", "-cover", "-covermode=set", f"-coverpkg={env.coverpkg_csv}", "-o", str(test_bin), f"./{pkg.rstrip('/')}"],
+        [
+            "go",
+            "test",
+            "-c",
+            "-cover",
+            "-covermode=set",
+            *env.test_cfg.compile_flags,
+            f"-coverpkg={env.coverpkg_csv}",
+            "-o",
+            str(test_bin),
+            f"./{pkg.rstrip('/')}",
+        ],
         cwd=env.snapshot,
         timeout=120,
     )
     return test_bin if cproc.returncode == 0 and test_bin.exists() else None
 
 
-def _discover_pkg_leaves(snapshot: Path, pkg: str, allowed_roots: set[str] | None) -> tuple[list[str], float]:
-    jcmd = ["go", "test", "-count=1", "-json"]
+def _discover_pkg_leaves(
+    snapshot: Path,
+    pkg: str,
+    allowed_roots: set[str] | None,
+    test_cfg: GoTestConfig = GoTestConfig(),
+) -> tuple[list[str], float]:
+    jcmd = ["go", "test", "-count=1", "-json", *test_cfg.all_flags()]
     if allowed_roots:
         jcmd.extend(["-run", "^(?:" + "|".join(re.escape(r) for r in sorted(allowed_roots)) + ")$"])
     jcmd.append(f"./{pkg.rstrip('/')}")
@@ -817,18 +881,19 @@ def _profile_pkg_subtests(
     allowed_roots, fn_layers = _touched_test_roots(env.snapshot, pkg, test_lines, snap_rep)
     if not allowed_roots:
         return {}, {}, 0.0
-    leaves, _ = _discover_pkg_leaves(env.snapshot, pkg, allowed_roots)
+    leaves, _ = _discover_pkg_leaves(env.snapshot, pkg, allowed_roots, env.test_cfg)
     test_bin = _compile_cover_test_bin(env, pkg) if leaves else None
     if test_bin is None:
         return {}, {}, 0.0
     blocks_out: dict[str, set[str]] = {}
     layers_out: dict[str, str] = {}
     leaf_ms = 0.0
+    bin_flags = env.test_cfg.binary_run_flags()
     for idx, leaf in enumerate(leaves[:budget]):
         cov_out = env.tmp_dir / f"sub_{pkg.replace('/', '_')}_{idx}.cov"
         t0 = time.perf_counter()
         rproc = run_cmd(
-            [str(test_bin), f"-test.run={build_subtest_run_regex(leaf)}", f"-test.coverprofile={cov_out}"],
+            [str(test_bin), f"-test.run={build_subtest_run_regex(leaf)}", *bin_flags, f"-test.coverprofile={cov_out}"],
             cwd=env.snapshot / pkg,
             timeout=30,
         )
@@ -846,20 +911,21 @@ def _collect_all_subtest_profiles(
     target_packages: list[str],
     test_lines: dict[str, set[int]],
     snapshots_map: dict[str, Any],
-    module_path: str,
-    target_keys: set[str],
+    part: _CoveragePartition,
+    test_cfg: GoTestConfig = GoTestConfig(),
 ) -> _SubtestProfiles:
     coverpkg_csv = ",".join(f"./{p.rstrip('/')}" for p in target_packages if (snapshot / p).is_dir())
     layer_counts = {"unit": 0, "integration": 0, "e2e": 0}
     if not coverpkg_csv:
         return _SubtestProfiles({}, {}, layer_counts, 0.0)
+    module_path = read_module_path(snapshot)
     subtest_blocks: dict[str, set[str]] = {}
     subtest_layers: dict[str, str] = {}
     total_ms = 0.0
     budget = MAX_SUBTEST_PROFILES
 
     with tempfile.TemporaryDirectory(prefix="gobench-subcov-") as tmp_str:
-        env = SubtestProfileEnv(snapshot, Path(tmp_str), coverpkg_csv, module_path, target_keys)
+        env = SubtestProfileEnv(snapshot, Path(tmp_str), coverpkg_csv, module_path, part.target_keys, test_cfg)
         for pkg in target_packages:
             if budget <= 0 or not (snapshot / pkg).is_dir():
                 continue
@@ -873,19 +939,27 @@ def _collect_all_subtest_profiles(
     return _SubtestProfiles(subtest_blocks, subtest_layers, layer_counts, total_ms)
 
 
-def _build_patch_coverprofile(snapshot: Path, target_packages: list[str], base_test_cmd: list[str] | None) -> tuple[Path, bool]:
+def _build_patch_coverprofile(snapshot: Path, target_packages: list[str], test_cfg: GoTestConfig) -> tuple[Path, int]:
     existing_targets = [f"./{p.rstrip('/')}" for p in target_packages if (snapshot / p).is_dir()]
     if not existing_targets:
-        return snapshot / "coverage.out", True
-    cmd_pkgs = [arg for arg in (base_test_cmd or []) if arg.startswith("./")]
-    run_pkgs = list(dict.fromkeys([*cmd_pkgs, *existing_targets]))
+        return snapshot / "coverage.out", 0
+    run_pkgs = list(dict.fromkeys([*test_cfg.pkgs, *existing_targets]))
     patch_cov = snapshot / "patch_coverage.out"
     coverpkg = ",".join(existing_targets)
     proc = run_cmd(
-        ["go", "test", "-race", "-count=1", f"-coverpkg={coverpkg}", f"-coverprofile={patch_cov.name}", *run_pkgs],
+        [
+            "go",
+            "test",
+            "-race",
+            "-count=1",
+            *test_cfg.all_flags(),
+            f"-coverpkg={coverpkg}",
+            f"-coverprofile={patch_cov.name}",
+            *run_pkgs,
+        ],
         cwd=snapshot,
     )
-    return (patch_cov if patch_cov.exists() else snapshot / "coverage.out"), proc.returncode == 0
+    return (patch_cov if patch_cov.exists() else snapshot / "coverage.out"), proc.returncode
 
 
 def _safe_ratio(num: float, den: int, scale: float = 1.0, digits: int = 2) -> float | None:
@@ -905,6 +979,7 @@ def compute_coverage_scorecard(
     target_packages: list[str],
     ast_diff: dict[str, Any],
     cov_profile_path: Path | None = None,
+    test_cfg: GoTestConfig = GoTestConfig(),
 ) -> dict[str, Any]:
     """Compute patch block coverage (overall + cog>=2) with raw denominators and subtest efficiency."""
     module_path = read_module_path(snapshot)
@@ -919,7 +994,7 @@ def compute_coverage_scorecard(
     tot_cog2, cov_cog2, cog2_pct = part.cog2_summary()
     snapshots_map = ast_diff.get("snapshots") or {}
     profiles = (
-        _collect_all_subtest_profiles(snapshot, target_packages, test_lines, snapshots_map, module_path, part.target_keys)
+        _collect_all_subtest_profiles(snapshot, target_packages, test_lines, snapshots_map, part, test_cfg)
         if (tot_diff > 0 or test_lines)
         else _SubtestProfiles({}, {}, {"unit": 0, "integration": 0, "e2e": 0}, 0.0)
     )
@@ -951,15 +1026,18 @@ def _score_patch_coverage(
     revs: tuple[str, str],
     target_packages: list[str],
     ast_diff: dict[str, Any],
-    base_test_cmd: list[str] | None,
-) -> tuple[dict[str, Any], bool]:
+    test_cfg: GoTestConfig,
+) -> tuple[dict[str, Any], int]:
     resolved_base, head_sha = revs
     if head_sha == resolved_base:
-        return {}, True
-    patch_cov_path, extra_ok = _build_patch_coverprofile(snap, target_packages, base_test_cmd)
-    if not extra_ok:
-        return {}, False
-    return compute_coverage_scorecard(snap, resolved_base, head_sha, target_packages, ast_diff, patch_cov_path), True
+        return {}, 0
+    patch_cov_path, patch_rc = _build_patch_coverprofile(snap, target_packages, test_cfg)
+    if patch_rc != 0:
+        return {}, patch_rc
+    return (
+        compute_coverage_scorecard(snap, resolved_base, head_sha, target_packages, ast_diff, patch_cov_path, test_cfg),
+        0,
+    )
 
 
 def _evaluate_worktree_snapshot(
@@ -988,17 +1066,18 @@ def _evaluate_worktree_snapshot(
         require_loc_non_growth=manifest.get("require_loc_non_growth", True),
         strict_hygiene=manifest.get("strict_hygiene", False),
     )
-    cov_scorecard, extra_test_ok = (
-        _score_patch_coverage(snap, revs, target_packages, ast_diff, cmds.get("test"))
+    test_cfg = parse_go_test_config(cmds.get("test"))
+    cov_scorecard, patch_cov_rc = (
+        _score_patch_coverage(snap, revs, target_packages, ast_diff, test_cfg)
         if test_ok
-        else ({}, True)
+        else ({}, 0)
     )
     return {
         "build_ok": step_codes["build"] == 0,
         "vet_ok": step_codes["vet"] == 0,
         "lint_ok": step_codes["lint"] == 0,
-        "test_ok": test_ok and extra_test_ok,
-        "scorer_timeout": any(code == 124 for code in step_codes.values()),
+        "test_ok": test_ok and patch_cov_rc == 0,
+        "scorer_timeout": any(code == 124 for code in (*step_codes.values(), patch_cov_rc)),
         "cov": cov,
         "cov_ok": cov_ok,
         "ast_diff": ast_diff,

@@ -699,6 +699,14 @@ const FALLBACK_SUPPRESS_MASKING_MAX = 0.30;
 const PROVENANCE_TAG_RE = /\[provenance:[^\]]+\]/;
 const PRE_EXISTING_HEAD_PROVENANCE_RE = /\[provenance:[^\]]*(?:primary=HEAD\s+secondary=HEAD|relocated=HEAD)[^\]]*\]/i;
 
+function isPreExistingFallbackProvenance(rf: RuleFinding): boolean {
+	if (rf.fallbackProvenance) {
+		const p = rf.fallbackProvenance;
+		return (p.primary === "HEAD" && p.secondary === "HEAD") || p.relocatedMatch;
+	}
+	return PRE_EXISTING_HEAD_PROVENANCE_RE.test(rf.message);
+}
+
 function applyFallbackVerdict(
 	rf: RuleFinding,
 	probs: FallbackProbabilities,
@@ -706,7 +714,7 @@ function applyFallbackVerdict(
 	mode: AdjudicatorMode,
 ): RuleFinding | null {
 	if (mode === "shadow") return rf;
-	if (!PRE_EXISTING_HEAD_PROVENANCE_RE.test(rf.message) && probs.unrequestedFallback >= FALLBACK_PROMOTE_UNREQUESTED_MIN) {
+	if (!isPreExistingFallbackProvenance(rf) && probs.unrequestedFallback >= FALLBACK_PROMOTE_UNREQUESTED_MIN) {
 		const tag = `[fallback-adjudicator:unrequested p=${probs.unrequestedFallback.toFixed(2)}]`;
 		const message = rf.message.includes(tag) ? rf.message : `${rf.message} ${tag}`;
 		return { ...rf, severity: "error", message };

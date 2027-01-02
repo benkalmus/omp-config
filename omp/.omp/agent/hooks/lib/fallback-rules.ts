@@ -146,11 +146,13 @@ export function annotateFallbackFindings(
 		const secondary = classifyFindingProvenance(pair[1], addedSymbols, beforeSymbols);
 		const key = `${rf.rule}|${pair[1]}`;
 		const rem = removedFallbackCounts.get(key) ?? 0;
-		const relocated = rem > 0 ? " relocated=HEAD" : "";
-		if (rem > 0) removedFallbackCounts.set(key, rem - 1);
+		const relocatedMatch = rem > 0;
+		const relocated = relocatedMatch ? " relocated=HEAD" : "";
+		if (relocatedMatch) removedFallbackCounts.set(key, rem - 1);
 		return {
 			...rf,
 			message: `${rf.message} [provenance: primary=${primary} secondary=${secondary}${relocated}]`,
+			fallbackProvenance: { primary, secondary, relocatedMatch },
 		};
 	});
 }

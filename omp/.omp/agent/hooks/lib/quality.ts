@@ -136,6 +136,12 @@ export interface FindingSpan {
 	endLine: number;
 }
 
+interface FallbackProvenance {
+	primary: "HEAD" | "NEW" | "UNKNOWN";
+	secondary: "HEAD" | "NEW" | "UNKNOWN";
+	relocatedMatch: boolean;
+}
+
 export interface RuleFinding {
 	rule: string;
 	file: string;
@@ -148,6 +154,7 @@ export interface RuleFinding {
 	value?: number;
 	spanA?: FindingSpan;
 	spanB?: FindingSpan;
+	fallbackProvenance?: FallbackProvenance;
 }
 
 export interface AdvisoryDisplayOptions {
