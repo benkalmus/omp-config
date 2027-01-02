@@ -334,6 +334,26 @@ modelPresets:
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: high
+  local-qwen4-strata-compact:
+    modelRoles:
+      default: llama-cpp/qwen4-unbound-strata-compact-single
+      slow: llama-cpp/qwen4-unbound-strata-compact-single
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: high
+  qwen4-gsq-rco-iq2s-w-fallback:
+    modelRoles:
+      default: llama-cpp/qwen4-gsq-rco-iq2s-single
+      slow: llama-cpp/qwen4-gsq-rco-iq2s-single
+      smol: openrouter/thinkingmachines/inkling-2-mini
+      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      task: "@default"
+      plan: "@slow"
+      vision: "@default"
+    defaultThinkingLevel: high
   qwen4-main-deepseek-task:
     modelRoles:
       default: llama-cpp/qwen4-unbound-strata-single

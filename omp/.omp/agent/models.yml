@@ -127,13 +127,6 @@ providers:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-      qwen4-unbound-llamacpp-text-parallel2:
-        reasoning: true
-        maxTokens: 16384
-        thinking:
-          mode: effort
-          efforts: [minimal, low, medium, high]
-          defaultLevel: high
       qwen4-unbound-strata-single:
         reasoning: true
         maxTokens: 16384
@@ -141,7 +134,14 @@ providers:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-      qwen4-unbound-strata-vision-single:
+      qwen4-unbound-strata-compact-single:
+        reasoning: true
+        maxTokens: 16384
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: high
+      qwen4-gsq-rco-iq2s-llamacpp-single:
         reasoning: true
         maxTokens: 16384
         thinking:
@@ -162,21 +162,7 @@ providers:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-      inkling2mini-llamacpp-text-single:
-        reasoning: true
-        maxTokens: 16384
-        thinking:
-          mode: effort
-          efforts: [minimal, low, medium, high]
-          defaultLevel: high
       tess-4.5-llamacpp-single:
-        reasoning: true
-        maxTokens: 16384
-        thinking:
-          mode: effort
-          efforts: [minimal, low, medium, high]
-          defaultLevel: high
-      tess-4.5-llamacpp-text-single:
         reasoning: true
         maxTokens: 16384
         thinking:
@@ -190,13 +176,6 @@ providers:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: high
-      tess-4.5-strata-text-single:
-        reasoning: true
-        maxTokens: 16384
-        thinking:
-          mode: effort
-          efforts: [minimal, low, medium, high]
-          defaultLevel: high
       qwen3.5-4b-advisor-single:
         reasoning: true
         maxTokens: 8192
@@ -204,6 +183,13 @@ providers:
           mode: effort
           efforts: [minimal, low, medium, high]
           defaultLevel: low
+      gemma4-e4b-single:
+        reasoning: true
+        maxTokens: 8192
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high]
+          defaultLevel: minimal
       muse-glimmer-1.5-strata-single:
         reasoning: true
         maxTokens: 16384
