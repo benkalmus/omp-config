@@ -853,6 +853,18 @@ test("adjudicate-fallback-findings-promotes-suppresses-and-guards-empty-intent",
 		assert.equal(emptyIntentKept[0]!.severity, "advisory");
 		assert.equal(errorKept.length, 1, "worker error preserves advisory fail-safely");
 		assert.equal(errorKept[0]!.severity, "advisory");
+
+		// Pre-existing HEAD-provenance findings must never be promoted to error even at p=0.999.
+		const headFinding = { ...finding, message: "swallowed error invokes UserParams [provenance:HEAD]" };
+		const headKept = await adjudicateFallbackFindings([headFinding], {
+			config: cfg,
+			snapshotDir: dir,
+			trustedIntentText: "Refactor rule evaluation across packages.",
+			client: makeClient({ unrequestedFallback: 0.999, intendedResilience: 0.001, silentStateMasking: 0.09 }),
+			cache: new AdjudicatorCache(),
+		});
+		assert.equal(headKept.length, 1);
+		assert.equal(headKept[0]!.severity, "advisory", "HEAD-provenance code must not be promoted to hard error");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
