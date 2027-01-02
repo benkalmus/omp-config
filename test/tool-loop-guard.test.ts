@@ -722,41 +722,43 @@ test("recovery templates vary between recoveries", async () => {
 	assert.match(h.sent[3]!.content, /Next action/);
 });
 
-test("recovery template does not repeat after progress reset", async () => {
+test("recovery templates cycle through every variant", async () => {
 	const h = createHook("vary the recovery");
 	const onToolResult = h.handlers.get("tool_result") as Handler;
 	const originalRandom = Math.random;
+	const expected = [
+		"The previous turn was stopped because",
+		"Loop stop:",
+		"I stopped that turn before it burned more calls",
+		"Same loop, different wording:",
+	];
 	Math.random = () => 0;
 	try {
-		for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
-			await onToolResult(
-				{ toolName: "bash", input: { command: "cat note-a.txt" }, content: noteResult, isError: false },
-				h.ctx,
-			);
+		for (let cycle = 0; cycle < expected.length; cycle += 1) {
+			for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
+				await onToolResult(
+					{ toolName: "bash", input: { command: `cat note-${cycle}.txt` }, content: noteResult, isError: false },
+					h.ctx,
+				);
+			}
+			await h.runTimers();
+			if (cycle < expected.length - 1) {
+				await onToolResult(
+					{
+						toolName: "edit",
+						input: { path: `src/app-${cycle}.ts`, content: "fixed" },
+						content: [{ type: "text", text: "ok" }],
+						isError: false,
+					},
+					h.ctx,
+				);
+			}
 		}
-		await h.runTimers();
 
-		await onToolResult(
-			{
-				toolName: "edit",
-				input: { path: "src/app.ts", content: "fixed" },
-				content: [{ type: "text", text: "ok" }],
-				isError: false,
-			},
-			h.ctx,
-		);
-
-		for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
-			await onToolResult(
-				{ toolName: "bash", input: { command: "cat note-b.txt" }, content: noteResult, isError: false },
-				h.ctx,
-			);
+		assert.equal(h.sent.length, expected.length);
+		for (let index = 0; index < expected.length; index += 1) {
+			assert.ok(h.sent[index]!.content.includes(expected[index]!));
 		}
-		await h.runTimers();
-
-		assert.equal(h.sent.length, 2);
-		assert.match(h.sent[0]!.content, /The previous turn was stopped because/);
-		assert.doesNotMatch(h.sent[1]!.content, /The previous turn was stopped because/);
 	} finally {
 		Math.random = originalRandom;
 	}
@@ -933,6 +935,21 @@ test("streaming thinking catches a long sentence on separate lines", async () =>
 	await h.runTimers();
 	assert.equal(h.sent.length, 1);
 	assert.match(h.sent[0]!.content, /sentence/);
+});
+
+test("streaming thinking ignores repeated steps in a structured plan", async () => {
+	const h = createHook("read the plan");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const step = "wait first audio.";
+	const text = Array.from(
+		{ length: 4 },
+		(_, index) => `alpha ${index} one. beta ${index} two. gamma ${index} three. ${step} delta ${index} four.`,
+	).join("\n");
+	await onUpdate(thinkingDelta(`${text}\n`), h.ctx);
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
 });
 
 test("streaming thinking does not merge punctuation variants", async () => {

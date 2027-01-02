@@ -11,6 +11,7 @@ export const SEQUENCE_MAX_LENGTH = 6;
 export const MAX_LOOP_RECOVERIES = 8;
 export const THINKING_LOOP_REPEAT_LIMIT = 4;
 export const THINKING_SENTENCE_REPEAT_LIMIT = 4;
+const THINKING_SENTENCE_WINDOW = 12;
 export const THINKING_PHRASE_REPEAT_LIMIT = 4;
 const THINKING_SENTENCE_MIN_WORDS = 3;
 const THINKING_PHRASE_MIN_WORDS = 3;
@@ -106,7 +107,7 @@ interface GuardState {
 	thinkingStreamBuffer: string;
 	thinkingStreamRecent: string;
 	thinkingStreamCounts: Map<string, number>;
-	thinkingStreamSentenceCounts: Map<string, number>;
+	thinkingStreamSentenceWindow: string[];
 	thinkingStreamHasDelta: boolean;
 	thinkingStreamStopped: boolean;
 }
@@ -178,7 +179,7 @@ export function createGuardState(modelId = ""): GuardState {
 		thinkingStreamBuffer: "",
 		thinkingStreamRecent: "",
 		thinkingStreamCounts: new Map(),
-		thinkingStreamSentenceCounts: new Map(),
+		thinkingStreamSentenceWindow: [],
 		thinkingStreamHasDelta: false,
 		thinkingStreamStopped: false,
 	};
@@ -195,7 +196,7 @@ function resetThinkingStream(state: GuardState): void {
 	state.thinkingStreamBuffer = "";
 	state.thinkingStreamRecent = "";
 	state.thinkingStreamCounts.clear();
-	state.thinkingStreamSentenceCounts.clear();
+	state.thinkingStreamSentenceWindow = [];
 	state.thinkingStreamHasDelta = false;
 	state.thinkingStreamStopped = false;
 }
@@ -297,8 +298,7 @@ const RECOVERY_TEMPLATES: Array<(summary: string, actionLine: string, repeatLine
 
 function nextRecoveryTemplate(state: GuardState): number {
 	const count = RECOVERY_TEMPLATES.length;
-	let index = Math.floor(Math.random() * count);
-	if (count > 1 && index === state.lastRecoveryTemplate) index = (index + 1) % count;
+	const index = (state.lastRecoveryTemplate + 1) % count;
 	state.lastRecoveryTemplate = index;
 	return index;
 }
@@ -943,6 +943,22 @@ function thinkingSentenceKey(raw: string): string | undefined {
 	return text.toLowerCase();
 }
 
+function phraseKey(tokens: string[], start: number, length: number): string | undefined {
+	const phrase = tokens.slice(start, start + length);
+	if (!phrase.some(token => THINKING_STOPWORDS[token] !== true)) return undefined;
+	return phrase.join(" ");
+}
+
+function phraseRun(tokens: string[], start: number, length: number, key: string): number {
+	let count = 1;
+	let next = start + length;
+	while (next + length <= tokens.length && phraseKey(tokens, next, length) === key) {
+		count += 1;
+		next += length;
+	}
+	return count;
+}
+
 function repeatedPhraseInLine(line: string): { text: string; count: number } | undefined {
 	if (!isProseThinkingLine(line)) return undefined;
 	const tokens = line
@@ -951,14 +967,16 @@ function repeatedPhraseInLine(line: string): { text: string; count: number } | u
 		.map(token => token.trim())
 		.filter(token => /[a-z0-9]/.test(token));
 	for (let length = THINKING_PHRASE_MIN_WORDS; length <= THINKING_PHRASE_MAX_WORDS; length += 1) {
-		const counts = new Map<string, number>();
-		for (let start = 0; start + length <= tokens.length; start += 1) {
-			const phrase = tokens.slice(start, start + length);
-			if (!phrase.some(token => THINKING_STOPWORDS[token] !== true)) continue;
-			const key = phrase.join(" ");
-			const count = (counts.get(key) ?? 0) + 1;
-			counts.set(key, count);
+		let start = 0;
+		while (start + length <= tokens.length) {
+			const key = phraseKey(tokens, start, length);
+			if (key === undefined) {
+				start += 1;
+				continue;
+			}
+			const count = phraseRun(tokens, start, length, key);
 			if (count >= THINKING_PHRASE_REPEAT_LIMIT) return { text: key, count };
+			start += count * length;
 		}
 	}
 	return undefined;
@@ -967,7 +985,7 @@ function repeatedPhraseInLine(line: string): { text: string; count: number } | u
 function detectThinkingLine(
 	raw: string,
 	lineCounts: Map<string, number>,
-	sentenceCounts: Map<string, number>,
+	sentenceWindow: string[],
 ): ThinkingHit | undefined {
 	const lineKey = thinkingLineKey(raw);
 	if (lineKey !== undefined) {
@@ -978,8 +996,9 @@ function detectThinkingLine(
 	for (const sentence of raw.split(/(?<=[.!?])\s+/).map(part => part.trim()).filter(Boolean)) {
 		const key = thinkingSentenceKey(sentence);
 		if (key !== undefined) {
-			const count = (sentenceCounts.get(key) ?? 0) + 1;
-			sentenceCounts.set(key, count);
+			sentenceWindow.push(key);
+			if (sentenceWindow.length > THINKING_SENTENCE_WINDOW) sentenceWindow.shift();
+			const count = sentenceWindow.filter(item => item === key).length;
 			if (count >= THINKING_SENTENCE_REPEAT_LIMIT) return { kind: "sentence", text: sentence.trim(), count };
 		}
 		const phrase = repeatedPhraseInLine(sentence);
@@ -990,10 +1009,10 @@ function detectThinkingLine(
 
 function repeatedThinking(content: unknown): ThinkingHit | undefined {
 	const lineCounts = new Map<string, number>();
-	const sentenceCounts = new Map<string, number>();
+	const sentenceWindow: string[] = [];
 	for (const text of thinkingTexts(content)) {
 		for (const raw of text.split(/\r?\n/)) {
-			const hit = detectThinkingLine(raw, lineCounts, sentenceCounts);
+			const hit = detectThinkingLine(raw, lineCounts, sentenceWindow);
 			if (hit !== undefined) return hit;
 		}
 	}
@@ -1013,7 +1032,7 @@ function feedThinkingDelta(state: GuardState, delta: string): ThinkingHit | unde
 	const complete = state.thinkingStreamBuffer.slice(0, lastNewline + 1);
 	state.thinkingStreamBuffer = state.thinkingStreamBuffer.slice(lastNewline + 1);
 	for (const raw of complete.split("\n")) {
-		const hit = detectThinkingLine(raw, state.thinkingStreamCounts, state.thinkingStreamSentenceCounts);
+		const hit = detectThinkingLine(raw, state.thinkingStreamCounts, state.thinkingStreamSentenceWindow);
 		if (hit !== undefined) return hit;
 	}
 	return undefined;
@@ -1028,7 +1047,7 @@ function finishThinkingStream(state: GuardState, content: string | undefined): T
 	const hit =
 		state.thinkingStreamBuffer === ""
 			? undefined
-			: detectThinkingLine(state.thinkingStreamBuffer, state.thinkingStreamCounts, state.thinkingStreamSentenceCounts);
+			: detectThinkingLine(state.thinkingStreamBuffer, state.thinkingStreamCounts, state.thinkingStreamSentenceWindow);
 	state.thinkingStreamBuffer = "";
 	state.thinkingStreamHasDelta = false;
 	return hit;
