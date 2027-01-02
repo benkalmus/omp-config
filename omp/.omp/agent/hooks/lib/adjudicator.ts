@@ -12,14 +12,16 @@ import {
 	type AdjudicatorClientResult,
 	type AdjudicatorProbabilities,
 	type DecisionClient,
+	type FallbackProbabilities,
 } from "./adjudicator-client.ts";
 import { partitionBaselineRuleFindings, type CodeSpan, type QualityReport, type RuleFinding } from "./quality.ts";
 import { collectDiffAddedSymbols } from "./topology-resolver.ts";
 
-export type { AdjudicatorClientResult, AdjudicatorProbabilities, DecisionClient };
+export type { AdjudicatorClientResult, AdjudicatorProbabilities, DecisionClient, FallbackProbabilities };
 export { OnnxWorkerDecisionClient, SystemOneHttpDecisionClient, resolveBundledModelDir };
 
 export type AdjudicatorMode = "off" | "shadow" | "suppress";
+type FallbackAdjudicatorMode = "off" | "shadow" | "enforce";
 export type AdjudicatorProvider = "onnx" | "typesafe" | "http";
 export type AdjudicatorAction = "keep" | "downgrade" | "suppress" | "promote";
 
@@ -32,6 +34,7 @@ export interface AdjudicatorThresholds {
 
 export interface AdjudicatorConfig {
 	mode: AdjudicatorMode;
+	fallbackMode?: FallbackAdjudicatorMode;
 	provider: AdjudicatorProvider;
 	model: string;
 	modelDir?: string;
@@ -93,17 +96,21 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 	[/((?:api[_-]?key|secret|password|passwd|token|client[_-]?secret)\s*[:=]\s*["'`])[^"'`\n]{6,}(["'`])/gi, "$1[REDACTED]$2"],
 ];
 
-function envAdjudicatorMode(): AdjudicatorMode {
-	const raw = process.env.OMP_ADJUDICATOR_MODE?.trim().toLowerCase();
-	if (raw === "shadow" || raw === "suppress" || raw === "off") return raw;
-	return "suppress";
-}
+const ADJUDICATOR_MODES: Record<AdjudicatorMode, true> = { off: true, shadow: true, suppress: true };
+const FALLBACK_ADJUDICATOR_MODES: Record<FallbackAdjudicatorMode, true> = { off: true, shadow: true, enforce: true };
 
 export function defaultAdjudicatorConfig(): AdjudicatorConfig {
+	const rawMode = process.env.OMP_ADJUDICATOR_MODE?.trim().toLowerCase() ?? "";
+	const mode: AdjudicatorMode = rawMode in ADJUDICATOR_MODES ? (rawMode as AdjudicatorMode) : "suppress";
+	const rawFallback = process.env.OMP_FALLBACK_ADJUDICATOR_MODE?.trim().toLowerCase() ?? "";
+	const fallbackMode: FallbackAdjudicatorMode =
+		rawFallback in FALLBACK_ADJUDICATOR_MODES ? (rawFallback as FallbackAdjudicatorMode) : "shadow";
 	return {
-		mode: envAdjudicatorMode(),
+		mode,
+		fallbackMode,
 		provider: "onnx",
 		model: "codeberta-adjudicator-int8-v2",
+		shadowLogPath: process.env.OMP_ADJUDICATOR_SHADOW_LOG?.trim() || undefined,
 		timeoutMs: 2_000,
 		promoteAdvisories: false,
 		rules: [...DEFAULT_ELIGIBLE_RULES],
@@ -144,18 +151,19 @@ function parseOptionalString(val: unknown, field: string): string | undefined {
 	return val.trim();
 }
 
-function parseChoice<T extends string>(val: unknown, allowed: readonly T[], fallback: T, label: string): T {
-	if (val === undefined) return fallback;
-	if (typeof val === "string" && (allowed as readonly string[]).includes(val)) return val as T;
-	throw new Error(`unsupported ${label} ${JSON.stringify(val)}`);
+export function parseEnumField<T extends string>(value: unknown, allowed: readonly T[], label: string): T | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value === "string" && (allowed as readonly string[]).includes(value)) return value as T;
+	throw new Error(`unsupported ${label} ${JSON.stringify(value)}`);
 }
 
-function parseTimeoutMs(val: unknown, fallback: number): number {
-	if (val === undefined) return fallback;
-	if (typeof val !== "number" || !Number.isInteger(val) || val < 50 || val > 30_000) {
-		throw new Error("adjudicator.timeoutMs must be an integer between 50 and 30000");
+export function parseBoundedInt(value: unknown, bounds: readonly [number, number], field: string): number | undefined {
+	if (value === undefined) return undefined;
+	const [min, max] = bounds;
+	if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+		throw new Error(`${field} must be an integer between ${min} and ${max}`);
 	}
-	return val;
+	return value;
 }
 
 function parseRulesList(val: unknown, fallback: string[]): string[] {
@@ -168,10 +176,10 @@ function parseRulesList(val: unknown, fallback: string[]): string[] {
 
 function applyOptionalPaths(cfg: AdjudicatorConfig, obj: Record<string, unknown>): void {
 	cfg.model = parseOptionalString(obj.model, "adjudicator.model") ?? cfg.model;
-	cfg.modelDir = parseOptionalString(obj.modelDir, "adjudicator.modelDir");
-	cfg.baseUrl = parseOptionalString(obj.baseUrl, "adjudicator.baseUrl");
-	cfg.cachePath = parseOptionalString(obj.cachePath, "adjudicator.cachePath");
-	cfg.shadowLogPath = parseOptionalString(obj.shadowLogPath, "adjudicator.shadowLogPath");
+	cfg.modelDir = parseOptionalString(obj.modelDir, "adjudicator.modelDir") ?? cfg.modelDir;
+	cfg.baseUrl = parseOptionalString(obj.baseUrl, "adjudicator.baseUrl") ?? cfg.baseUrl;
+	cfg.cachePath = parseOptionalString(obj.cachePath, "adjudicator.cachePath") ?? cfg.cachePath;
+	cfg.shadowLogPath = parseOptionalString(obj.shadowLogPath, "adjudicator.shadowLogPath") ?? cfg.shadowLogPath;
 }
 
 export function parseAdjudicatorConfig(raw: unknown): AdjudicatorConfig {
@@ -181,10 +189,14 @@ export function parseAdjudicatorConfig(raw: unknown): AdjudicatorConfig {
 		throw new Error("adjudicator must be an object");
 	}
 	const obj = raw as Record<string, unknown>;
-	cfg.mode = parseChoice(obj.mode, ["off", "shadow", "suppress"] as const, cfg.mode, "adjudicator.mode");
-	cfg.provider = parseChoice(obj.provider, ["onnx", "typesafe", "http"] as const, "onnx", "adjudicator.provider");
+	cfg.mode = parseEnumField(obj.mode, ["off", "shadow", "suppress"] as const, "adjudicator.mode") ?? cfg.mode;
+	cfg.fallbackMode =
+		parseEnumField(obj.fallbackMode, ["off", "shadow", "enforce"] as const, "adjudicator.fallbackMode") ??
+		cfg.fallbackMode ??
+		"shadow";
+	cfg.provider = parseEnumField(obj.provider, ["onnx", "typesafe", "http"] as const, "adjudicator.provider") ?? "onnx";
 	applyOptionalPaths(cfg, obj);
-	cfg.timeoutMs = parseTimeoutMs(obj.timeoutMs, cfg.timeoutMs);
+	cfg.timeoutMs = parseBoundedInt(obj.timeoutMs, [50, 30_000], "adjudicator.timeoutMs") ?? cfg.timeoutMs;
 	cfg.promoteAdvisories = obj.promoteAdvisories === true;
 	cfg.rules = parseRulesList(obj.rules, cfg.rules);
 	cfg.thresholds = parseThresholds(obj.thresholds, cfg.thresholds);
@@ -221,13 +233,13 @@ function resolveSpanFilePath(file: string, snapshotDir: string, fallbackDir?: st
 	return existsSync(secondary) ? secondary : null;
 }
 
-function readSpanText(span: CodeSpan, snapshotDir: string, fallbackDir?: string): string | null {
+function readSpanText(span: CodeSpan, snapshotDir: string, fallbackDir?: string, padding = 0): string | null {
 	const target = resolveSpanFilePath(span.file, snapshotDir, fallbackDir);
 	if (!target) return null;
 	try {
 		const lines = readFileSync(target, "utf8").split("\n");
-		const start = Math.max(0, span.startLine - 1);
-		const end = Math.min(lines.length, Math.max(start + 1, span.endLine), start + MAX_SNIPPET_LINES);
+		const start = Math.max(0, span.startLine - 1 - padding);
+		const end = Math.min(lines.length, Math.max(start + 1, span.endLine + padding), start + MAX_SNIPPET_LINES);
 		return lines.slice(start, end).join("\n");
 	} catch {
 		return null;
@@ -304,12 +316,21 @@ function tensionAction(originalSeverity: string | undefined): AdjudicatorAction 
 	return originalSeverity === "error" ? "downgrade" : "suppress";
 }
 
+const STRUCTURAL_NON_BOILERPLATE_RULES = new Set([
+	"dup-code:duplicate-struct",
+	"dup-code:parallel-method",
+	"dup-code:duplicate-mock",
+	"dup-code:duplicate-error",
+]);
+
 function fpVerdictForTension(
 	probs: AdjudicatorProbabilities,
 	originalSeverity: string | undefined,
 	t: AdjudicatorThresholds,
+	ruleId?: string,
 ): VerdictCombination | null {
-	if (probs.sameDomainLogic <= t.sameLogicFpMax) {
+	const skipBoilerplateFp = Boolean(ruleId && STRUCTURAL_NON_BOILERPLATE_RULES.has(ruleId));
+	if (!skipBoilerplateFp && probs.sameDomainLogic <= t.sameLogicFpMax) {
 		return { action: "suppress", tag: `[adjudicator:fp boilerplate p=${probs.sameDomainLogic.toFixed(2)}]` };
 	}
 	if (probs.mergeNeedsModeFlag >= t.modeFlagFpMin) {
@@ -331,6 +352,8 @@ const DIFF_STRUCTURAL_RULES = new Set([
 	"dup-code:similar-struct",
 	"dup-code:duplicate-struct",
 	"dup-code:parallel-method",
+	"dup-code:duplicate-mock",
+	"dup-code:duplicate-error",
 ]);
 
 function isSymbolInDiffSet(raw: string, addedSymbols: ReadonlySet<string>): boolean {
@@ -341,22 +364,11 @@ function isSymbolInDiffSet(raw: string, addedSymbols: ReadonlySet<string>): bool
 	return addedSymbols.has(recv) || addedSymbols.has(`${recv}.${raw.slice(dot + 1)}`);
 }
 
-function parsePairSymbols(symbol: string | undefined): [string, string] | null {
-	if (!symbol?.startsWith("pair:")) return null;
-	const parts = symbol.slice(5).split("|");
-	return parts.length === 2 && parts[0] && parts[1] ? [parts[0], parts[1]] : null;
-}
-
-function isDiffMintedPair(rf: RuleFinding, addedSymbols?: ReadonlySet<string>): boolean {
-	if (!addedSymbols || addedSymbols.size === 0) return false;
-	const pair = parsePairSymbols(rf.symbol);
-	return pair !== null && isSymbolInDiffSet(pair[0], addedSymbols) && isSymbolInDiffSet(pair[1], addedSymbols);
-}
-
-function hasDiffAddedEndpoint(rf: RuleFinding, addedSymbols?: ReadonlySet<string>): boolean {
-	if (!addedSymbols || addedSymbols.size === 0) return false;
-	const pair = parsePairSymbols(rf.symbol);
-	return pair !== null && (isSymbolInDiffSet(pair[0], addedSymbols) || isSymbolInDiffSet(pair[1], addedSymbols));
+function countDiffPairEndpoints(rf: RuleFinding, addedSymbols?: ReadonlySet<string>): number {
+	if (!addedSymbols || addedSymbols.size === 0 || !rf.symbol?.startsWith("pair:")) return 0;
+	const parts = rf.symbol.slice(5).split("|");
+	if (parts.length !== 2 || !parts[0] || !parts[1]) return 0;
+	return Number(isSymbolInDiffSet(parts[0], addedSymbols)) + Number(isSymbolInDiffSet(parts[1], addedSymbols));
 }
 
 function isSameDirFinding(rf: RuleFinding): boolean {
@@ -418,15 +430,16 @@ function combineDiffMintedVerdict(
 			tag: `[adjudicator:diff-duplicate-fn logic=${probs.sameDomainLogic.toFixed(2)} mode=${probs.mergeNeedsModeFlag.toFixed(2)} layer=${probs.crossesLayerBoundary.toFixed(2)}: collapse newly added duplicate functions into one shared helper]`,
 		};
 	}
-	return combineAdjudicatorVerdict(probs, rf.severity, cfg);
+	return combineAdjudicatorVerdict(probs, rf.severity, cfg, ruleId);
 }
 
 export function combineAdjudicatorVerdict(
 	probs: AdjudicatorProbabilities,
 	originalSeverity: string | undefined,
 	cfg: AdjudicatorConfig,
+	ruleId?: string,
 ): VerdictCombination {
-	const fp = fpVerdictForTension(probs, originalSeverity, cfg.thresholds);
+	const fp = fpVerdictForTension(probs, originalSeverity, cfg.thresholds, ruleId);
 	if (fp) return fp;
 
 	const { sameDomainLogic: logic, mergeNeedsModeFlag: mode, crossesLayerBoundary: layer } = probs;
@@ -522,11 +535,12 @@ function resolvePairVerdict(
 	probs: AdjudicatorProbabilities,
 	opts: AdjudicateOptions,
 ): VerdictCombination {
-	if (isDiffMintedPair(rf, opts.addedSymbols)) {
+	const diffEndpoints = countDiffPairEndpoints(rf, opts.addedSymbols);
+	if (diffEndpoints === 2) {
 		return combineDiffMintedVerdict(ruleId, rf, probs, opts.config);
 	}
 	if (
-		hasDiffAddedEndpoint(rf, opts.addedSymbols) &&
+		diffEndpoints >= 1 &&
 		isSameDirFinding(rf) &&
 		isPromotableDiffDuplicateFn(ruleId, probs, opts.config.thresholds)
 	) {
@@ -535,7 +549,7 @@ function resolvePairVerdict(
 			tag: `[adjudicator:diff-duplicate-fn logic=${probs.sameDomainLogic.toFixed(2)} mode=${probs.mergeNeedsModeFlag.toFixed(2)} layer=${probs.crossesLayerBoundary.toFixed(2)}: reuse existing sibling helper instead of adding a duplicate function]`,
 		};
 	}
-	return combineAdjudicatorVerdict(probs, rf.severity, opts.config);
+	return combineAdjudicatorVerdict(probs, rf.severity, opts.config, ruleId);
 }
 
 async function adjudicateSingleFinding(
@@ -658,6 +672,134 @@ export async function adjudicateNewFindings(
 
 function isBlockingFinding(rf: RuleFinding): boolean {
 	return rf.severity !== "advisory" && rf.severity !== "commit-hint";
+}
+
+interface FallbackAdjudicateOptions {
+	config: AdjudicatorConfig;
+	snapshotDir: string;
+	fallbackDir?: string;
+	trustedIntentText: string;
+	fallbackCoverageTag?: string;
+	client?: DecisionClient;
+	cache?: AdjudicatorCache;
+}
+
+const FALLBACK_WORKER_RULES: Record<string, string> = {
+	"fallback-error-catch": "fallback:error-catch",
+	"fallback-dual-field": "fallback:dual-field",
+	"dead-param-fallback": "fallback:dead-param",
+};
+
+const FALLBACK_CONTEXT_PADDING_LINES = 6;
+// Calibrated on real_holdout.jsonl: unrequestedFallback >= 0.80 yields 100% precision (20 TP, 0 FP); silentStateMasking stays shadow-only.
+const FALLBACK_PROMOTE_UNREQUESTED_MIN = 0.80;
+const FALLBACK_SUPPRESS_RESILIENCE_MIN = 0.85;
+const FALLBACK_SUPPRESS_UNREQUESTED_MAX = 0.15;
+const FALLBACK_SUPPRESS_MASKING_MAX = 0.30;
+const PROVENANCE_TAG_RE = /\[provenance:[^\]]+\]/;
+
+
+function applyFallbackVerdict(
+	rf: RuleFinding,
+	probs: FallbackProbabilities,
+	hasTrustedIntent: boolean,
+	mode: AdjudicatorMode,
+): RuleFinding | null {
+	if (mode === "shadow") return rf;
+	if (probs.unrequestedFallback >= FALLBACK_PROMOTE_UNREQUESTED_MIN) {
+		const tag = `[fallback-adjudicator:unrequested p=${probs.unrequestedFallback.toFixed(2)}]`;
+		const message = rf.message.includes(tag) ? rf.message : `${rf.message} ${tag}`;
+		return { ...rf, severity: "error", message };
+	}
+	const suppress =
+		hasTrustedIntent &&
+		probs.intendedResilience >= FALLBACK_SUPPRESS_RESILIENCE_MIN &&
+		probs.unrequestedFallback <= FALLBACK_SUPPRESS_UNREQUESTED_MAX &&
+		probs.silentStateMasking <= FALLBACK_SUPPRESS_MASKING_MAX;
+	return suppress ? null : rf;
+}
+
+function appendFallbackShadowLog(
+	shadowLogPath: string | undefined,
+	workerRule: string,
+	symbol: string | undefined,
+	mode: AdjudicatorMode,
+	probs: FallbackProbabilities,
+): void {
+	if (!shadowLogPath) return;
+	try {
+		mkdirSync(dirname(shadowLogPath), { recursive: true });
+		const row = { ts: new Date().toISOString(), rule: workerRule, symbol, mode, probs };
+		appendFileSync(shadowLogPath, `${JSON.stringify(row)}\n`, "utf8");
+	} catch {
+		// Best-effort shadow telemetry.
+	}
+}
+
+async function fetchFallbackProbabilities(
+	workerRule: string,
+	snippetA: string,
+	snippetB: string,
+	cfg: AdjudicatorConfig,
+	client: DecisionClient,
+	cache: AdjudicatorCache,
+): Promise<FallbackProbabilities | null> {
+	const key = computeVerdictCacheKey(cfg, workerRule, snippetA, snippetB);
+	const cached = cache.get(key)?.fallbackProbabilities;
+	if (cached) return cached;
+	try {
+		const record = await client.evaluate({ rule: workerRule, snippetA, snippetB, timeoutMs: cfg.timeoutMs });
+		if (record.fallbackProbabilities) cache.set(key, record);
+		return record.fallbackProbabilities ?? null;
+	} catch {
+		return null;
+	}
+}
+
+async function evaluateFallbackFinding(
+	rf: RuleFinding,
+	workerRule: string,
+	opts: FallbackAdjudicateOptions,
+	client: DecisionClient,
+	cache: AdjudicatorCache,
+): Promise<RuleFinding | null> {
+	if (!rf.spanA) return rf;
+	const rawCode = readSpanText(rf.spanA, opts.snapshotDir, opts.fallbackDir, FALLBACK_CONTEXT_PADDING_LINES);
+	if (!rawCode) return rf;
+	const provSummary = PROVENANCE_TAG_RE.exec(rf.message)?.[0] ?? "unknown";
+	const covPart = opts.fallbackCoverageTag ? ` ${opts.fallbackCoverageTag}` : "";
+	const snippetA = redactCodeSecrets(`intent:\n${opts.trustedIntentText.trim()}\nprovenance: ${provSummary}${covPart}`);
+	const probs = await fetchFallbackProbabilities(workerRule, snippetA, redactCodeSecrets(rawCode), opts.config, client, cache);
+	if (!probs) return rf;
+	const effectiveMode: AdjudicatorMode = opts.config.fallbackMode === "enforce" ? opts.config.mode : "shadow";
+	appendFallbackShadowLog(opts.config.shadowLogPath, workerRule, rf.symbol, effectiveMode, probs);
+	return applyFallbackVerdict(rf, probs, opts.trustedIntentText.trim().length > 0, effectiveMode);
+}
+
+function resolveFallbackCache(opts: FallbackAdjudicateOptions): AdjudicatorCache {
+	if (opts.cache) return opts.cache;
+	return opts.config.cachePath ? new AdjudicatorCache(opts.config.cachePath) : sharedDefaultCache;
+}
+
+function isFallbackEvaluationDisabled(opts: FallbackAdjudicateOptions): boolean {
+	if (opts.config.mode === "off" || opts.config.fallbackMode === "off") return true;
+	return !opts.client && Boolean(adjudicatorUnavailableReason(opts.config));
+}
+
+export async function adjudicateFallbackFindings(
+	findings: RuleFinding[],
+	opts: FallbackAdjudicateOptions,
+): Promise<RuleFinding[]> {
+	if (findings.length === 0 || isFallbackEvaluationDisabled(opts)) return findings;
+	const client = opts.client ?? defaultClientFor(opts.config);
+	const cache = resolveFallbackCache(opts);
+	const out: RuleFinding[] = [];
+	for (const rf of findings) {
+		const workerRule = rf.severity === "advisory" ? FALLBACK_WORKER_RULES[rf.rule] : undefined;
+		const next = workerRule ? await evaluateFallbackFinding(rf, workerRule, opts, client, cache) : rf;
+		if (next) out.push(next);
+	}
+	return out;
 }
 
 export async function adjudicateGuardReport(

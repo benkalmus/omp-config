@@ -19,6 +19,8 @@ import {
 	AnalysisError,
 	emptyQualityReport,
 	makeQualityReport,
+	normalizeDelegatesTo,
+	normalizeSymbolRefs,
 	type FunctionMetric,
 	type ProdTypeInfo,
 	type QualityReport,
@@ -302,6 +304,13 @@ function requiredArray<T>(raw: Record<string, unknown>, key: string): T[] {
 	throw new AnalysisError("pycheck", `missing required report field (${key})`);
 }
 
+function normalizePyFunction(fn: FunctionMetric & { delegates_to?: unknown }): FunctionMetric {
+	const delegatesTo = normalizeDelegatesTo(fn.delegatesTo ?? fn.delegates_to);
+	if (!delegatesTo) return fn;
+	const { delegates_to: _ignored, ...rest } = fn;
+	return { ...rest, delegatesTo };
+}
+
 function parsePycheckReport(stdout: string): QualityReport {
 	let parsed: Record<string, unknown>;
 	try {
@@ -312,10 +321,12 @@ function parsePycheckReport(stdout: string): QualityReport {
 	if (!parsed || typeof parsed !== "object" || !parsed.summary || typeof parsed.summary !== "object") {
 		throw new AnalysisError("pycheck", "returned invalid JSON");
 	}
+	const symbolRefs = normalizeSymbolRefs(parsed.symbolRefs ?? parsed.symbol_refs);
 	return {
 		summary: parsed.summary as QualitySummary,
 		...(Array.isArray(parsed.prodTypes) ? { prodTypes: parsed.prodTypes as ProdTypeInfo[] } : {}),
-		functions: requiredArray<FunctionMetric>(parsed, "functions"),
+		...(symbolRefs !== undefined ? { symbolRefs } : {}),
+		functions: requiredArray<FunctionMetric & { delegates_to?: unknown }>(parsed, "functions").map(normalizePyFunction),
 		testFunctions: Array.isArray(parsed.testFunctions) ? (parsed.testFunctions as SymbolItem[]) : [],
 		singleUse: requiredArray(parsed, "singleUse"),
 		spacedSubtests: requiredArray(parsed, "spacedSubtests"),

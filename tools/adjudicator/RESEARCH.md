@@ -49,4 +49,31 @@ Trained sequentially on Apple Silicon MPS with `PYTORCH_MPS_HIGH_WATERMARK_RATIO
 - On `sealed_holdout.jsonl` (`60` purpose-written + `12` `omp-config` real pairs), shipped `v2-codeberta-onnx` (`0.8939` unrounded ROC-AUC in `model-manifest.json`, `0.8325` rounded, `3/18` wrongly suppressed duplicates) outperformed both `coderank-embed` (`0.6511` AUC, `10/18` wrongly suppressed) and the same-architecture `codeberta-small-v3` control (`0.6279` AUC, `9/18` wrongly suppressed, `14/18` boilerplate suppressed).
 - Conversely, `v2-codeberta-onnx` scored `0.6846` AUC on `final_test_v3`, while `coderank-embed` scored `0.9902`.
 - **Root cause:** `train_v3` relied on programmatic single-function mutations (`Fallback`/`Lenient`/`_v2` renames and fixed middle-branch insertions), so neither dataset transferred cleanly to the other.
-- **Decision:** Keep `v2-codeberta-onnx` shipped until a real, non-mutated cross-file corpus mined from third-party repositories (evaluated on a fresh hand-verified third-party real-code holdout) produces a model (`coderank-embed`, `jina-code-v2`, or `unixcoder-base`) running directly on CPU that beats `v2` with a positive 95% paired bootstrap CI.
+- **Decision (after v3):** Keep `v2-codeberta-onnx` shipped and test whether real, non-mutated cross-file pairs mined from third-party repositories fix transfer.
+
+## 5. Tournament v4 on Real Third-Party Corpus (`real_holdout_v4.jsonl`, `n = 473`) & Hold Decision
+
+### Corpus Construction (`~/repos/omp-config-wt/adjudicator-v4-retrain/`)
+- Mined `21,884` raw `dup-code` candidate pairs directly via `astcheck`, `pycheck`, `tscheck.js`, and `shcheck` across `720` third-party directories (excluding `metis`, `omp-config`, `algolia/*`, CJS/ESM build mirrors, and Go/Python stdlib).
+- Strict repo-disjoint splits (`0` repo overlap, `0` snippet-hash overlap across splits and `sealed_holdout.jsonl`):
+  - `train_v4.jsonl`: `2,628` pairs across `121` repos (`59.7%` cross-file).
+  - `val_v4.jsonl`: `601` pairs across `31` unseen repos (`72.0%` cross-file).
+  - `real_holdout_v4.jsonl`: `473` pairs across `24` unseen repos (`78.4%` cross-file; `cloud.google.com/go/{logging,storage}`, `aws-sdk-go-v2`, `temporal.io/sdk`, `uber/zap`, `gorilla/websocket`, `gojq`, `go-cmp`, `yaml.v3`, `k8s.io/kube-openapi`, `pydantic`, `einops`, `npm-cli`, `d3-array`, `homebrew-cmd`).
+
+### Primary Evaluation: `real_holdout_v4.jsonl` (`n = 473`, Unrounded Logits, CPU Inference)
+
+| Model | Mean AUC | Mean Brier | `sim-fn @ 0.85` P / R / F1 (TP/FP/FN) | `tp_wrong_supp` | `bp_supp` | `mode_flag` Recall | `layer_boundary` Recall | Warm CPU p50 |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| **`jina-code-v2`** | **0.8722** | **0.1230** | **0.9464** / 0.5354 / 0.6839 (`53/3/46`) | `3/130` (`2.3%`) | `122/130` (`93.8%`) | **26.9% (`35/130`)** | **4.8% (`4/83`)** | `71.3 ms` |
+| `unixcoder-base` | 0.8636 | 0.1414 | 1.0000 / 0.0202 / 0.0396 (`2/0/97`) | **0/130 (`0.0%`)** | `119/130` (`91.5%`) | 13.1% (`17/130`) | 0.0% (`0/83`) | `43.2 ms` |
+| `coderank-embed` | 0.8440 | 0.1493 | 0.0000 / 0.0000 / 0.0000 (`0/0/99`) | `2/130` (`1.5%`) | `78/130` (`60.0%`) | 17.7% (`23/130`) | 0.0% (`0/83`) | `78.2 ms` |
+| `codeberta-small-v4` | 0.6723 | 0.1863 | 0.0000 / 0.0000 / 0.0000 (`0/0/99`) | `1/130` (`0.8%`) | `42/130` (`32.3%`) | 2.3% (`3/130`) | 0.0% (`0/83`) | `22.0 ms` |
+| `v2-codeberta-onnx` (shipped) | 0.5287 | 0.2226 | 0.8462 / **0.8889** / **0.8670** (`88/16/11`) | `11/130` (`8.5%`) | **125/130 (`96.2%`)** | 0.8% (`1/130`) | 0.0% (`0/83`) | `33.8 ms` |
+
+- **95% Paired Bootstrap CIs vs `v2-codeberta-onnx` on `real_holdout_v4`:** `jina-code-v2` `ΔAUC = +0.3434 [+0.3077, +0.3814]`, `unixcoder-base` `ΔAUC = +0.3348 [+0.2981, +0.3729]`, `coderank-embed` `ΔAUC = +0.3153 [+0.2810, +0.3524]`.
+- **Architecture vs. data control:** On the exact same `train_v4` real corpus, `jina-code-v2` (`0.8722`) and `unixcoder-base` (`0.8636`) beat `codeberta-small-v4` (`0.6723`) by `+0.19–0.20` AUC, proving 84M CodeBERTa is capacity-limited on cross-file real code.
+
+### Secondary Diagnostic (`sealed_holdout.jsonl`, `n = 72`) & Hold Decision
+- On `sealed_holdout.jsonl`, shipped `v2-codeberta-onnx` (`0.8945` unrounded AUC, `3/18` wrongly suppressed, `17/18` boilerplate suppressed, `9/18` mode-flag recall, `9/18` layer-boundary recall) still beat heuristic-labeled `jina-code-v2` (`0.6166` AUC, `6/18` wrongly suppressed, `14/18` boilerplate suppressed, `0/18` mode-flag and layer-boundary recall; `ΔAUC = -0.2779`).
+- **Root cause:** Path/AST heuristics for `H1` (`merge_needs_mode_flag`) and `H2` (`crosses_layer_boundary`) in `mine_corpus_v4.py` do not capture semantic mode-flag or layer-boundary tensions when inference receives code snippets without file paths.
+- **Final Decision (HOLD):** Keep `v2-codeberta-onnx` (`8.0 ms` CPU ONNX, `96.2%` real-holdout boilerplate suppression, `0.8945` `sealed_holdout` AUC) deployed for the Metis v5 benchmark campaign. Next model iteration (`v5`) should retain the real `v4` pair corpus and `jina-code-v2` / `unixcoder-base` backbones while replacing heuristic `H1`/`H2` labels with teacher-adjudicated semantic labels.

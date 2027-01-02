@@ -260,11 +260,6 @@ function resetRecoveryBudget(state: GuardState): void {
 	state.repeatTripCount = 0;
 }
 
-function recoveryActionLine(thinking: boolean): string {
-	if (thinking) return "Do not repeat that thinking line. Close the thinking loop and act on the goal.";
-	return "Do not call that tool or a close variant of it again this turn.";
-}
-
 const RECOVERY_TEMPLATES: Array<(summary: string, actionLine: string, repeatLine: string, goal: string) => string[]> = [
 	(summary, actionLine, repeatLine, goal) => [
 		`${GUARD_TAG} ${RECOVERY_MARKER}.`,
@@ -399,17 +394,13 @@ function gitSubcommandOf(tokens: string[]): string {
 
 const SHELL_SEP_RE = /(?:'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|[^&|;\n'"]+)+/g;
 
-function isMutatingReadCmd(head: string, tokens: string[], cleaned: string): boolean {
-	if (head === "sed") return tokens.some(t => /^--in-place(?:=|$)|^-i/.test(t));
-	return head === "find" && SEARCH_MUTATION_RE.test(cleaned);
-}
-
 function isReadOnlySegment(cleaned: string): boolean {
 	if (!cleaned || />/.test(cleaned)) return false;
 	const tokens = cleaned.split(/\s+/);
-	const head = tokens[0] ?? "";
+	const head = tokens[0]!;
 	if (head === "cd") return true;
-	if (isMutatingReadCmd(head, tokens, cleaned)) return false;
+	if (head === "sed" && /(?:^|\s)(?:--in-place(?:=|\s|$)|-i)/.test(cleaned)) return false;
+	if (head === "find" && SEARCH_MUTATION_RE.test(cleaned)) return false;
 	if (READONLY_BASH_CMDS.has(head)) return true;
 	return head === "git" && READONLY_GIT_SUBCMDS.has(gitSubcommandOf(tokens));
 }
@@ -573,22 +564,17 @@ function updateEditStreak(state: GuardState, observation: ToolObservation): stri
 	return `${GUARD_TAG} You have made ${state.editStreak} code edits across ${state.editedFiles.size} file(s) without compiling or running tests. Finish any pending [astcheck-guard] FIX edits in your slice first, then run a fast compile/typecheck (e.g. go build / pyright / tsc — save full test suites for Phase 3).`;
 }
 
-// bashFamilyKey returns the executable of the first command segment that is neither a `cd` nor an assignment, so a `cd repo && cmd` prefix does not hide the command head.
-function taskItemAgent(item: unknown): string {
-	if (!item || typeof item !== "object") return "";
-	const raw = (item as { agent?: unknown }).agent;
-	return typeof raw === "string" ? raw.trim() : "";
-}
-
 function hasWritingTaskSubagent(input: unknown): boolean {
 	const tasks = (input as { tasks?: unknown } | null)?.tasks;
-	if (!Array.isArray(tasks) || tasks.length === 0) return false;
+	if (!Array.isArray(tasks)) return false;
 	for (const item of tasks) {
-		const agent = taskItemAgent(item);
-		if (!agent || !READONLY_SUBAGENTS.has(agent)) return true;
+		const raw = item && typeof item === "object" && "agent" in item ? item.agent : "";
+		if (typeof raw !== "string" || !READONLY_SUBAGENTS.has(raw.trim())) return true;
 	}
 	return false;
 }
+
+// bashFamilyKey returns the executable of the first command segment that is neither a `cd` nor an assignment, so a `cd repo && cmd` prefix does not hide the command head.
 
 function bashFamilyKey(input: unknown): string {
 	const cmd = bashCommandOf(input).replace(HARMLESS_REDIR_RE, " ").trim();
@@ -668,11 +654,6 @@ function callDescriptionFor(toolName: string, input: unknown): string {
 	return `${toolName} ${clipped}`;
 }
 
-function pushObservation(state: GuardState, observation: Observation): void {
-	state.window.push(observation);
-	if (state.window.length > OBSERVATION_WINDOW) state.window.shift();
-}
-
 function trip(state: GuardState, repeated: Observation[], notice: string, loopKey = ""): GuardDecision {
 	for (const entry of repeated) {
 		state.blockedCalls.add(entry.callKey);
@@ -691,38 +672,40 @@ function countsTowardResult(entry: Observation, window: Observation[], resultHas
 	return window.filter(other => other.familyKey === entry.familyKey && other.resultHash === resultHash).length >= 2;
 }
 
-function detectActionLoop(
+function recordStreak(
+	window: Observation[],
+	streaks: Map<string, number>,
+	field: "actionKey" | "resultHash",
+	key: string,
+	limit: number,
+): { count: number; repeated: Observation[] } | undefined {
+	const recent = window.slice(0, -1).some(other => other[field] === key);
+	const count = recent ? (streaks.get(key) ?? 0) + 1 : 1;
+	streaks.set(key, count);
+	if (count < limit) return undefined;
+	return { count, repeated: window.filter(other => other[field] === key) };
+}
+
+function detectStreakLoops(
 	state: GuardState,
 	entry: Observation,
 	sameCall: Observation[],
 ): GuardDecision | undefined {
-	if (entry.actionKey === "") return undefined;
-	const recent = state.window.slice(0, -1).some(other => other.actionKey === entry.actionKey);
-	const count = recent ? (state.actionStreaks.get(entry.actionKey) ?? 0) + 1 : 1;
-	state.actionStreaks.set(entry.actionKey, count);
-	// The identical-call threshold owns exact repeats; the action threshold owns
-	// semantic variants such as grep -> rg, even when their output matches.
-	if (count < ACTION_STREAK_LIMIT || sameCall.length > 1) return undefined;
-	const repeated = state.window.filter(other => other.actionKey === entry.actionKey);
-	return trip(
-		state,
-		repeated,
-		`${entry.toolName} repeated the same action ${count} times: ${entry.actionKey}`,
-		entry.actionKey,
-	);
-}
-
-function detectEffectLoop(state: GuardState, entry: Observation): GuardDecision | undefined {
+	if (entry.actionKey !== "") {
+		const hit = recordStreak(state.window, state.actionStreaks, "actionKey", entry.actionKey, ACTION_STREAK_LIMIT);
+		// The identical-call threshold owns exact repeats; the action threshold owns
+		// semantic variants such as grep -> rg, even when their output matches.
+		if (hit && sameCall.length <= 1) {
+			return trip(state, hit.repeated, `${entry.toolName} repeated the same action ${hit.count} times: ${entry.actionKey}`, entry.actionKey);
+		}
+	}
 	if (!entry.countsResult) return undefined;
-	const recent = state.window.slice(0, -1).some(other => other.resultHash === entry.resultHash);
-	const count = recent ? (state.effectStreaks.get(entry.resultHash) ?? 0) + 1 : 1;
-	state.effectStreaks.set(entry.resultHash, count);
-	if (count < state.unchangedLimit) return undefined;
-	const repeated = state.window.filter(other => other.resultHash === entry.resultHash);
+	const hit = recordStreak(state.window, state.effectStreaks, "resultHash", entry.resultHash, state.unchangedLimit);
+	if (!hit) return undefined;
 	return trip(
 		state,
-		repeated,
-		`${entry.toolName} returned the same result ${count} times across the run: ${entry.callDescription}`,
+		hit.repeated,
+		`${entry.toolName} returned the same result ${hit.count} times across the run: ${entry.callDescription}`,
 		entry.resultHash,
 	);
 }
@@ -749,22 +732,13 @@ function detectLoop(state: GuardState, entry: Observation): GuardDecision {
 			entry.resultHash,
 		);
 	}
-	return (
-		detectActionLoop(state, entry, sameCall) ??
-		detectEffectLoop(state, entry) ??
-		detectSequenceLoop(state) ??
-		{ stop: false }
-	);
+	return detectStreakLoops(state, entry, sameCall) ?? detectSequenceLoop(state) ?? { stop: false };
 }
 
-function sequenceKeyOf(entry: Observation): string {
-	return entry.actionKey || entry.callKey;
-}
-
-function isRepeatedSequence(recent: Observation[], keys: string[], length: number): boolean {
+function isRepeatedSequence(keys: string[], length: number): boolean {
 	for (let block = 1; block < SEQUENCE_REPEAT_LIMIT; block += 1) {
 		for (let offset = 0; offset < length; offset += 1) {
-			if (sequenceKeyOf(recent[block * length + offset]!) !== keys[offset]!) return false;
+			if (keys[block * length + offset] !== keys[offset]) return false;
 		}
 	}
 	return true;
@@ -775,9 +749,10 @@ function detectSequenceLoop(state: GuardState): GuardDecision | undefined {
 		const span = length * SEQUENCE_REPEAT_LIMIT;
 		if (state.window.length < span) continue;
 		const recent = state.window.slice(-span);
-		const keys = recent.slice(0, length).map(sequenceKeyOf);
+		const allKeys = recent.map(entry => (entry.actionKey !== "" ? entry.actionKey : entry.callKey));
+		const keys = allKeys.slice(0, length);
 		if (new Set(keys).size < 2) continue;
-		if (!isRepeatedSequence(recent, keys, length)) continue;
+		if (!isRepeatedSequence(allKeys, length)) continue;
 		for (const entry of recent) state.blockedShapes.add(entry.shapeKey);
 		const toolName = recent[recent.length - 1]?.toolName ?? "tool";
 		return trip(
@@ -841,7 +816,8 @@ export function observeToolResult(state: GuardState, observation: ToolObservatio
 	resetOnDistinctFileEdit(state, observation, callKey);
 	const normalized = resultText(observation.content).replace(/\r\n/g, "\n").trim();
 	const entry = buildObservation(observation, callKey, normalized);
-	pushObservation(state, entry);
+	state.window.push(entry);
+	if (state.window.length > OBSERVATION_WINDOW) state.window.shift();
 	const loop = detectLoop(state, entry);
 	if (loop.stop) {
 		resetReadStreak(state);
@@ -911,11 +887,6 @@ function isNonEmptyTextBlock(block: unknown): boolean {
 	if (block === null || typeof block !== "object") return false;
 	if (!("type" in block) || block.type !== "text") return false;
 	return "text" in block && typeof block.text === "string" && block.text.trim() !== "";
-}
-
-function hasFinalText(content: unknown): boolean {
-	if (!Array.isArray(content)) return false;
-	return !content.some(isToolCallBlock) && content.some(isNonEmptyTextBlock);
 }
 
 function isProseThinkingLine(line: string): boolean {
@@ -1118,7 +1089,9 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 
 	const stopLoop = (ctx: ExtensionContext, summary: string, thinking = false, loopKey = ""): string => {
 		const isHeadlessMain = !ctx.hasUI && !isSubagent(ctx);
-		const actionLine = recoveryActionLine(thinking);
+		const actionLine = thinking
+			? "Do not repeat that thinking line. Close the thinking loop and act on the goal."
+			: "Do not call that tool or a close variant of it again this turn.";
 		const repeatLine = repeatTripLine(state, loopKey);
 		if (state.recoveries >= MAX_LOOP_RECOVERIES) {
 			ctx.abort();
@@ -1157,9 +1130,10 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		state.thinkingStreamStopped = true;
 		logThinkingLoop(pi, state, "streaming", hit, state.thinkingStreamRecent);
 		const label = hit.kind === "line" ? "" : `${hit.kind} `;
+		const clipped = hit.text.length > 160 ? `${hit.text.slice(0, 160)}…` : hit.text;
 		stopLoop(
 			ctx,
-			`Thinking loop detected while streaming: ${label}"${clipThinkingText(hit.text)}" repeated ${hit.count} times`,
+			`Thinking loop detected while streaming: ${label}"${clipped}" repeated ${hit.count} times`,
 			true,
 			`thinking:${hit.kind}:${hit.text.toLowerCase()}`,
 		);
@@ -1246,14 +1220,18 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		if (state.thinkingStreamStopped) return;
 		const repeated = repeatedThinking(event.message.content);
 		if (repeated === undefined) {
-			if (state.recoveryPending && hasFinalText(event.message.content)) resetRecoveryBudget(state);
+			const content = event.message.content;
+			if (state.recoveryPending && Array.isArray(content) && !content.some(isToolCallBlock) && content.some(isNonEmptyTextBlock)) {
+				resetRecoveryBudget(state);
+			}
 			return;
 		}
 		logThinkingLoop(pi, state, "final", repeated, thinkingTexts(event.message.content).join("\n"));
 		const label = repeated.kind === "line" ? "" : `${repeated.kind} `;
+		const clipped = repeated.text.length > 160 ? `${repeated.text.slice(0, 160)}…` : repeated.text;
 		stopLoop(
 			ctx,
-			`Thinking loop detected: ${label}"${clipThinkingText(repeated.text)}" repeated ${repeated.count} times`,
+			`Thinking loop detected: ${label}"${clipped}" repeated ${repeated.count} times`,
 			true,
 			`thinking:${repeated.kind}:${repeated.text.toLowerCase()}`,
 		);

@@ -5,6 +5,9 @@ import { isExecTimeout } from "../index-compile.ts";
 import {
 	AnalysisError,
 	makeQualityReport,
+	normalizeDelegatesTo,
+	normalizeFindingSpan,
+	normalizeSymbolRefs,
 	type FileBudgetStat,
 	type QualityReport,
 	type FunctionMetric,
@@ -125,34 +128,57 @@ function parseGoReport(stdout: string): RawReport {
 	}
 }
 
-function mapReport(parsed: RawReport): QualityReport {
-	const functions: FunctionMetric[] = (parsed.functions ?? []).map(fn => ({
+function mapGoFunction(fn: RawFuncMetric): FunctionMetric {
+	const {
+		cyclomatic = 0,
+		cognitive = 0,
+		param_count: paramCount = 0,
+		call_depth: callDepth = 0,
+		callees = 0,
+		closures = 0,
+		max_depth: maxDepth = 0,
+	} = fn;
+	const delegatesTo = normalizeDelegatesTo(fn.delegates_to ?? fn.delegatesTo);
+	const metric: FunctionMetric = {
 		file: fn.file,
 		name: fn.name,
 		line: fn.line,
-		...(fn.lines !== undefined ? { lines: fn.lines } : {}),
-		cyclomatic: fn.cyclomatic ?? 0,
-		cognitive: fn.cognitive ?? 0,
-		paramCount: fn.param_count ?? 0,
+		cyclomatic,
+		cognitive,
+		paramCount,
 		exported: Boolean(fn.exported),
 		passThrough: Boolean(fn.pass_through),
-		callDepth: fn.call_depth ?? 0,
-		callees: fn.callees ?? 0,
-		closures: fn.closures ?? 0,
-		maxDepth: fn.max_depth ?? 0,
-		maxNestingDepth: fn.max_depth ?? 0,
-	}));
-	const singleUse: SingleUseItem[] = (parsed.single_use_structs ?? []).map(s => ({
-		file: s.file,
-		line: s.line,
-		name: s.name,
-		refs: s.sig_refs ?? 0,
-	}));
-	const spacedSubtests: SubtestItem[] = (parsed.spaced_subtests ?? []).map(s => ({
-		file: s.file,
-		line: s.line,
-		name: s.name,
-	}));
+		callDepth,
+		callees,
+		closures,
+		maxDepth,
+		maxNestingDepth: maxDepth,
+	};
+	if (fn.lines !== undefined) metric.lines = fn.lines;
+	if (delegatesTo) metric.delegatesTo = delegatesTo;
+	return metric;
+}
+
+function mapGoRuleFinding(item: RuleFinding): RuleFinding {
+	const rawItem = item as RuleFinding & { span_a?: unknown; span_b?: unknown };
+	const spanA = normalizeFindingSpan(rawItem.spanA ?? rawItem.span_a);
+	const spanB = normalizeFindingSpan(rawItem.spanB ?? rawItem.span_b);
+	return {
+		file: item.file,
+		line: item.line,
+		rule: item.rule,
+		message: item.message,
+		source: item.source,
+		severity: item.severity,
+		symbol: item.symbol,
+		caller: item.caller,
+		value: item.value,
+		...(spanA ? { spanA } : {}),
+		...(spanB ? { spanB } : {}),
+	};
+}
+
+function mapGoDirectives(parsed: RawReport): { suppressions: DirectiveItem[]; testSkips: DirectiveItem[] } {
 	const suppressions: DirectiveItem[] = (parsed.nolints ?? []).map(hit => ({
 		file: hit.file,
 		line: hit.line,
@@ -165,34 +191,28 @@ function mapReport(parsed: RawReport): QualityReport {
 		text: `t.${hit.text}()`,
 		source: "astcheck:test-skip",
 	}));
-	const testFunctions: SymbolItem[] = (parsed.test_functions ?? []).map(sym => ({
-		file: sym.file,
-		line: sym.line,
-		name: sym.name,
-	}));
-	const deadPrivate: SymbolItem[] = (parsed.dead_unexported ?? []).map(sym => ({
-		file: sym.file,
-		line: sym.line,
-		name: sym.name,
-	}));
-	const ruleFindings: RuleFinding[] = (parsed.rule_findings ?? []).map(item => ({
-		file: item.file,
-		line: item.line,
-		rule: item.rule,
-		message: item.message,
-		source: item.source,
-		severity: item.severity,
-		symbol: item.symbol,
-		caller: item.caller,
-		value: item.value,
-		...(item.spanA ? { spanA: item.spanA } : {}),
-		...(item.spanB ? { spanB: item.spanB } : {}),
+	return { suppressions, testSkips };
+}
+
+function mapGoSymbols(items: RawSymbol[] | undefined): SymbolItem[] {
+	return (items ?? []).map(sym => ({ file: sym.file, line: sym.line, name: sym.name }));
+}
+
+function mapReport(parsed: RawReport): QualityReport {
+	const { suppressions, testSkips } = mapGoDirectives(parsed);
+	const symbolRefs = normalizeSymbolRefs(parsed.symbol_refs ?? parsed.symbolRefs);
+	const singleUse: SingleUseItem[] = (parsed.single_use_structs ?? []).map(s => ({
+		file: s.file,
+		line: s.line,
+		name: s.name,
+		refs: s.sig_refs ?? 0,
 	}));
 	return {
 		...makeQualityReport({
 			productionLines: parsed.production_lines ?? 0,
 			fileStats: parsed.file_stats,
-			prodTypes: mapRawProdTypes(parsed.prod_types),
+			prodTypes: Array.isArray(parsed.prod_types) ? parsed.prod_types.map(toProdTypeInfo) : undefined,
+			...(symbolRefs !== undefined ? { symbolRefs } : {}),
 			metadata: {
 				language: "go",
 				analyzer: "astcheck",
@@ -201,14 +221,14 @@ function mapReport(parsed: RawReport): QualityReport {
 				referenceCorpus: "unit",
 				diagnosticProfile: "astcheck",
 			},
-			functions,
-			testFunctions,
+			functions: (parsed.functions ?? []).map(mapGoFunction),
+			testFunctions: mapGoSymbols(parsed.test_functions),
 			singleUse,
-			spacedSubtests,
+			spacedSubtests: mapGoSymbols(parsed.spaced_subtests),
 			suppressions,
 			testSkips,
-			deadPrivate,
-			ruleFindings,
+			deadPrivate: mapGoSymbols(parsed.dead_unexported),
+			ruleFindings: (parsed.rule_findings ?? []).map(mapGoRuleFinding),
 		}),
 	};
 }
@@ -232,7 +252,4 @@ function toProdTypeInfo(item: Record<string, unknown>): ProdTypeInfo {
 	};
 }
 
-function mapRawProdTypes(raw: unknown): ProdTypeInfo[] | undefined {
-	return Array.isArray(raw) ? raw.map(toProdTypeInfo) : undefined;
-}
 export { goAdapter };

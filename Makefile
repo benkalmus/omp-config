@@ -3,6 +3,7 @@ REPO_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 
 # numpy 2.4.0 requires Python >= 3.11 and onnxruntime 1.32.0 ships wheels for Python <= 3.14.
 ADJUDICATOR_PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3.13 2>/dev/null || command -v python3.12 2>/dev/null || command -v python3.11 2>/dev/null || command -v python3)
+NODE ?= node
 ADJUDICATOR_CACHE := $(HOME)/.cache/omp/adjudicator
 GOBENCH_CACHE := $(HOME)/.cache/omp/gobench
 TARGET ?= .
@@ -17,16 +18,25 @@ TOOLS_BIN = $(shell if command -v go >/dev/null 2>&1; then bin=$$(go env GOBIN);
 
 check-prereqs:
 	@missing=""; \
-	for cmd in stow go node npm; do \
+	for cmd in stow go npm; do \
 		command -v "$$cmd" >/dev/null 2>&1 || missing="$$missing $$cmd"; \
 	done; \
+	if ! command -v "$(NODE)" >/dev/null 2>&1; then \
+		missing="$$missing node(>=22.18)"; \
+	else \
+		node_ver=$$("$(NODE)" --version 2>/dev/null | tr -d '\r'); \
+		node_ok=$$(printf '%s\n' "$$node_ver" | awk -F'[v.]' 'NF>=3 && (($$2+0==22 && $$3+0>=18) || ($$2+0==23 && $$3+0>=6) || $$2+0>=24) {print 1}'); \
+		if [ "$$node_ok" != "1" ]; then \
+			missing="$$missing node(>=22.18,found:$${node_ver:-unknown})"; \
+		fi; \
+	fi; \
 	if [ -z "$(ADJUDICATOR_PYTHON)" ] || ! command -v "$(ADJUDICATOR_PYTHON)" >/dev/null 2>&1; then \
 		missing="$$missing python3(3.11-3.14)"; \
 	else \
 		py_ver=$$("$(ADJUDICATOR_PYTHON)" --version 2>&1 | awk '{print $$2}'); \
 		case "$$py_ver" in \
 			3.11|3.11.*|3.12|3.12.*|3.13|3.13.*|3.14|3.14.*) \
-				if ! "$(ADJUDICATOR_PYTHON)" -m venv --help >/dev/null 2>&1; then \
+				if ! "$(ADJUDICATOR_PYTHON)" -m ensurepip --version >/dev/null 2>&1; then \
 					missing="$$missing python3-venv"; \
 				fi ;; \
 			*) \
@@ -40,7 +50,7 @@ check-prereqs:
 		elif command -v pacman >/dev/null 2>&1; then \
 			echo "  Arch/CachyOS:      pacman -S --needed stow go nodejs npm python" >&2; \
 		elif command -v apt-get >/dev/null 2>&1; then \
-			echo "  Debian/Ubuntu:    apt-get install -y stow golang-go nodejs npm python3 python3-venv" >&2; \
+			echo "  Debian/Ubuntu:    apt-get install -y stow golang-go python3 python3-venv  (plus Node.js >= 22.18 via nvm/fnm/NodeSource)" >&2; \
 		fi; \
 		exit 1; \
 	fi
@@ -120,14 +130,17 @@ install-adjudicator: check-prereqs
 	install -m644 tools/adjudicator/model/adjudicator_int8.onnx "$(ADJUDICATOR_CACHE)/adjudicator_int8.onnx"
 	install -m644 tools/adjudicator/model/tokenizer.json "$(ADJUDICATOR_CACHE)/tokenizer.json"
 	install -m644 tools/adjudicator/model/calibration.json "$(ADJUDICATOR_CACHE)/calibration.json"
-	OMP_ADJUDICATOR_PYTHON="$(ADJUDICATOR_CACHE)/venv/bin/python" node tools/adjudicator/configure.mjs --smoke-test
+	install -m644 tools/adjudicator/model/fallback_adjudicator_int8.onnx "$(ADJUDICATOR_CACHE)/fallback_adjudicator_int8.onnx"
+	install -m644 tools/adjudicator/model/fallback_tokenizer.json "$(ADJUDICATOR_CACHE)/fallback_tokenizer.json"
+	install -m644 tools/adjudicator/model/fallback_calibration.json "$(ADJUDICATOR_CACHE)/fallback_calibration.json"
+	OMP_ADJUDICATOR_PYTHON="$(ADJUDICATOR_CACHE)/venv/bin/python" "$(NODE)" tools/adjudicator/configure.mjs --smoke-test
 	@echo "[adjudicator] Ready (mode=suppress globally by default; override per-repo with make disable-adjudicator TARGET=/path/to/repo or /adjudicator off)"
 
 enable-adjudicator:
-	node tools/adjudicator/configure.mjs --dir "$(TARGET)" --mode "$(MODE)"
+	"$(NODE)" tools/adjudicator/configure.mjs --dir "$(TARGET)" --mode "$(MODE)"
 
 disable-adjudicator:
-	node tools/adjudicator/configure.mjs --dir "$(TARGET)" --mode off
+	"$(NODE)" tools/adjudicator/configure.mjs --dir "$(TARGET)" --mode off
 
 # Install the gobench matplotlib + pytest analysis runtime in ~/.cache/omp/gobench/venv.
 install-gobench:

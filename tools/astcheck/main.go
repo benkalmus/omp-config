@@ -29,20 +29,21 @@ type callRef struct {
 }
 
 type FuncMetric struct {
-	File        string `json:"file"`
-	Name        string `json:"name"`
-	Line        int    `json:"line"`
-	Lines       int    `json:"lines"`
-	Cyclomatic  int    `json:"cyclomatic"`
-	Cognitive   int    `json:"cognitive"`
-	MaxDepth    int    `json:"max_depth"`
-	Callees     int    `json:"callees"`
-	CallDepth   int    `json:"call_depth"`
-	ParamCount  int    `json:"param_count"`
-	FuncParams  int    `json:"func_params"`
-	Closures    int    `json:"closures"`
-	PassThrough bool   `json:"pass_through"`
-	Exported    bool   `json:"exported"`
+	File        string          `json:"file"`
+	Name        string          `json:"name"`
+	Line        int             `json:"line"`
+	Lines       int             `json:"lines"`
+	Cyclomatic  int             `json:"cyclomatic"`
+	Cognitive   int             `json:"cognitive"`
+	MaxDepth    int             `json:"max_depth"`
+	Callees     int             `json:"callees"`
+	CallDepth   int             `json:"call_depth"`
+	ParamCount  int             `json:"param_count"`
+	FuncParams  int             `json:"func_params"`
+	Closures    int             `json:"closures"`
+	PassThrough bool            `json:"pass_through"`
+	Exported    bool            `json:"exported"`
+	DelegatesTo *DelegateTarget `json:"delegates_to,omitempty"`
 	singleCall  bool
 }
 
@@ -109,6 +110,7 @@ type Report struct {
 	PackageImports       map[string][]string `json:"package_imports,omitempty"`
 	FileStats            map[string]FileStat `json:"file_stats,omitempty"`
 	ProdTypes            []ProdType          `json:"prod_types,omitempty"`
+	SymbolRefs           []SymbolRefItem     `json:"symbol_refs,omitempty"`
 	Functions            []FuncMetric        `json:"functions"`
 }
 
@@ -247,6 +249,7 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 	pkgImports := make(map[string][]string)
 	fileStats := make(map[string]FileStat)
 	prodTypes := make([]ProdType, 0)
+	symbolRefs := make([]SymbolRefItem, 0)
 	rootMatches := 0
 	for dir, pkg := range st.packages {
 		metrics, dead, depth, matched := analyzePackage(pkg, rootFunc)
@@ -256,6 +259,7 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 		deadSyms = append(deadSyms, dead...)
 		testFuncs = append(testFuncs, collectPackageTestFunctions(st.fset, pkg)...)
 		prodTypes = append(prodTypes, collectPackageProdTypes(st.fset, pkg)...)
+		symbolRefs = append(symbolRefs, collectPackageSymbolRefs(st.fset, pkg)...)
 		recordPackageFileStats(pkg, fileStats)
 		ruleFindings = append(ruleFindings, collectDesignRuleFindings(st.fset, pkg, pkgSingleUse)...)
 		ruleFindings = append(ruleFindings, collectFileAndTestRuleFindings(st.fset, pkg, activeDupOptions)...)
@@ -279,6 +283,7 @@ func (st *walkState) collectPackages(rootFunc string) ([]FuncMetric, []SingleUse
 		st.report.ProdTypes = prodTypes
 	}
 	st.report.TestFunctions = testFuncs
+	st.report.SymbolRefs = symbolRefs
 	return functions, singleUse, deadSyms, ruleFindings, rootMatches
 }
 
@@ -313,7 +318,7 @@ func splitNonEmpty(raw string) []string {
 }
 
 func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUseStruct, deadSyms []DeadSymbol, ruleFindings []RuleFinding, normFilter string) {
-	targetFuncs := filterFunctionsByFile(functions, normFilter)
+	targetFuncs := filterItemsByFile(functions, normFilter)
 	targetSingleUse := filterSingleUseStructsByFile(singleUse, normFilter)
 	targetDead := filterDeadSymbolsByFile(deadSyms, normFilter)
 	targetRules := filterRuleFindingsByFile(ruleFindings, normFilter)
@@ -334,7 +339,7 @@ func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUs
 	st.report.SingleUseStructCount = len(targetSingleUse)
 	st.report.DeadUnexported = targetDead
 	st.report.DeadUnexportedCount = len(targetDead)
-	st.report.SpacedSubtests = filterSubtestsByFile(st.report.SpacedSubtests, normFilter)
+	st.report.SpacedSubtests = filterItemsByFile(st.report.SpacedSubtests, normFilter)
 	st.report.Nolints = filterDirectivesByFile(st.report.Nolints, normFilter)
 	st.report.NolintCount = len(st.report.Nolints)
 	st.report.TestSkips = filterDirectivesByFile(st.report.TestSkips, normFilter)
@@ -350,6 +355,7 @@ func (st *walkState) finalizeReport(functions []FuncMetric, singleUse []SingleUs
 		return targetTests[i].Name < targetTests[j].Name
 	})
 	st.report.TestFunctions = targetTests
+	st.report.SymbolRefs = filterItemsByFile(st.report.SymbolRefs, normFilter)
 	st.report.RuleFindings = targetRules
 }
 
@@ -382,42 +388,29 @@ func matchesFileFilter(rel, filter string) bool {
 	return rel == filter || filepath.Base(rel) == filter
 }
 
-func filterFunctionsByFile(funcs []FuncMetric, filter string) []FuncMetric {
-	if filter == "" {
-		return funcs
-	}
-	out := make([]FuncMetric, 0, len(funcs))
-	for _, fn := range funcs {
-		if matchesFileFilter(fn.File, filter) {
-			out = append(out, fn)
-		}
-	}
-	return out
+type fileFilterable interface {
+	filterFilePath() string
 }
 
-func filterSubtestsByFile(subs []SpacedSubtest, filter string) []SpacedSubtest {
+func (m FuncMetric) filterFilePath() string      { return m.File }
+func (s SpacedSubtest) filterFilePath() string   { return s.File }
+func (s SingleUseStruct) filterFilePath() string { return s.File }
+
+func filterItemsByFile[T fileFilterable](items []T, filter string) []T {
 	if filter == "" {
-		return subs
+		return items
 	}
-	out := make([]SpacedSubtest, 0, len(subs))
-	for _, sub := range subs {
-		if matchesFileFilter(sub.File, filter) {
-			out = append(out, sub)
+	out := make([]T, 0, len(items))
+	for _, item := range items {
+		if matchesFileFilter(item.filterFilePath(), filter) {
+			out = append(out, item)
 		}
 	}
 	return out
 }
 
 func filterSingleUseStructsByFile(items []SingleUseStruct, filter string) []SingleUseStruct {
-	out := items
-	if filter != "" {
-		out = make([]SingleUseStruct, 0, len(items))
-		for _, item := range items {
-			if matchesFileFilter(item.File, filter) {
-				out = append(out, item)
-			}
-		}
-	}
+	out := filterItemsByFile(items, filter)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].File != out[j].File {
 			return out[i].File < out[j].File
@@ -943,6 +936,7 @@ func inspectFuncDecl(fset *token.FileSet, rel string, fd *ast.FuncDecl, imports 
 	m.Cyclomatic = calcCyclomatic(fd.Body)
 	m.Cognitive = calcCognitive(fd.Body, 0)
 	m.MaxDepth = calcMaxDepth(fd.Body, 0)
+	m.DelegatesTo = detectGoDelegatesTo(fd, m.Cognitive)
 	m.singleCall = isSingleCall(fd)
 
 	calls, entryCalls, closures := scanFuncBody(fd.Body, imports)

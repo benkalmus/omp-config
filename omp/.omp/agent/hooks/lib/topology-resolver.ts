@@ -1,5 +1,11 @@
 import type { FunctionMetric, ProdTypeInfo, QualityReport, RuleFinding } from "./quality.ts";
 
+export function dirOfRelFile(file: string): string {
+	const norm = file.replaceAll("\\", "/");
+	const idx = norm.lastIndexOf("/");
+	return idx >= 0 ? norm.slice(0, idx) : "";
+}
+
 export interface SlicingBudgetContext {
 	cycDelta: number;
 	cogDelta: number;
@@ -196,13 +202,6 @@ function collectAddedPrivateTypes(before: QualityReport | null, after: QualityRe
 	);
 }
 
-function sharedMethodOverlap(a: string[], b: string[]): { shared: string[]; jaccard: number } {
-	const setB = new Set(b);
-	const shared = a.filter(m => setB.has(m));
-	const unionSize = new Set([...a, ...b]).size;
-	return { shared, jaccard: unionSize > 0 ? shared.length / unionSize : 0 };
-}
-
 function buildParallelStructFinding(
 	a: ResolvedPrivateType,
 	b: ResolvedPrivateType,
@@ -221,25 +220,24 @@ function buildParallelStructFinding(
 	};
 }
 
-function arePolymorphicPeers(a: ResolvedPrivateType, b: ResolvedPrivateType): boolean {
-	if (a.bases.includes(b.name) || b.bases.includes(a.name)) return true;
-	return a.bases.some(base => b.bases.includes(base));
-}
-
 function evaluateMethodPair(
 	left: { type: ResolvedPrivateType; methods: string[] },
 	right: { type: ResolvedPrivateType; methods: string[] },
 	totalAdded: number,
 ): RuleFinding | null {
-	if (arePolymorphicPeers(left.type, right.type)) return null;
-	const { shared, jaccard } = sharedMethodOverlap(left.methods, right.methods);
-	if (shared.length >= 2 || (shared.length >= 1 && jaccard >= 0.5 && totalAdded >= 3)) {
-		return buildParallelStructFinding(left.type, right.type, shared, "error");
+	const a = left.type;
+	const b = right.type;
+	if (a.bases.includes(b.name) || b.bases.includes(a.name) || a.bases.some(base => b.bases.includes(base))) {
+		return null;
 	}
-	if (shared.length >= 1 && jaccard >= 0.5) {
-		return buildParallelStructFinding(left.type, right.type, shared, "advisory");
+	const setB = new Set(right.methods);
+	const shared = left.methods.filter(m => setB.has(m));
+	if (shared.length === 0) return null;
+	const jaccard = shared.length / new Set([...left.methods, ...right.methods]).size;
+	if (shared.length >= 2 || (jaccard >= 0.5 && totalAdded >= 3)) {
+		return buildParallelStructFinding(a, b, shared, "error");
 	}
-	return null;
+	return jaccard >= 0.5 ? buildParallelStructFinding(a, b, shared, "advisory") : null;
 }
 
 function collectParallelMethodStructFindings(added: ResolvedPrivateType[]): RuleFinding[] {
@@ -336,6 +334,11 @@ function buildSprawlFinding(
 	};
 }
 
+function resolveBaseHotspots(before: QualityReport | null, opts?: TopologyOptions): number {
+	if (opts?.baseHotspots !== undefined) return opts.baseHotspots;
+	return before ? before.summary.hotspotCount : 0;
+}
+
 function isCognitiveReduction(
 	before: QualityReport | null,
 	after: QualityReport,
@@ -358,7 +361,7 @@ function collectAdaptiveStructSprawlFindings(
 		const msg = `refactor added ${added.length} new unexported types (${names}; ${singleFile.length} single-file); share ONE cohesive scope/builder struct (${added[0].name} at ${added[0].file}:${added[0].line}) across sibling files instead of minting parallel per-file types`;
 		return [buildSprawlFinding(added[0].file, added[0].line, added.length, "error", msg)];
 	}
-	const baseHotspots = opts?.baseHotspots ?? before!.summary.hotspotCount;
+	const baseHotspots = resolveBaseHotspots(before, opts);
 	if (after.prodTypes !== undefined && baseHotspots <= 3 && added.length >= 2 && singleFile.length >= 1) {
 		const msg = `unit with ${baseHotspots} baseline hotspot(s) added ${added.length} new unexported types (${names}); reuse ${added[0].name} (${added[0].file}:${added[0].line}) or flat package helpers instead of minting multiple scope/result structs`;
 		return [buildSprawlFinding(added[1].file, added[1].line, added.length, "advisory", msg)];
@@ -403,11 +406,6 @@ function collectExportedStructBloatFindings(
 	return findings;
 }
 
-function hasTwoPhaseShape(t: ResolvedPrivateType): boolean {
-	if (t.statusFields.length > 0) return true;
-	return t.methods.some(m => APPLY_METHOD_NAMES.has(m.toLowerCase()));
-}
-
 function collectTwoPhaseSliceFindings(
 	before: QualityReport | null,
 	after: QualityReport,
@@ -417,8 +415,9 @@ function collectTwoPhaseSliceFindings(
 	if (!isCognitiveReduction(before, after, opts)) return [];
 	const findings: RuleFinding[] = [];
 	for (const t of added) {
-		if (!hasTwoPhaseShape(t)) continue;
-		const trigger = t.statusFields.length > 0 ? `status field(s) [${t.statusFields.join(", ")}]` : "Apply/write-back method";
+		const hasStatus = t.statusFields.length > 0;
+		if (!hasStatus && !t.methods.some(m => APPLY_METHOD_NAMES.has(m.toLowerCase()))) continue;
+		const trigger = hasStatus ? `status field(s) [${t.statusFields.join(", ")}]` : "Apply/write-back method";
 		findings.push({
 			rule: "two-phase-slice",
 			file: t.file,
@@ -480,7 +479,7 @@ export function resolveParamViolationAdvice(
 	if (!primary) {
 		return "reuse an existing package struct or extract a cohesive scope struct with <= 10 fields and >= 1 method — no 0-method one-shot parameter bags";
 	}
-	const baseHotspots = opts?.baseHotspots ?? before?.summary.hotspotCount ?? 0;
+	const baseHotspots = resolveBaseHotspots(before, opts);
 	if (baseHotspots <= 3) {
 		return `reuse existing ${primary.name} (${primary.file}:${primary.line}) or group natural domain parameters — do NOT mint another unexported struct in this unit`;
 	}
@@ -493,15 +492,11 @@ function parallelPairKey(symbol: string | undefined): string | null {
 	return parts.length === 2 ? `${parts[0]}|${parts[1]}` : null;
 }
 
-function dirOfRelFile(file: string): string {
-	const norm = file.replaceAll("\\", "/");
-	const idx = norm.lastIndexOf("/");
-	return idx >= 0 ? norm.slice(0, idx) : "";
-}
-
 function canShareAcrossFiles(primary: ResolvedPrivateType, targetFile: string): boolean {
-	if (primary.multiFile || primary.file === targetFile) return true;
-	return primary.file.endsWith(".go") && targetFile.endsWith(".go") && dirOfRelFile(primary.file) === dirOfRelFile(targetFile);
+	if (primary.file === targetFile) return true;
+	const bothGo = primary.file.endsWith(".go") && targetFile.endsWith(".go");
+	if (!bothGo) return false;
+	return primary.multiFile || dirOfRelFile(primary.file) === dirOfRelFile(targetFile);
 }
 
 function rewriteWideReturnTuple(rf: RuleFinding, primary: ResolvedPrivateType | null): RuleFinding {
@@ -536,14 +531,14 @@ function rewriteResidualHotspot(
 	budget: SlicingBudgetContext | undefined,
 	dupCandidates: RuleFinding[],
 ): RuleFinding {
-	if (!budget || rf.rule !== "residual-touched-hotspot" || budget.cogDelta >= 0) return rf;
+	if (!budget || rf.rule !== "residual-touched-hotspot" || rf.severity === "error" || budget.cogDelta >= 0) return rf;
 	const paired = findPairedDupTarget(rf.file, dupCandidates);
 	const dupHint = paired ? ` (starting with duplicated block at ${paired})` : "";
 	if (budget.hardMax - budget.cycDelta <= 2) {
 		return {
 			...rf,
 			source: "quality:residual-touched-hotspot:slicing-tight",
-			message: `${rf.symbol || "edited function"} still exceeds hotspot limits while total_cyclomatic is +${budget.cycDelta} near commit hard max +${budget.hardMax}; do NOT extract 1-caller leaf helpers — lower complexity ONLY by unifying duplicated blocks across sibling callers${dupHint} or simplifying inline branches`,
+			message: `${rf.symbol || "edited function"} still exceeds hotspot limits while total_cyclomatic is +${budget.cycDelta} near commit hard max +${budget.hardMax}; do NOT extract 1-caller leaf helpers — combine existing small 1-caller helpers into one cohesive cyc<=9/cog<=14 helper to free cyclomatic budget, or unify duplicated blocks across sibling callers${dupHint}`,
 		};
 	}
 	return {

@@ -89,7 +89,10 @@ def prepare_splits(cfg: TrainConfig) -> tuple[list[dict[str, Any]], list[dict[st
     return augmented, clean_val, holdout
 
 
-def _encode_split(tokenizer: Any, np_mod: Any, rows: list[dict[str, Any]]) -> tuple[dict[str, Any], Any]:
+def encode_pair_split(
+    tokenizer: Any, np_mod: Any, rows: list[dict[str, Any]], max_len: int = MAX_LEN
+) -> tuple[dict[str, Any], Any]:
+    """Encode a list of pair rows into padded input_ids, attention_mask, and float32 labels."""
     torch_mod = importlib.import_module("torch")
     backend = tokenizer.backend_tokenizer
     backend.no_truncation()
@@ -97,7 +100,7 @@ def _encode_split(tokenizer: Any, np_mod: Any, rows: list[dict[str, Any]]) -> tu
     pad_id = int(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 1)
 
     seq_ids = [
-        encode_balanced_pair(backend, str(r["rule"]), str(r["snippetA"]), str(r["snippetB"]), MAX_LEN)
+        encode_balanced_pair(backend, str(r["rule"]), str(r["snippetA"]), str(r["snippetB"]), max_len)
         for r in rows
     ]
     width = max((len(s) for s in seq_ids), default=1)
@@ -168,43 +171,41 @@ def _calibrate_temperatures(logits: Any, y_true: Any) -> list[float]:
     return temps
 
 
-def train_and_calibrate(cfg: TrainConfig, train_rows: list[dict[str, Any]], val_rows: list[dict[str, Any]]) -> tuple[Any, Any, list[float]]:
-    """Fine-tune 3-head DistilBERT and calibrate per-head temperatures on real-only val."""
+def fit_multilabel_classifier(
+    model: Any,
+    tr_enc: dict[str, Any],
+    y_tr: Any,
+    va_enc: dict[str, Any],
+    y_va: Any,
+    *,
+    epochs: int,
+    batch_size: int,
+    lr: float,
+    seed: int,
+) -> list[float]:
+    """Fit a 3-head BCEWithLogits classifier on MPS/CPU, restore best val checkpoint, and return temperatures."""
     torch_mod = importlib.import_module("torch")
     np_mod = importlib.import_module("numpy")
-    tf_mod = importlib.import_module("transformers")
-
-    torch_mod.manual_seed(cfg.seed)
-    np_mod.random.seed(cfg.seed)
-    rng = random.Random(cfg.seed)
-
-    tokenizer = tf_mod.AutoTokenizer.from_pretrained(cfg.model_name)
-    model = tf_mod.AutoModelForSequenceClassification.from_pretrained(
-        cfg.model_name, num_labels=3, problem_type="multi_label_classification"
-    )
-    device = torch_mod.device("mps" if torch_mod.backends.mps.is_available() else "cpu")
+    rng = random.Random(seed)
+    use_mps = bool(torch_mod.backends.mps.is_available())
+    if use_mps:
+        torch_mod.mps.set_per_process_memory_fraction(0.55)
+    device = torch_mod.device("mps" if use_mps else "cpu")
     model.to(device)
 
-    tr_enc, y_tr = _encode_split(tokenizer, np_mod, train_rows)
-    va_enc, y_va = _encode_split(tokenizer, np_mod, val_rows)
     pos = y_tr.sum(axis=0)
     pos_w = torch_mod.tensor(np_mod.clip((len(y_tr) - pos) / np_mod.maximum(pos, 1.0), 0.5, 4.0), dtype=torch_mod.float32, device=device)
     loss_fn = torch_mod.nn.BCEWithLogitsLoss(pos_weight=pos_w)
-
-    opt = torch_mod.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=0.01)
-    steps_per_epoch = max(1, math.ceil(len(y_tr) / cfg.batch_size))
-    sched = torch_mod.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.epochs * steps_per_epoch)
+    opt = torch_mod.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+    sched = torch_mod.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs * max(1, math.ceil(len(y_tr) / batch_size)))
 
     y_tr_pt = torch_mod.tensor(y_tr, dtype=torch_mod.float32)
-    y_va_pt = torch_mod.tensor(y_va, dtype=torch_mod.float32)
-    val_batches = _slice_batches(va_enc, y_va_pt, 32, None)
-
+    val_batches = _slice_batches(va_enc, torch_mod.tensor(y_va, dtype=torch_mod.float32), 32, None)
     best_loss = float("inf")
     best_state: dict[str, Any] = {}
     best_logits = np_mod.zeros_like(y_va)
-    for _ in range(cfg.epochs):
-        tr_batches = _slice_batches(tr_enc, y_tr_pt, cfg.batch_size, rng)
-        _run_train_epoch(model, tr_batches, loss_fn, opt, sched, device)
+    for _ in range(epochs):
+        _run_train_epoch(model, _slice_batches(tr_enc, y_tr_pt, batch_size, rng), loss_fn, opt, sched, device)
         v_loss, v_logits = _eval_logits(model, val_batches, loss_fn, device)
         if v_loss < best_loss:
             best_loss = v_loss
@@ -213,7 +214,34 @@ def train_and_calibrate(cfg: TrainConfig, train_rows: list[dict[str, Any]], val_
 
     model.load_state_dict(best_state)
     model.cpu().eval()
-    return model, tokenizer, _calibrate_temperatures(best_logits, y_va)
+    return _calibrate_temperatures(best_logits, y_va)
+
+
+def train_and_calibrate(
+    cfg: TrainConfig | Any,
+    train_rows: list[dict[str, Any]],
+    val_rows: list[dict[str, Any]],
+    *,
+    max_len: int = MAX_LEN,
+    load_kwargs: dict[str, Any] | None = None,
+) -> tuple[Any, Any, list[float]]:
+    """Fine-tune 3-head encoder and calibrate per-head temperatures on real-only val."""
+    torch_mod = importlib.import_module("torch")
+    np_mod = importlib.import_module("numpy")
+    tf_mod = importlib.import_module("transformers")
+    torch_mod.manual_seed(cfg.seed)
+    np_mod.random.seed(cfg.seed)
+    kw = load_kwargs or {}
+    tokenizer = tf_mod.AutoTokenizer.from_pretrained(cfg.model_name, **kw)
+    model = tf_mod.AutoModelForSequenceClassification.from_pretrained(
+        cfg.model_name, num_labels=3, problem_type="multi_label_classification", **kw
+    )
+    tr_enc, y_tr = encode_pair_split(tokenizer, np_mod, train_rows, max_len)
+    va_enc, y_va = encode_pair_split(tokenizer, np_mod, val_rows, max_len)
+    temps = fit_multilabel_classifier(
+        model, tr_enc, y_tr, va_enc, y_va, epochs=cfg.epochs, batch_size=cfg.batch_size, lr=cfg.lr, seed=cfg.seed
+    )
+    return model, tokenizer, temps
 
 
 def export_int8_onnx(
@@ -289,13 +317,6 @@ def _infer_holdout_row(sess: Any, tok: Any, np_mod: Any, row: dict[str, Any], te
     return probs, (time.perf_counter() - s0) * 1000.0
 
 
-def _score_action_match(probs: list[float], expected: str) -> tuple[int, int]:
-    act = "suppress" if (probs[0] <= 0.25 or probs[1] >= 0.75 or probs[2] >= 0.75) else "keep"
-    if expected == "keep":
-        return (1 if act == "keep" else 0), 0
-    return 0, (1 if act == "suppress" else 0)
-
-
 def _compute_head_metrics(y_true: Any, y_prob: Any) -> dict[str, dict[str, float]]:
     metrics_mod = importlib.import_module("sklearn.metrics")
     out: dict[str, dict[str, float]] = {}
@@ -329,12 +350,12 @@ def evaluate_holdout(out_dir: Path, holdout: list[dict[str, Any]], temps: list[f
         probs, ms = _infer_holdout_row(sess, tok, np_mod, row, temps)
         latencies.append(ms)
         probs_rows.append(probs)
-        want = str(row["expected_action"])
-        if want == "keep":
+        act = "suppress" if (probs[0] <= 0.25 or probs[1] >= 0.75 or probs[2] >= 0.75) else "keep"
+        if str(row["expected_action"]) == "keep":
             tp_total += 1
-        tk, fs = _score_action_match(probs, want)
-        tp_kept += tk
-        fp_supp += fs
+            tp_kept += int(act == "keep")
+        else:
+            fp_supp += int(act == "suppress")
 
     fp_total = len(holdout) - tp_total
     y_true = np_mod.array([r["labels"] for r in holdout], dtype=np_mod.float32)

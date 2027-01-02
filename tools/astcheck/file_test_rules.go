@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -479,7 +480,7 @@ func (tf *testFuncInfo) recordNode(n ast.Node, g *pkgRuleGraph, env testFileEnv)
 }
 
 func (tf *testFuncInfo) recordCall(call *ast.CallExpr, g *pkgRuleGraph, env testFileEnv) {
-	if isRunSelector(call.Fun) {
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" {
 		tf.isMatrix = true
 	}
 	if target, ok := env.resolveCall(call, g); ok {
@@ -526,11 +527,6 @@ func (g *pkgRuleGraph) inspectTestFunc(rel string, fd *ast.FuncDecl, env testFil
 	})
 	tf.ngrams = dupNgrams(tf.tokens, 3)
 	return tf
-}
-
-func isRunSelector(expr ast.Expr) bool {
-	sel, ok := expr.(*ast.SelectorExpr)
-	return ok && sel.Sel.Name == "Run"
 }
 
 func (g *pkgRuleGraph) singleCallerAncestors(start int) []int {
@@ -670,13 +666,6 @@ func (g *pkgRuleGraph) testCallsExportedProd(tf testFuncInfo) bool {
 	return false
 }
 
-func isEarlierTest(a, b testFuncInfo) bool {
-	if a.file != b.file {
-		return a.file < b.file
-	}
-	return a.name < b.name
-}
-
 func collectAncestorTests(
 	t1Idx int,
 	ancestors []int,
@@ -692,7 +681,7 @@ func collectAncestorTests(
 			}
 			t2 := tests[t2Idx]
 			idSet[t2.file+":"+t2.name] = true
-			if bestT2 < 0 || isEarlierTest(t2, tests[bestT2]) {
+			if bestT2 < 0 || cmp.Or(strings.Compare(t2.file, tests[bestT2].file), strings.Compare(t2.name, tests[bestT2].name)) < 0 {
 				bestAi = ai
 				bestT2 = t2Idx
 			}

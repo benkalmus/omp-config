@@ -37,6 +37,8 @@ export type RawFuncMetric = Pick<FunctionMetric, "file" | "name" | "line"> &
 		pass_through?: boolean;
 		max_depth?: number;
 		call_depth?: number;
+		delegates_to?: unknown;
+		delegatesTo?: unknown;
 	};
 
 export interface LanguageAdapter {

@@ -21,6 +21,8 @@ import {
 	AnalysisError,
 	emptyQualityReport,
 	makeQualityReport,
+	normalizeDelegatesTo,
+	normalizeSymbolRefs,
 	type DirectiveItem,
 	type FunctionMetric,
 	type ProdTypeInfo,
@@ -574,6 +576,7 @@ function rawList<T>(raw: Record<string, unknown>, ...keys: string[]): T[] {
 
 function mapRawFunction(fn: RawFuncMetric): FunctionMetric {
 	const depth = firstNum(fn.max_depth, fn.maxDepth);
+	const delegatesTo = normalizeDelegatesTo(fn.delegatesTo ?? fn.delegates_to);
 	return {
 		file: fn.file,
 		name: fn.name,
@@ -589,6 +592,7 @@ function mapRawFunction(fn: RawFuncMetric): FunctionMetric {
 		closures: fn.closures ?? 0,
 		maxDepth: depth,
 		maxNestingDepth: depth,
+		...(delegatesTo ? { delegatesTo } : {}),
 	};
 }
 
@@ -629,9 +633,11 @@ function mapReport(raw: Record<string, unknown>): QualityReport {
 	}));
 	const ruleFindings = rawList<RuleFinding>(raw, "ruleFindings", "rule_findings");
 	const prodTypes = Array.isArray(raw.prodTypes) ? (raw.prodTypes as ProdTypeInfo[]) : undefined;
+	const symbolRefs = normalizeSymbolRefs(raw.symbolRefs ?? raw.symbol_refs);
 	return makeQualityReport({
 		productionLines: firstNum(raw.production_lines as number | undefined, raw.productionLines as number | undefined),
 		...(prodTypes !== undefined ? { prodTypes } : {}),
+		...(symbolRefs !== undefined ? { symbolRefs } : {}),
 		functions,
 		testFunctions,
 		singleUse,

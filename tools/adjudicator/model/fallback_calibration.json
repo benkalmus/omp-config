@@ -1,0 +1,18 @@
+{
+  "model_name": "distilbert/distilbert-base-uncased",
+  "quantization": "int8_dynamic",
+  "max_length": 384,
+  "predicates": [
+    "unrequested_fallback",
+    "intended_resilience",
+    "silent_state_masking"
+  ],
+  "temperatures": [
+    0.5,
+    0.5,
+    0.5
+  ],
+  "int8_size_mb": 64.27,
+  "onnx_sha256": "5ea4ff5859d7eb1c616988e750690c147a3e14222ca984959a659784078e79bb",
+  "tokenizer_sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+}

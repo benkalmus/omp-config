@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib
 import io
 import json
 import os
@@ -674,6 +675,9 @@ class _DupOpts(NamedTuple):
     split_file_cog: int = 60
 
 
+_DEFAULT_DUP_OPTS = _DupOpts()
+
+
 def _collect_test_functions(corpus: Corpus, selected_set: set[Path]) -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
     for info in corpus.functions:
@@ -684,7 +688,7 @@ def _collect_test_functions(corpus: Corpus, selected_set: set[Path]) -> list[dic
     return out
 
 
-def build_report(corpus: Corpus, file_filter: str, dup_opts: _DupOpts = _DupOpts()) -> dict[str, Any]:
+def build_report(corpus: Corpus, file_filter: str, dup_opts: _DupOpts = _DEFAULT_DUP_OPTS) -> dict[str, Any]:
     corpus.load()
     if corpus.parse_errors:
         message = "; ".join(corpus.parse_errors)
@@ -725,9 +729,11 @@ def build_report(corpus: Corpus, file_filter: str, dup_opts: _DupOpts = _DupOpts
     summary = _build_summary(production_lines, outputs, single_use)
     test_functions = _collect_test_functions(corpus, selected_set)
     prod_types = _py_collect_unit_prod_types(corpus)
+    symbol_refs = _load_sibling_module("_pycheck_fallback_rules").collect_symbol_refs(corpus, selected_set)
     return {
         "summary": summary,
         "prodTypes": prod_types,
+        "symbolRefs": symbol_refs,
         "functions": functions_out,
         "singleUse": single_use,
         "spacedSubtests": spaced_subtests,
@@ -1139,10 +1145,7 @@ class _PyReturnBagIndex:
     def _scan_func(self, rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         fn_key = f"{rel}:{node.name}:{node.lineno}"
         args = node.args
-        all_args = [*args.posonlyargs, *args.args, *args.kwonlyargs]
-        for extra in (args.vararg, args.kwarg):
-            if extra is not None:
-                all_args.append(extra)
+        all_args = [*args.posonlyargs, *args.args, *args.kwonlyargs, *(a for a in (args.vararg, args.kwarg) if a is not None)]
         for arg in all_args:
             if arg.annotation is not None:
                 collect_annotation_names(arg.annotation, self.disqualified)
@@ -1154,10 +1157,8 @@ class _PyReturnBagIndex:
             for name in scalar:
                 self.scalar_ret_fns.setdefault(name, set()).add(fn_key)
         for sub in ast.walk(node):
-            if isinstance(sub, ast.Call):
-                cname = _py_base_name(sub.func)
-                if cname:
-                    self.ctor_fns.setdefault(cname, set()).add(fn_key)
+            if isinstance(sub, ast.Call) and (cname := _py_base_name(sub.func)):
+                self.ctor_fns.setdefault(cname, set()).add(fn_key)
 
     def eval_unpack_only(self, rel: str, node: ast.ClassDef, fields: int) -> dict[str, object] | None:
         if not _py_is_unpack_bag_class(node, fields) or node.name in self.disqualified:
@@ -1204,11 +1205,10 @@ def _py_unit_protocol_methods(corpus: Corpus) -> dict[str, set[str]]:
         for node in corpus.trees[path].body:
             if not isinstance(node, ast.ClassDef):
                 continue
-            bnames = {_py_base_name(b) for b in node.bases}
-            if bnames & {"Protocol", "ABC"}:
-                mset = _py_class_non_dunder_methods(node)
-                if mset:
-                    protos[node.name] = mset
+            if not ({_py_base_name(b) for b in node.bases} & {"Protocol", "ABC"}):
+                continue
+            if mset := _py_class_non_dunder_methods(node):
+                protos[node.name] = mset
     return protos
 
 
@@ -1367,7 +1367,7 @@ def _py_collect_wide_return_tuples(prod_trees: list[tuple[str, ast.AST]], select
     return findings
 
 
-def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_opts: _DupOpts = _DupOpts()) -> list[dict[str, object]]:
+def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_opts: _DupOpts = _DEFAULT_DUP_OPTS) -> list[dict[str, object]]:
     selected_rels = {corpus.rel_to_unit(p) for p in selected_set}
     prod_trees: list[tuple[str, ast.AST]] = []
     all_trees: list[tuple[str, ast.AST]] = []
@@ -1391,19 +1391,19 @@ def _collect_design_rule_findings(corpus: Corpus, selected_set: set[Path], dup_o
         + _py_collect_dup_code(corpus, prod_trees, selected_rels, dup_opts)
         + _py_collect_file_budget(corpus, selected_rels, dup_opts)
         + _py_collect_redundant_tests(corpus, selected_rels)
-        + _load_iter2_rules().collect_iter2_rule_findings(corpus, selected_set, selected_rels)
+        + _load_sibling_module("_pycheck_test_rules").collect_iter2_rule_findings(corpus, selected_set, selected_rels)
+        + _load_sibling_module("_pycheck_fallback_rules").collect_fallback_rule_findings(corpus, selected_rels)
     )
     findings.sort(key=lambda item: (str(item["file"]), int(str(item["line"])), str(item["rule"])))
     return findings
 
 
-def _load_iter2_rules() -> Any:
+def _load_sibling_module(module_name: str) -> Any:
     sys.modules.setdefault("pycheck", sys.modules[__name__])
     tool_dir = str(Path(__file__).resolve().parent)
     if tool_dir not in sys.path:
         sys.path.insert(0, tool_dir)
-    import _pycheck_test_rules
-    return _pycheck_test_rules
+    return importlib.import_module(module_name)
 
 
 def _py_assigned_self_attrs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
@@ -2014,7 +2014,7 @@ def _py_eval_struct_pair(a: _PyDupClass, b: _PyDupClass) -> dict[str, object] | 
     return None
 
 
-def _py_eval_class_pair(a: _PyDupClass, b: _PyDupClass, opts: _DupOpts = _DupOpts()) -> dict[str, object] | None:
+def _py_eval_class_pair(a: _PyDupClass, b: _PyDupClass, opts: _DupOpts = _DEFAULT_DUP_OPTS) -> dict[str, object] | None:
     kind = _py_dup_class_kind(a.file, a.kind, opts)
     if not kind or kind != _py_dup_class_kind(b.file, b.kind, opts):
         return None
@@ -2052,7 +2052,7 @@ def _py_index_dup_classes(corpus: Corpus) -> list[_PyDupClass]:
     return classes
 
 
-def _py_dup_class_findings(corpus: Corpus, selected_rels: set[str], opts: _DupOpts = _DupOpts()) -> list[dict[str, object]]:
+def _py_dup_class_findings(corpus: Corpus, selected_rels: set[str], opts: _DupOpts = _DEFAULT_DUP_OPTS) -> list[dict[str, object]]:
     classes = _py_index_dup_classes(corpus)
     out: list[dict[str, object]] = []
     for i, a in enumerate(classes):
@@ -2063,7 +2063,7 @@ def _py_dup_class_findings(corpus: Corpus, selected_rels: set[str], opts: _DupOp
     return out
 
 
-def _py_collect_dup_code(corpus: Corpus, prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str], opts: _DupOpts = _DupOpts()) -> list[dict[str, object]]:
+def _py_collect_dup_code(corpus: Corpus, prod_trees: list[tuple[str, ast.AST]], selected_rels: set[str], opts: _DupOpts = _DEFAULT_DUP_OPTS) -> list[dict[str, object]]:
     return _py_dup_func_findings(prod_trees, selected_rels) + _py_dup_class_findings(corpus, selected_rels, opts)
 
 
@@ -2911,12 +2911,13 @@ def _function_metric(corpus: Corpus, info: FunctionInfo, path: Path, rel: str,
     all_names = corpus.all_markers.get(path)
     exported = _is_exported(bare, all_names)
     call_depth = _max_call_depth(info.index, adjacency)
-    metrics = {
+    cog = cognitive_of(node)
+    metrics: dict[str, Any] = {
         "file": rel,
         "name": info.qualified,
         "line": node.lineno,
         "cyclomatic": cyclomatic_of(node),
-        "cognitive": cognitive_of(node),
+        "cognitive": cog,
         "maxDepth": max_depth_of(node),
         "callees": len(info.resolved),
         "callDepth": call_depth,
@@ -2930,6 +2931,9 @@ def _function_metric(corpus: Corpus, info: FunctionInfo, path: Path, rel: str,
             and callers[info.index] <= 1
         ),
     }
+    delegates_to = _load_sibling_module("_pycheck_fallback_rules").detect_delegates_to(node, cog)
+    if delegates_to is not None:
+        metrics["delegatesTo"] = delegates_to
     return metrics
 
 
@@ -2983,10 +2987,12 @@ def _collect_dead_private(
             scoped = f"{class_name}.{node.name}" if class_name else node.name
             dead.extend(_collect_dead_private(node.body, scoped, module, rel, reference_counts, all_names))
             continue
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if _is_dead_private_func(node, module, class_name, reference_counts, all_names):
-                qualified = node.name if class_name is None else f"{class_name}.{node.name}"
-                dead.append({"file": rel, "line": node.lineno, "name": qualified})
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not _is_dead_private_func(node, module, class_name, reference_counts, all_names):
+            continue
+        qualified = node.name if class_name is None else f"{class_name}.{node.name}"
+        dead.append({"file": rel, "line": node.lineno, "name": qualified})
     return dead
 
 

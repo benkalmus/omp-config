@@ -190,37 +190,95 @@ func TestAnalyzeDirFiltered(t *testing.T) {
 	}
 }
 
-func TestAnalyzeDirReportsAllFunctions(t *testing.T) {
-	got, err := analyzeDir(filepath.Join("testdata", "many-functions"), "", "", false)
-	if err != nil {
-		t.Fatalf("analyzeDir: %v", err)
+func TestAnalyzeDirFixtures(t *testing.T) {
+	shimDir := t.TempDir()
+	shimSrc := "package p\n\nfunc Old(x int) int {\n\treturn New(x, 0)\n}\n\nfunc New(x, y int) int {\n\treturn x + y\n}\n"
+	if err := os.WriteFile(filepath.Join(shimDir, "shim.go"), []byte(shimSrc), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
-	if len(got.Functions) != 12 {
-		t.Fatalf("len(Functions) = %d, want 12", len(got.Functions))
+	tests := []struct {
+		name              string
+		dir               string
+		wantFuncs         int
+		wantFirstFunc     string
+		wantLastFunc      string
+		wantMaxParams     int
+		wantSingleUse     []string
+		wantSymbolRefs    int
+		wantFirstDelegate string
+	}{
+		{
+			name:              "reports-all-functions",
+			dir:               filepath.Join("testdata", "many-functions"),
+			wantFuncs:         12,
+			wantFirstFunc:     "F01",
+			wantLastFunc:      "F12",
+			wantMaxParams:     0,
+			wantSingleUse:     nil,
+			wantSymbolRefs:    12,
+			wantFirstDelegate: "",
+		},
+		{
+			name:              "counts-params-and-single-use-structs",
+			dir:               filepath.Join("testdata", "params-and-single-use-structs"),
+			wantFuncs:         30,
+			wantFirstFunc:     "useSlice",
+			wantLastFunc:      "makeHolder",
+			wantMaxParams:     7,
+			wantSingleUse:     []string{"oneShotBag"},
+			wantSymbolRefs:    45,
+			wantFirstDelegate: "",
+		},
+		{
+			name:              "populates-symbol-refs-and-delegates-to",
+			dir:               shimDir,
+			wantFuncs:         2,
+			wantFirstFunc:     "Old",
+			wantLastFunc:      "New",
+			wantMaxParams:     2,
+			wantSingleUse:     nil,
+			wantSymbolRefs:    2,
+			wantFirstDelegate: "New",
+		},
 	}
-	if got.Functions[0].Name != "F01" {
-		t.Errorf("Functions[0].Name = %q, want F01", got.Functions[0].Name)
-	}
-	if got.Functions[11].Name != "F12" {
-		t.Errorf("Functions[11].Name = %q, want F12", got.Functions[11].Name)
-	}
-}
 
-func TestAnalyzeDirParamsAndSingleUseStructs(t *testing.T) {
-	got, err := analyzeDir(filepath.Join("testdata", "params-and-single-use-structs"), "", "", false)
-	if err != nil {
-		t.Fatalf("analyzeDir: %v", err)
-	}
-
-	if got.MaxParams != 7 {
-		t.Errorf("MaxParams = %d, want 7 (excluding context.Context)", got.MaxParams)
-	}
-	if got.SingleUseStructCount != 1 {
-		t.Fatalf("SingleUseStructCount = %d, want 1 (oneShotBag only); got %+v", got.SingleUseStructCount, got.SingleUseStructs)
-	}
-	if got.SingleUseStructs[0].Name != "oneShotBag" {
-		t.Errorf("SingleUseStructs[0].Name = %q, want oneShotBag", got.SingleUseStructs[0].Name)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := analyzeDir(tt.dir, "", "", false)
+			if err != nil {
+				t.Fatalf("analyzeDir: %v", err)
+			}
+			if len(got.Functions) != tt.wantFuncs {
+				t.Fatalf("len(Functions) = %d, want %d", len(got.Functions), tt.wantFuncs)
+			}
+			if got.Functions[0].Name != tt.wantFirstFunc {
+				t.Errorf("Functions[0].Name = %q, want %q", got.Functions[0].Name, tt.wantFirstFunc)
+			}
+			if got.Functions[len(got.Functions)-1].Name != tt.wantLastFunc {
+				t.Errorf("Functions[last].Name = %q, want %q", got.Functions[len(got.Functions)-1].Name, tt.wantLastFunc)
+			}
+			if got.MaxParams != tt.wantMaxParams {
+				t.Errorf("MaxParams = %d, want %d", got.MaxParams, tt.wantMaxParams)
+			}
+			var gotSingleUse []string
+			for _, s := range got.SingleUseStructs {
+				gotSingleUse = append(gotSingleUse, s.Name)
+			}
+			if !slices.Equal(gotSingleUse, tt.wantSingleUse) {
+				t.Errorf("SingleUseStructs = %v, want %v", gotSingleUse, tt.wantSingleUse)
+			}
+			if len(got.SymbolRefs) != tt.wantSymbolRefs {
+				t.Errorf("len(SymbolRefs) = %d, want %d", len(got.SymbolRefs), tt.wantSymbolRefs)
+			}
+			gotDelegate := ""
+			if got.Functions[0].DelegatesTo != nil {
+				gotDelegate = got.Functions[0].DelegatesTo.Target
+			}
+			if gotDelegate != tt.wantFirstDelegate {
+				t.Errorf("Functions[0].DelegatesTo.Target = %q, want %q", gotDelegate, tt.wantFirstDelegate)
+			}
+		})
 	}
 }
 

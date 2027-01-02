@@ -369,3 +369,82 @@ Add Go-equivalent quality enforcement to Python, TypeScript, and JavaScript
  - Downloading dependencies during hook or gate execution.
  - Making every public API enforce call_depth <= 3; that requires explicit -root configuration.
  - Fixing individually reported legacy findings without a tailorable ratchet/baseline mechanism.
+
+ ────────────────────────────────────────────────────────────────────────────────
+
+ Stage 5 (iter44+): Fallback Elimination, Refactoring Subtraction, Cross-Package Hygiene & Fast-Iteration Evaluation
+
+ Goal statement
+
+ Close the remaining quality gap between smaller/faster coding models (`haiku-med`) and frontier baselines (`opus-high`) across real multi-file cutovers, hotspot refactors, and cross-package changes. Enforce clean cutovers and net complexity subtraction deterministically across Go, Python, and TypeScript, while iterating on a de-confounded bimodal fallback classifier (`fallback-v2`) and a fast `600s` benchmark loop.
+
+ ────────────────────────────────────────────────────────────────────────────────
+
+ Pillars and Iteration Plan
+
+ P1. Polyglot Fallback & Compatibility-Shim Elimination (Option A)
+
+ - Deterministic AST extractors in `tools/astcheck`, `tools/pycheck`, and `tools/tscheck` emit:
+   - `symbol_refs` / `symbolRefs` (partitioned `prod_refs`, `test_refs`, `completeness: "exact" | "open"` with `_`-prefixed internal TS support and dynamic-escape tracking).
+   - `delegates_to` / `delegatesTo` (default-injecting shim detection).
+   - `dead-param-fallback` (`error` when unexported and every in-unit caller passes an explicit non-empty value; `advisory` otherwise).
+   - `fallback-error-catch` (swallowed error branches that invoke a non-logging alternative function, excluding Go trailing-`error` propagation, `status.Error*`, `connect.NewError`, and Promise `reject(err)`).
+   - `fallback-dual-field` (two distinct field/env/map sources chained in `cmp.Or`, `or`, `??`/`||`, or empty-guard branches).
+ - Diff-level rules in `omp/.omp/agent/hooks/lib/fallback-rules.ts`:
+   - `test-pinned-dead-code` (`prod_refs` dropped `>= 1 -> 0` while `test_refs >= 1`, deferred mid-edit, enforced at commit).
+   - `legacy-compat-shim` (previously non-trivial function hollowed into a default-injecting wrapper around a newly added function).
+   - `DiffProvenance` (`NEW` / `HEAD` / `UNKNOWN`) tags attached to `fallback-error-catch` and `fallback-dual-field`.
+ - Trusted vs. derived intent extraction (`omp/.omp/agent/hooks/lib/intent-context.ts`):
+   - Extracts authoritative intent from user turns, `ask` answers, `@file` mentions, SHA-256-bound approved plans (`ApprovedPlanTracker`), goals, loops, and compaction summaries while excluding agent-authored commit messages and unapproved plans.
+ - Bimodal fallback ONNX classifier (`fallback:*` route in `tools/adjudicator/adjudicator_worker.py`):
+   - Runs in a separate ONNX artifact (`fallback_adjudicator_int8.onnx`), leaving the `dup-code` model (`adjudicator_int8.onnx`, `v2-codeberta-onnx`) untouched (`0` regression).
+   - Defaults to `fallbackMode: "shadow"` with per-run `OMP_ADJUDICATOR_SHADOW_LOG` JSONL telemetry until `fallback-v2` clears all 4 generalization gates:
+     1. Trained and evaluated exclusively on real analyzer-emitted AST fallback findings from external Go/Python/TS repos (no synthetic templates, no commit-subject prefix shortcuts).
+     2. Counterfactual 3-prompt flip test on identical code hunks (implicit cutover -> `unrequested_fallback`, explicit negation -> `unrequested_fallback`, explicit resilience -> `intended_resilience`).
+     3. Strict repo-disjoint holdout with unit-tested benchmark SHA + path blocklist (`a3` holdout permanently sealed).
+     4. Independent `>= 95%` per-head precision at live operating threshold before enabling promotion or suppression.
+   - Model checkpoints: `train_fallback.py` requires explicit `--out-dir` and archives `pytorch_fp32` (`save_pretrained`), `fp32` ONNX, `int8` ONNX, tokenizer, calibration, split JSONLs, hyperparameters, seed, and SHA-256 hashes in `tools/adjudicator/model-manifest.json`.
+
+ P2. Refactoring, Net Subtraction & Hotspot Elimination
+
+ - Enforce flat structure on added/refactored code (`cyclomatic <= 10`, `cognitive <= 15`, `call depth <= 3`, unexported `param_count <= 6`, `single_use_count == 0`, `pass_through_count == 0`).
+ - Catch incomplete refactors via `untouched-named-hotspot` (named hotspots in user intent left unrefactored at commit time), `mode-param`, `single-caller-leaf`, and `new-struct-sprawl`.
+ - Track net package deltas (`production_lines`, `total_cyclomatic`, `total_cognitive`, `func_count`) before -> after every refactor and require genuine branch unification over leaf micro-slicing.
+ - Scale headless late-hotspot relaxation proportionally to `OMP_MAX_TIME_S` (`82%` of budget, e.g., `492s` under `600s` cap).
+
+ P3. Cross-Package & Caller Integrity
+
+ - Cross-package `dup-code` detection across touched Go directories (plus `tools/` and `hooks/`).
+ - `untested-caller-package` (`[86%]`): catches modified `cognitive >= 2` production files whose paired test file (`*_test.go`) or caller package was left untouched.
+ - Zero-edit commit retry ban: repeating `git commit` on unchanged files without fixing or providing a structured per-item waiver (`Allow-Advisory: <rule>:<symbol> <reason>` for heuristic advisories, `Allow-Fallback: <rule>:<symbol> <reason>` for explicitly requested fallback advisories) blocks again. Objective defects remain unwaivable in headless mode.
+ - Post-commit `Amend-Reason:` enforcement on headless follow-up amends.
+
+ P4. Fast-Iteration Benchmarking & Parallel Execution Loop
+
+ - Fast-iteration benchmark wave (`bench-v5/runner.py`): `opus-high` vs `haiku-med`, `--max-time 600` (`10 min`), `--workers 2`, across `a1, a4, a6, a7, a8, m1, m2` (`a2` excluded from `600s` cap since frontier clean baseline needs `817s`; `a3` remains sealed holdout).
+ - Harness isolation: Stream 1 always runs against a frozen detached `--source-dir` worktree of the pushed `algolia` commit, with per-run `GOBIN` and a no-op `stow` shim so `m2` cannot pollute the host.
+ - Load isolation: Stream 2 runs low-CPU `nice -n 15` single-process external-repo AST mining during the `600s` wave, and runs MPS/CPU `fallback-v2` training + ONNX evaluation only after the wave settles.
+ - Evaluation, Forensic Analytics, Double-Blind Judges & Continuous Granular Scoring (`tools/gobench/{suite.py,analyze.py}` + `bench-v5/runner.py`):
+   - **Continuous `0–100` granular scoring (replacing coarse bool/integer pass-fail):** Every run is scored on continuous `0–100` sub-scales (`delivered_score`, complexity-subtraction ratio, `cog2_patch_block_cov_pct`, `added_test_lines_per_diff_block`, wall-time efficiency, and normalized judge rubric) exported to `analysis/runs_granular.csv` so small improvements and regressions are measurable even when binary gates pass.
+   - **Double-blind position-swapped pairwise judges (`compare_pair`):** Blinded A/B evaluation swaps candidate order (`A vs B` and `B vs A`) to eliminate position bias, strips model/arm identifiers, excludes truncated/timed-out runs from head-to-head deltas, and requires multi-sample consensus (`--judge-samples 2`).
+   - **Partial-worktree & timeout forensics:** Runs with `0` commits (e.g., hitting the `600s` cap) still evaluate uncommitted worktree state (`partial_worktree`: build, test, cognitive delta, patch coverage, cutover checks) alongside session transcript forensics (`gate_blocks`, `guard_fires`, `cost_usd`, `Allow-Fallback:` trailer audits, and `fallback_shadow.jsonl` telemetry) so every failure mode maps to a concrete root cause.
+
+ P5. Benchmark Task Creation & Suite Expansion (`bench-v5`)
+
+ - Maintain a balanced, realistic multi-repo benchmark suite covering cutovers, requested fallbacks, cross-package refactors, and polyglot analyzer work:
+   - `a1`, `a4`: existing Go refactoring and cross-file subtraction tasks (`a2` reserved for uncapped/long-budget runs; `a3` permanently sealed as holdout).
+   - `a6`: implicit cutover task (switching implementations without explicitly mentioning fallback; tests unrequested fallback elimination and `test-pinned-dead-code` / `legacy-compat-shim`).
+   - `a7`: explicit-negation cutover task (spec explicitly bans fallback/compat shims; tests hard cutover cleanliness and `forbidden_patterns`).
+   - `a8`: explicit-resilience fallback task (spec explicitly requires fallback behavior; tests that deterministic gates + `Allow-Fallback:` / `fallback-v2` do not false-block requested resilience).
+   - `m1`: cross-package subtraction / shared-abstraction refactor task.
+   - `m2`: `omp-config` Go + Node polyglot cutover (`HygieneDirective` unification in `tools/astcheck` + consumer conformance tests), running inside a per-run `GOBIN` + no-op `stow` sandbox with rebuilt snapshot `astcheck` verification.
+ - Task creation contract for every new task added to `bench-v5/{manifests,tasks}/`:
+   - Pin an immutable `base_sha` and verify baseline build/vet/test/coverage green before adding to any wave.
+   - Define deterministic `forbidden_patterns` / `required_patterns` (`evaluate_cutover_checks`) and `extra_commands` where cross-language consumers exist.
+   - Keep task specifications written as realistic engineering requests (never leaking internal gate names or prompt-engineering hints).
+
+ ────────────────────────────────────────────────────────────────────────────────
+
+ Deferred TODOs
+
+ - [ ] **UI rule-name visibility (`omp/.omp/agent/hooks/post/quality-gate.ts`):** Include the triggered rule name(s) directly on the 1-line `[quality-gate] Advisory review` header (e.g. `[quality-gate] Advisory review (3 >= 80%: untested-caller-package):`) so collapsed TUI tool blocks show which rule fired without expanding. Consider concise TUI surfacing for high-signal post-commit advisories.
