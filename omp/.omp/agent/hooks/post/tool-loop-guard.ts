@@ -286,7 +286,7 @@ const RECOVERY_TEMPLATES: Array<(summary: string, actionLine: string, repeatLine
 		actionLine,
 		...(repeatLine ? [repeatLine] : []),
 		"Next action: one concrete action from the evidence you already have. No more re-checking.",
-		`Original goal: ${goal}`,
+		`User's previous message was: ${goal}`,
 	],
 	(summary, actionLine, repeatLine, goal) => [
 		`${GUARD_TAG} ${RECOVERY_MARKER}.`,
@@ -1134,7 +1134,7 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 	const stopLoop = (ctx: ExtensionContext, summary: string, thinking = false, loopKey = ""): string => {
 		const isHeadlessMain = !ctx.hasUI && !isSubagent(ctx);
 		const actionLine = thinking
-			? "Do not repeat that thinking line. Close the thinking loop and act on the goal."
+			? "Do not repeat that thinking line. Close the thinking loop and act on the user's previous message."
 			: "Do not call that tool or a close variant of it again this turn.";
 		const repeatLine = repeatTripLine(state, loopKey);
 		if (state.recoveries >= MAX_LOOP_RECOVERIES) {
@@ -1173,11 +1173,9 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		if (state.thinkingStreamStopped) return;
 		state.thinkingStreamStopped = true;
 		logThinkingLoop(pi, state, "streaming", hit, state.thinkingStreamRecent);
-		const label = hit.kind === "line" ? "" : `${hit.kind} `;
-		const clipped = hit.text.length > 160 ? `${hit.text.slice(0, 160)}…` : hit.text;
 		stopLoop(
 			ctx,
-			`Thinking loop detected while streaming: ${label}"${clipped}" repeated ${hit.count} times`,
+			`Thinking loop detected while streaming: ${hit.kind} repeated ${hit.count} times`,
 			true,
 			`thinking:${hit.kind}:${hit.text.toLowerCase()}`,
 		);
@@ -1271,11 +1269,9 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 			return;
 		}
 		logThinkingLoop(pi, state, "final", repeated, thinkingTexts(event.message.content).join("\n"));
-		const label = repeated.kind === "line" ? "" : `${repeated.kind} `;
-		const clipped = repeated.text.length > 160 ? `${repeated.text.slice(0, 160)}…` : repeated.text;
 		stopLoop(
 			ctx,
-			`Thinking loop detected: ${label}"${clipped}" repeated ${repeated.count} times`,
+			`Thinking loop detected: ${repeated.kind} repeated ${repeated.count} times`,
 			true,
 			`thinking:${repeated.kind}:${repeated.text.toLowerCase()}`,
 		);

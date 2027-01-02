@@ -755,6 +755,8 @@ test("recovery templates cycle through every variant", async () => {
 		for (let index = 0; index < expected.length; index += 1) {
 			assert.ok(h.sent[index]!.content.includes(expected[index]!));
 		}
+		assert.ok(h.sent[2]!.content.includes("User's previous message was: vary the recovery"));
+		assert.doesNotMatch(h.sent[2]!.content, /Original goal/);
 	} finally {
 		Math.random = originalRandom;
 	}
@@ -1003,6 +1005,7 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 		assert.equal(h.sent.length, 1, `${item.name}: recovery sent`);
 		assert.match(h.sent[0]!.content, /Thinking loop detected/, item.name);
 		assert.match(h.sent[0]!.content, /fix the parser/, item.name);
+		assert.doesNotMatch(h.sent[0]!.content, /"/, `${item.name}: quoted repeat`);
 		if (item.via === "assistant") assert.doesNotMatch(h.sent[0]!.content, /Do not call that tool/, item.name);
 	}
 });
