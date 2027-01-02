@@ -883,6 +883,71 @@ test("adjudicate-fallback-findings-promotes-suppresses-and-guards-empty-intent",
 		assert.equal(headKept[0]!.severity, "advisory", "primary=HEAD secondary=HEAD must not be promoted to hard error");
 		assert.equal(relocatedKept[0]!.severity, "advisory", "relocated=HEAD branch must not be promoted to hard error");
 		assert.equal(newToHeadPromoted[0]!.severity, "error", "primary=NEW secondary=HEAD must still promote to hard error");
+
+		// End-to-end through diffReports -> annotateFallbackFindings -> adjudicateFallbackFindings (no hand-written tags).
+		const baseFallback: RuleFinding = {
+			rule: "fallback-error-catch",
+			file: "svc.go",
+			line: 2,
+			severity: "advisory",
+			source: "astcheck:fallback-error-catch",
+			symbol: "oldFn->parseV1",
+			value: 1,
+			message: "swallowed error invokes parseV1",
+			spanA: { file: "svc.go", startLine: 1, endLine: 6 },
+		};
+		const newFallback: RuleFinding = {
+			...baseFallback,
+			symbol: "newFn->parseV1",
+		};
+		const fnMetric = (name: string) => ({
+			file: "svc.go",
+			name,
+			line: 1,
+			cyclomatic: 2,
+			cognitive: 1,
+			paramCount: 1,
+			exported: false,
+			passThrough: false,
+		});
+		const mkRep = (fns: string[], rules: RuleFinding[]) =>
+			makeQualityReport({
+				productionLines: 20,
+				functions: fns.map(fnMetric),
+				singleUse: [],
+				spacedSubtests: [],
+				suppressions: [],
+				testSkips: [],
+				deadPrivate: [],
+				ruleFindings: rules,
+			});
+		const relocationCases = [
+			{
+				name: "moved-branch-is-relocated",
+				afterRules: [newFallback],
+				wantSeverity: "advisory" as const,
+				wantRelocatedTag: true,
+			},
+			{
+				name: "added-branch-beside-surviving-one-is-not-relocated",
+				afterRules: [baseFallback, newFallback],
+				wantSeverity: "error" as const,
+				wantRelocatedTag: false,
+			},
+		];
+		for (const tc of relocationCases) {
+			const diff = diffReports(mkRep(["oldFn", "parseV1"], [baseFallback]), mkRep(["oldFn", "newFn", "parseV1"], tc.afterRules));
+			const adjudicated = await adjudicateFallbackFindings(diff.added_rule_findings, {
+				config: cfg,
+				snapshotDir: dir,
+				trustedIntentText: "Cut over directly to parseV2.",
+				client: highRiskClient,
+				cache: new AdjudicatorCache(),
+			});
+			assert.equal(adjudicated.length, 1, tc.name);
+			assert.equal(adjudicated[0]!.severity, tc.wantSeverity, tc.name);
+			assert.equal(adjudicated[0]!.message.includes("relocated=HEAD"), tc.wantRelocatedTag, tc.name);
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

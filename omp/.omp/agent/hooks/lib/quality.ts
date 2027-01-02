@@ -705,7 +705,8 @@ export function diffReports(
 		cogDelta < 0 && before.functions.length > 0
 			? promoteRefactorEagerErrorArgs(fnDiff.added, modePromoted)
 			: modePromoted;
-	const enriched = annotateFallbackFindings(before, fnDiff, promoted);
+	const removedBaseFindings = diffRuleFindings(after.ruleFindings, before.ruleFindings);
+	const enriched = annotateFallbackFindings(before, fnDiff, promoted, removedBaseFindings);
 	const rawFindings = [
 		...enriched,
 		...collectTestPinnedDeadCodeFindings(before, after),
