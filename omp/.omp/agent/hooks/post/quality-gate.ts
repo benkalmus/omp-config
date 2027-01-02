@@ -2610,8 +2610,10 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		}
 		scope.startedAtMs = startedAtMs;
 		scope.deadlineMs = resolveCommitGateDeadlineMs(startedAtMs);
+		const intentCtx = ctx as unknown as IntentExtractionContext | undefined;
 		const intent = extractAuthoritativeIntent({
-			...(ctx as unknown as IntentExtractionContext),
+			sessionManager: intentCtx?.sessionManager,
+			sessionModes: intentCtx?.sessionModes,
 			planTracker,
 			readPlanFile: path => (existsSync(path) ? readFileSync(path, "utf8") : null),
 		});

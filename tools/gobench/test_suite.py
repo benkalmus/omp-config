@@ -59,6 +59,7 @@ class TestGoBenchSuite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / "candidate.diff").write_text("diff --git a/x.go b/x.go\n+committed\n")
+            (d / "uncommitted.diff").write_text("Binary files /dev/null and b/tools/astcheck/astcheck differ\n")
             self.assertIn("+committed", read_run_diff(d))
             (d / "working_tree.diff").write_text("diff --git a/x.go b/x.go\n+committed\n+uncommitted\n")
             self.assertIn("+uncommitted", read_run_diff(d))
