@@ -884,6 +884,16 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 			stops: false,
 		},
 		{
+			name: "eight structural headings with reasoning and code between",
+			text: `${Array.from(
+				{ length: THINKING_REPEAT_LIMIT },
+				(_, index) =>
+					`Options:\nReasoning ${index} about this option.\n\`\`\`go\nfunc option${index}() {}\n\`\`\``,
+			).join("\n")}\n`,
+			via: "delta",
+			stops: false,
+		},
+		{
 			name: "punctuation variants",
 			text: "Let me make the edit. Let me make the edit! Let me make the edit? Let me make the edit: Let me make the edit;\n",
 			via: "delta",

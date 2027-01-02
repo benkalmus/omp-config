@@ -903,7 +903,9 @@ function isThinkingFence(raw: string): boolean {
 
 function thinkingLineKey(raw: string): string | undefined {
 	const line = raw.trim();
-	if (line === "" || line.split(/\s+/).length > 8 || !/[A-Za-z]/.test(line)) return undefined;
+	const words = line.split(/\s+/);
+	if (line === "" || words.length > 8 || !/[A-Za-z]/.test(line)) return undefined;
+	if (words.length <= 3 && line.endsWith(":")) return undefined;
 	if (!isProseThinkingLine(line)) return undefined;
 	return line.toLowerCase();
 }
