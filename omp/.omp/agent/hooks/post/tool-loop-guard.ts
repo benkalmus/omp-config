@@ -9,10 +9,10 @@ export const ACTION_STREAK_LIMIT = 3;
 export const SEQUENCE_REPEAT_LIMIT = 3;
 export const SEQUENCE_MAX_LENGTH = 6;
 export const MAX_LOOP_RECOVERIES = 8;
-export const THINKING_LOOP_REPEAT_LIMIT = 4;
-export const THINKING_SENTENCE_REPEAT_LIMIT = 4;
+export const THINKING_LOOP_REPEAT_LIMIT = 5;
+export const THINKING_SENTENCE_REPEAT_LIMIT = 5;
 const THINKING_SENTENCE_WINDOW = 12;
-export const THINKING_PHRASE_REPEAT_LIMIT = 4;
+export const THINKING_PHRASE_REPEAT_LIMIT = 5;
 const THINKING_SENTENCE_MIN_WORDS = 3;
 const THINKING_PHRASE_MIN_WORDS = 3;
 const THINKING_PHRASE_MAX_WORDS = 8;
@@ -106,6 +106,7 @@ interface GuardState {
 	editedFiles: Set<string>;
 	thinkingStreamBuffer: string;
 	thinkingStreamRecent: string;
+	thinkingStreamInFence: boolean;
 	thinkingStreamCounts: Map<string, number>;
 	thinkingStreamSentenceWindow: string[];
 	thinkingStreamHasDelta: boolean;
@@ -178,6 +179,7 @@ export function createGuardState(modelId = ""): GuardState {
 		editedFiles: new Set(),
 		thinkingStreamBuffer: "",
 		thinkingStreamRecent: "",
+		thinkingStreamInFence: false,
 		thinkingStreamCounts: new Map(),
 		thinkingStreamSentenceWindow: [],
 		thinkingStreamHasDelta: false,
@@ -195,6 +197,7 @@ function resetReadStreak(state: GuardState): void {
 function resetThinkingStream(state: GuardState): void {
 	state.thinkingStreamBuffer = "";
 	state.thinkingStreamRecent = "";
+	state.thinkingStreamInFence = false;
 	state.thinkingStreamCounts.clear();
 	state.thinkingStreamSentenceWindow = [];
 	state.thinkingStreamHasDelta = false;
@@ -896,6 +899,10 @@ function isProseThinkingLine(line: string): boolean {
 	return true;
 }
 
+function isThinkingFence(raw: string): boolean {
+	return /^\s*(```|~~~)/.test(raw);
+}
+
 function thinkingLineKey(raw: string): string | undefined {
 	const line = raw.trim();
 	if (line === "" || line.split(/\s+/).length > 8 || !/[A-Za-z]/.test(line)) return undefined;
@@ -1010,8 +1017,14 @@ function detectThinkingLine(
 function repeatedThinking(content: unknown): ThinkingHit | undefined {
 	const lineCounts = new Map<string, number>();
 	const sentenceWindow: string[] = [];
+	let inFence = false;
 	for (const text of thinkingTexts(content)) {
 		for (const raw of text.split(/\r?\n/)) {
+			if (isThinkingFence(raw)) {
+				inFence = !inFence;
+				continue;
+			}
+			if (inFence) continue;
 			const hit = detectThinkingLine(raw, lineCounts, sentenceWindow);
 			if (hit !== undefined) return hit;
 		}
@@ -1032,6 +1045,11 @@ function feedThinkingDelta(state: GuardState, delta: string): ThinkingHit | unde
 	const complete = state.thinkingStreamBuffer.slice(0, lastNewline + 1);
 	state.thinkingStreamBuffer = state.thinkingStreamBuffer.slice(lastNewline + 1);
 	for (const raw of complete.split("\n")) {
+		if (isThinkingFence(raw)) {
+			state.thinkingStreamInFence = !state.thinkingStreamInFence;
+			continue;
+		}
+		if (state.thinkingStreamInFence) continue;
 		const hit = detectThinkingLine(raw, state.thinkingStreamCounts, state.thinkingStreamSentenceWindow);
 		if (hit !== undefined) return hit;
 	}
@@ -1045,7 +1063,7 @@ function finishThinkingStream(state: GuardState, content: string | undefined): T
 		return hit;
 	}
 	const hit =
-		state.thinkingStreamBuffer === ""
+		state.thinkingStreamBuffer === "" || state.thinkingStreamInFence
 			? undefined
 			: detectThinkingLine(state.thinkingStreamBuffer, state.thinkingStreamCounts, state.thinkingStreamSentenceWindow);
 	state.thinkingStreamBuffer = "";

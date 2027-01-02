@@ -937,6 +937,28 @@ test("streaming thinking catches a long sentence on separate lines", async () =>
 	assert.match(h.sent[0]!.content, /sentence/);
 });
 
+test("streaming thinking ignores four repeats below the limit", async () => {
+	const h = createHook("read the log");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const line = `${Array.from({ length: 4 }, () => "Let me read the log.").join("\n")}\n`;
+	await onUpdate(thinkingDelta(line), h.ctx);
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
+});
+
+test("streaming thinking ignores repeated code lines inside a fence", async () => {
+	const h = createHook("read the code");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const lines = Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "return task, nil").join("\n");
+	await onUpdate(thinkingDelta(`\`\`\`go\n${lines}\n\`\`\`\n`), h.ctx);
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
+});
+
 test("streaming thinking ignores repeated steps in a structured plan", async () => {
 	const h = createHook("read the plan");
 	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
