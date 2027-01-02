@@ -3147,6 +3147,7 @@ test("partial-commit-omitting-untracked-test-file-emits-standard-note-and-dirty-
 		);
 		// Dirty-stop auto-continue runs in interactive UI mode before any commit is recorded.
 		await onCall({ toolName: "edit", input: { input: "@@:open pkg/a.go\n" } }, uiCtx);
+		await onCall({ toolName: "write", input: { path: "pkg/a_test.go", content: "" } }, uiCtx);
 		const stopBeforeCommit = (await onStop({}, uiCtx)) as { continue?: boolean; additionalContext?: string };
 		assert.equal(stopBeforeCommit?.continue, true);
 		assert.match(stopBeforeCommit?.additionalContext ?? "", /pkg\/a_test\.go/);
@@ -3732,5 +3733,120 @@ test("catches-omitted-dirty-file-after-separate-git-add-and-commit-in-ui-and-hea
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	}
+});
+
+test("dirty-stop-ignores-parallel-user-wip-and-stops-cleanly-after-agent-commit", async () => {
+	for (const hasUI of [false, true]) {
+		// Setup
+		const dir = initRepo({
+			"go.mod": "module example.com/parallelwip\n\ngo 1.24\n",
+			"a.go": "package main\n\nfunc A() int { return 1 }\n",
+			"a_test.go": 'package main\n\nimport "testing"\n\nfunc TestA(t *testing.T) { if A() != 1 { t.Fatal() } }\n',
+			"b.go": "package main\n\nfunc B() int { return 1 }\n",
+		});
+		try {
+			const { pi, handlers } = makePi({
+				astcheck: () => ({ code: 0, stdout: JSON.stringify(astReport({ functions: [] })), stderr: "" }),
+			});
+			qualityGate(pi as never);
+			const ctx = { cwd: dir, hasUI, ui: { notify() {} } };
+			await handlers.get("session_start")!({}, ctx);
+
+			// Agent edits a.go via tool call; user edits b.go in parallel outside any tool call.
+			await handlers.get("tool_call")!({ toolName: "edit", input: { input: "@@:open a.go\n" } }, ctx);
+			writeRepoFile(dir, "a.go", "package main\n\nfunc A() int { return 2 }\n");
+			writeRepoFile(dir, "b.go", "package main\n\nfunc B() int { return 99 }\n");
+
+			// Action 1: pre-commit stop names ONLY agent's a.go, never user's b.go.
+			const preStop = (await handlers.get("session_stop")!({}, ctx)) as { continue?: boolean; additionalContext?: string };
+			assert.equal(preStop?.continue, true, `hasUI=${hasUI}: pre-commit dirty stop must fire`);
+			assert.match(preStop?.additionalContext ?? "", /a\.go/);
+			assert.doesNotMatch(preStop?.additionalContext ?? "", /b\.go/);
+
+			// Action 2: agent commits a.go while user's b.go stays dirty, then stops cleanly.
+			await handlers.get("tool_call")!({ toolName: "edit", input: { input: "@@:open a_test.go\n" } }, ctx);
+			writeRepoFile(dir, "a_test.go", 'package main\n\nimport "testing"\n\nfunc TestA(t *testing.T) { if A() != 2 { t.Fatal() } }\n');
+			gitRun(dir, ["add", "a.go", "a_test.go"]);
+			const commitCmd = 'git commit -m "feat: update A\n\nAllow-Test-Edit: updated TestA"';
+			assert.equal(await handlers.get("tool_call")!({ toolName: "bash", input: { command: commitCmd } }, ctx), undefined);
+			gitRun(dir, ["commit", "-m", "feat: update A\n\nAllow-Test-Edit: updated TestA"]);
+			await handlers.get("tool_result")!({ toolName: "bash", input: { command: commitCmd }, isError: false }, ctx);
+			const postStop = await handlers.get("session_stop")!({}, ctx);
+
+			// Assert: cleanCommits incremented, so session_stop does NOT nag agent to commit user's b.go.
+			assert.equal(postStop, undefined, `hasUI=${hasUI}: post-commit stop must return undefined when only user WIP remains`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("cross-package-dup-waiver-under-non-root-lca-invalidates-when-either-side-edits", () => {
+	// Setup
+	const dir = initRepo({
+		"svc/pkgA/a.go": "package pkga\n\nfunc RunA() int { return 1 }\n",
+		"svc/pkgB/b.go": "package pkgb\n\nfunc RunB() int { return 1 }\n",
+	});
+	try {
+		const reviewed = new Set<string>();
+		const crossFinding: RuleFinding = {
+			rule: "dup-code",
+			file: "svc/pkgA/a.go",
+			line: 3,
+			severity: "advisory",
+			source: "astcheck:dup-code:parallel-method",
+			symbol: "pair:RunA|RunB",
+			value: 1,
+			message: "parallel methods RunA and RunB (overlap=0.72)",
+			spanA: { file: "svc/pkgA/a.go", startLine: 3, endLine: 3 },
+			spanB: { file: "svc/pkgB/b.go", startLine: 3, endLine: 3 },
+		};
+
+		// Action 1: waive initial pair
+		const waived = maybeBlockAdvisoryReview(
+			"strict",
+			"refactor: keep pair\n\nAllow-Advisory: dup-code:pair:RunA|RunB distinct domains",
+			reviewed,
+			[],
+			[crossFinding],
+			{ hasUI: true, repoRoot: dir },
+		);
+		// Action 2: unchanged pair stays waived
+		const unchanged = maybeBlockAdvisoryReview("strict", "refactor: keep pair", reviewed, [], [crossFinding], {
+			hasUI: true,
+			repoRoot: dir,
+		});
+		// Action 3: editing side B invalidates waiver
+		writeRepoFile(dir, "svc/pkgB/b.go", "package pkgb\n\nfunc RunB() int { return 2 }\n");
+		const afterEditB = maybeBlockAdvisoryReview("strict", "refactor: keep pair", reviewed, [], [crossFinding], {
+			hasUI: true,
+			repoRoot: dir,
+		});
+		// Re-waive after side B edit, then edit side A
+		assert.equal(
+			maybeBlockAdvisoryReview(
+				"strict",
+				"refactor: keep pair\n\nAllow-Advisory: dup-code:pair:RunA|RunB distinct domains v2",
+				reviewed,
+				[],
+				[crossFinding],
+				{ hasUI: true, repoRoot: dir },
+			),
+			null,
+		);
+		writeRepoFile(dir, "svc/pkgA/a.go", "package pkga\n\nfunc RunA() int { return 2 }\n");
+		const afterEditA = maybeBlockAdvisoryReview("strict", "refactor: keep pair", reviewed, [], [crossFinding], {
+			hasUI: true,
+			repoRoot: dir,
+		});
+
+		// Assert
+		assert.equal(waived, null);
+		assert.equal(unchanged, null);
+		assert.match(afterEditB ?? "", /dup-code/, "editing spanB under non-root LCA must invalidate waiver");
+		assert.match(afterEditA ?? "", /dup-code/, "editing spanA under non-root LCA must invalidate waiver");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

@@ -1337,7 +1337,21 @@ async function collectCrossPackageGoDupFindings(
 	const advFinding = buildCrossAdvisoryFinding(lca, amber, cfg);
 	if (advFinding) findings.push(advFinding);
 	findings.push(...scopeNotes);
-	return { findings, advisoryRules: amber };
+	return { findings, advisoryRules: prefixCrossDupFindings(lca, amber) };
+}
+
+function prefixLcaFile(lca: string, file: string): string {
+	return lca === "." || file.startsWith(`${lca}/`) ? file : `${lca}/${file}`;
+}
+
+function prefixCrossDupFindings(lca: string, items: RuleFinding[]): RuleFinding[] {
+	if (lca === ".") return items;
+	return items.map(f => ({
+		...f,
+		file: prefixLcaFile(lca, f.file),
+		spanA: f.spanA ? { ...f.spanA, file: prefixLcaFile(lca, f.spanA.file) } : undefined,
+		spanB: f.spanB ? { ...f.spanB, file: prefixLcaFile(lca, f.spanB.file) } : undefined,
+	}));
 }
 
 function crossDupCommandForAdapter(adapterId: string): { cmd: string; prefixArgs: string[] } | null {
@@ -1450,7 +1464,7 @@ async function evaluateOneNonGoCrossDup(
 	}
 	const adv = buildCrossAdvisoryFinding(lca, amber, cfg);
 	if (adv) findings.push(adv);
-	return { findings, advisoryRules: amber };
+	return { findings, advisoryRules: prefixCrossDupFindings(lca, amber) };
 }
 
 async function collectNonGoCrossUnitDupFindings(
@@ -1542,9 +1556,10 @@ function isItemWaived(
 	return waivers.some(w => w.rule === rule && w.symbol !== "*" && symbol.includes(w.symbol));
 }
 
-function advisoryWaiverKey(item: { key: string; relPath?: string }, repoRoot?: string): string {
-	if (!repoRoot || !item.relPath) return item.key;
-	return `${item.key}#${hashDirtyFileState(repoRoot, item.relPath)}`;
+function advisoryWaiverKey(item: { key: string; relPaths?: string[] }, repoRoot?: string): string {
+	if (!repoRoot || !item.relPaths?.length) return item.key;
+	const hashes = item.relPaths.map(p => hashDirtyFileState(repoRoot, p)).join(",");
+	return `${item.key}#${hashes}`;
 }
 
 export function maybeBlockAdvisoryReview(
@@ -2108,6 +2123,7 @@ const IMPERATIVE_SUB_COMMIT_RE =
 
 interface DirtyExitState {
 	initialDirtyByRepo: Map<string, Map<string, string>>;
+	agentEditedPaths: Set<string>;
 	continuations: number;
 	noToolStreak: number;
 	commitBlockedOrPaused: boolean;
@@ -2210,6 +2226,7 @@ class PendingCommitCheck {
 		}
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
+		dirtyState.cleanCommits += 1;
 		const note = `${GATE_TAG} Note: uncommitted changes remain in ${omitted.length} code file(s) after commit on HEAD (${afterSha.slice(0, 10)}): ${preview} (keep separate if this is an intentional multi-commit split).`;
 		return this.withAdvisory(note);
 	}
@@ -2295,6 +2312,22 @@ function extractRawToolPath(toolName: string, obj: Record<string, unknown>): str
 	return "";
 }
 
+async function recordAgentEditedTarget(
+	pi: ExtensionAPI,
+	cwd: string | undefined,
+	rawPath: string,
+	cwdRepo: string | null,
+	dirtyState: DirtyExitState,
+): Promise<void> {
+	if (!rawPath) return;
+	const absTarget = resolve(cwd ?? ".", rawPath);
+	const targetDir = dirname(absTarget);
+	const targetRepo = targetDir !== cwd ? await ensureInitialDirtyBaseline(pi, targetDir, dirtyState) : cwdRepo;
+	if (!targetRepo) return;
+	const rel = relative(targetRepo, canonicalize(absTarget)).replace(/\\/g, "/");
+	if (rel && !rel.startsWith("..")) dirtyState.agentEditedPaths.add(rel);
+}
+
 async function recordDirtyToolCall(
 	pi: ExtensionAPI,
 	toolName: string,
@@ -2306,12 +2339,9 @@ async function recordDirtyToolCall(
 	if (toolName !== "edit" && toolName !== "write") return;
 	dirtyState.sessionEdited = true;
 	dirtyState.advisoryPausePending = false;
-	await ensureInitialDirtyBaseline(pi, ctx.cwd, dirtyState);
+	const cwdRepo = await ensureInitialDirtyBaseline(pi, ctx.cwd, dirtyState);
 	const rawPath = input && typeof input === "object" ? extractRawToolPath(toolName, input as Record<string, unknown>) : "";
-	const targetDir = rawPath ? dirname(resolve(ctx.cwd ?? ".", rawPath)) : undefined;
-	if (targetDir && targetDir !== ctx.cwd) {
-		await ensureInitialDirtyBaseline(pi, targetDir, dirtyState);
-	}
+	await recordAgentEditedTarget(pi, ctx.cwd, rawPath, cwdRepo, dirtyState);
 }
 
 function collectPromptTexts(
@@ -2370,7 +2400,12 @@ async function listNewlyDirtyCodePaths(
 	const initial = dirtyState.initialDirtyByRepo.get(repoRoot);
 	if (!initial) return [];
 	const current = await listDirtyCodePaths(pi, repoRoot);
-	return current ? current.filter(rel => !isUnchangedInitialDirty(repoRoot, rel, initial)) : [];
+	if (!current) return [];
+	return current.filter(
+		rel =>
+			!isUnchangedInitialDirty(repoRoot, rel, initial) &&
+			(dirtyState.agentEditedPaths.size === 0 || dirtyState.agentEditedPaths.has(rel)),
+	);
 }
 
 function formatDirtyStopGuidance(dirtyState: DirtyExitState): { summary: string; nextStep: string } {
@@ -2384,12 +2419,12 @@ function formatDirtyStopGuidance(dirtyState: DirtyExitState): { summary: string;
 	if (dirtyState.lastBlockHard) {
 		return {
 			summary: "after an incomplete commit attempt",
-			nextStep: "Your last commit hit HARD BLOCKERS — do NOT re-run git commit or commit.draft() on unchanged files. Edit the production files now to resolve every blocking finding reported above, run fast scoped tests, and commit before ending this headless session.",
+			nextStep: "Your last commit hit HARD BLOCKERS — do NOT re-run git commit or commit.draft() on unchanged files. Edit the production files now to resolve every blocking finding reported above, run fast scoped tests, and commit before ending this session.",
 		};
 	}
 	return {
 		summary: "after an incomplete commit attempt",
-		nextStep: "Address any valid pause item above or re-run your commit command now (including any required Allow-*/No-Tests trailer), then verify a clean tree before ending this headless session.",
+		nextStep: "Address any valid pause item above or re-run your commit command now (including any required Allow-*/No-Tests trailer), then verify a clean tree before ending this session.",
 	};
 }
 
@@ -2497,6 +2532,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 	const sessionBaseByRepo = new Map<string, string>();
 	const dirtyState: DirtyExitState = {
 		initialDirtyByRepo: new Map(),
+		agentEditedPaths: new Set(),
 		continuations: 0,
 		noToolStreak: 0,
 		commitBlockedOrPaused: false,
@@ -2540,6 +2576,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		sessionBaseByRepo.clear();
 		planTracker.clear();
 		dirtyState.initialDirtyByRepo.clear();
+		dirtyState.agentEditedPaths.clear();
 		dirtyState.continuations = 0;
 		dirtyState.noToolStreak = 0;
 		dirtyState.commitBlockedOrPaused = false;

@@ -162,7 +162,7 @@ export interface ScoredAdvisoryItem {
 	key: string;
 	score: number;
 	line: string;
-	relPath?: string;
+	relPaths?: string[];
 }
 
 export interface FileBudgetStat {
@@ -1377,6 +1377,19 @@ function collectAdvisoryRules(
 	return entries;
 }
 
+function prefixPkgPath(pkg: string | undefined, file: string): string {
+	if (!pkg || pkg === "." || file.startsWith(`${pkg}/`)) return file;
+	return `${pkg}/${file}`;
+}
+
+function collectAdvisoryRelPaths(pkg: string | undefined, item: RuleFinding): string[] {
+	const paths = new Set<string>();
+	if (item.file) paths.add(prefixPkgPath(pkg, item.file));
+	if (item.spanA?.file) paths.add(prefixPkgPath(pkg, item.spanA.file));
+	if (item.spanB?.file) paths.add(prefixPkgPath(pkg, item.spanB.file));
+	return [...paths].sort();
+}
+
 export function extractHighConfidenceAdvisories(
 	reportsOrFindings: RuleFinding[] | Array<{ pkg: string; diff: QualityDelta }>,
 	minScore = 80,
@@ -1390,12 +1403,12 @@ export function extractHighConfidenceAdvisories(
 		if (seen.has(key)) continue;
 		seen.add(key);
 		const prefix = pkg ? `[${pkg}] ` : "";
-		const relPath = pkg && pkg !== "." && !item.file.startsWith(`${pkg}/`) ? `${pkg}/${item.file}` : item.file;
+		const relPaths = collectAdvisoryRelPaths(pkg, item);
 		out.push({
 			key,
 			score,
 			line: `  - ${prefix}${item.file}:${item.line} [${score}%] ${item.rule}: ${item.message}`,
-			relPath,
+			relPaths,
 		});
 	}
 	return out.sort((a, b) => b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
