@@ -1,0 +1,8 @@
+The loop guard fired on my thinking. I need to act. I have the full worst_case suite understood. Let me write the worst-case driver porting all 6 scenarios. I'll write cmd/e2e-worstcase/main.go now.
+
+The 6 scenarios:
+1. tool_call_interrupt: cluster(transcripts=[TASK_PROMPT, TASK_PROMPT, CAPITAL_QUESTION], env BG_INTERRUPT=1). connect. send QA_CLIP. wait task. wait first audio. count replies before. send QA_CLIP. wait replies. assert task_id + replies>before + fired "topic=omp.task".
+2. ambiguous_noise: transcripts=[story]*2, env BG. send QA_CLIP. wait first audio. send mixed_ack_noise.wav. wait first audio (continued). assert continued>mixed_end + fired "conversation_item role=user".
+3. guest_interrupts: transcripts=[CAPITAL]*2, env BG. send QA_CLIP. wait first audio. count before. send guest_question.wav. wait replies. assert "speaker labels=" in log + replies>before.
+4. emotion: fixed_transcript="I am so frustrated...", env EMOTION=1,BG=1. send para_urgent.wav. wait first audio. assert "emotion tagged label=" in log.
+5.

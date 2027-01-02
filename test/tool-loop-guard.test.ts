@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import toolLoopGuard, {
 	ACTION_STREAK_LIMIT,
@@ -69,6 +70,10 @@ interface HookResult {
 }
 
 type Handler = (event: unknown, ctx: TestContext) => Promise<unknown> | unknown;
+
+function thinkingFixture(name: string): string {
+	return readFileSync(new URL(`./fixtures/thinking-loops/${name}`, import.meta.url), "utf8");
+}
 
 interface ThinkingLogHarness {
 	entries: Array<{ customType: string; data: unknown }>;
@@ -823,6 +828,28 @@ test("recovery message names the repeated call and requires a next action", asyn
 
 test("thinking loop detection covers repeats, controls, and fallbacks", async () => {
 	const cases = [
+		{
+			name: "real filler loop from session",
+			text: thinkingFixture("real-filler.txt"),
+			via: "delta",
+			stops: true,
+			kind: "line",
+			stage: "streaming",
+		},
+		{
+			name: "real structured plan from session",
+			text: thinkingFixture("real-structured-plan.txt"),
+			via: "delta",
+			stops: false,
+		},
+		{
+			name: "real missed filler fixture",
+			text: thinkingFixture("real-missed.txt"),
+			via: "delta",
+			stops: true,
+			kind: "line",
+			stage: "streaming",
+		},
 		{
 			name: "line loop with reasoning and code between",
 			text: interleavedThinking("Let me update suiteEnv."),
