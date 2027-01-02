@@ -1,7 +1,10 @@
+import argparse
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -9,8 +12,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from tools.gobench.suite import (
     aggregate_swapped_verdict,
+    cmd_compare,
+    compare_pair,
     objective_facts_for_judge,
     read_run_diff,
+    run_timed_out,
 )
 
 
@@ -56,6 +62,62 @@ class TestGoBenchSuite(unittest.TestCase):
             self.assertIn("+committed", read_run_diff(d))
             (d / "working_tree.diff").write_text("diff --git a/x.go b/x.go\n+committed\n+uncommitted\n")
             self.assertIn("+uncommitted", read_run_diff(d))
+
+    def test_cmd_compare_excludes_timed_out_pairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = root / "spec.md"
+            spec.write_text("# Spec\n", encoding="utf-8")
+            cfg_path = root / "cfg.json"
+            cfg_path.write_text(json.dumps({"tasks": {"t1": {"spec": str(spec)}, "t2": {"spec": str(spec)}}}), encoding="utf-8")
+            for tid, fr_exit in (("t1", 0), ("t2", 124)):
+                for arm, exit_code in (("haiku", 0), ("opus", fr_exit)):
+                    rdir = root / "runs" / "cand" / arm / tid / "r1"
+                    rdir.mkdir(parents=True)
+                    (rdir / "candidate.diff").write_text("diff --git a/a.go b/a.go\n+ok\n", encoding="utf-8")
+                    (rdir / "result.json").write_text(
+                        json.dumps({"run_key": f"cand__{arm}__{tid}__r1", "det": {"complete": exit_code == 0, "exit_code": exit_code, "gates": {}}}),
+                        encoding="utf-8",
+                    )
+            out_path = root / "ab.json"
+            args = argparse.Namespace(
+                config=str(cfg_path),
+                mid_root=str(root),
+                mid="cand",
+                mid_arm="haiku",
+                frontier_root=str(root),
+                frontier="cand",
+                frontier_arm="opus",
+                tasks="t1,t2",
+                judge_model="m",
+                judge_thinking="high",
+                judge_samples=2,
+                out=str(out_path),
+            )
+            with mock.patch("tools.gobench.suite._invoke_blinded_ab", return_value={"winner": "TIE", "a_gaps": [], "b_gaps": []}) as mocked:
+                cmd_compare(args)
+            report = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual([c["task_id"] for c in report["comparisons"]], ["t1"])
+            self.assertEqual(len(report["excluded_pairs"]), 1)
+            self.assertEqual(report["excluded_pairs"][0]["task_id"], "t2")
+            self.assertEqual(report["excluded_pairs"][0]["reason"], "timeout_excluded")
+            self.assertTrue(report["excluded_pairs"][0]["frontier_timed_out"])
+            self.assertEqual(mocked.call_count, 4)
+
+    def test_compare_pair_multi_sample_consensus_and_timeout_helper(self):
+        self.assertTrue(run_timed_out({"det": {"exit_code": 124}}))
+        self.assertTrue(run_timed_out({"det": {"complete": False}, "wall_s": 605, "max_time": 600}))
+        self.assertFalse(run_timed_out({"det": {"complete": True, "exit_code": 0}, "wall_s": 400, "max_time": 600}))
+        replies = [
+            {"winner": "A", "a_gaps": [], "b_gaps": ["g1"]},
+            {"winner": "B", "a_gaps": ["g2"], "b_gaps": []},
+            {"winner": "A", "a_gaps": [], "b_gaps": []},
+            {"winner": "TIE", "a_gaps": [], "b_gaps": []},
+        ]
+        with mock.patch("tools.gobench.suite._invoke_blinded_ab", side_effect=replies):
+            res = compare_pair("t1", "spec", ("d1", {}), ("d2", {}), judge_samples=2)
+        self.assertEqual(res["verdict"], "MID_WIN")
+        self.assertEqual(res["sample_verdicts"], ["MID_WIN", "MID_WIN"])
 
 
 if __name__ == "__main__":

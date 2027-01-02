@@ -366,6 +366,38 @@ def score_single_diff(
     return _aggregate_rubric_samples(valid_samples)
 
 
+def run_timed_out(res: dict[str, Any]) -> bool:
+    """Return True when a benchmark run was truncated by an agent or scorer timeout."""
+    det = res.get("det") or {}
+    if det.get("exit_code") == 124 or det.get("scorer_timeout") or res.get("timed_out"):
+        return True
+    max_time = res.get("max_time")
+    wall_s = res.get("wall_s")
+    return bool(not det.get("complete") and max_time and wall_s and float(wall_s) >= float(max_time))
+
+
+def _consensus_verdict(verdicts: list[str]) -> str:
+    valid = [v for v in verdicts if v != "ERROR"]
+    if not valid:
+        return "ERROR"
+    mid_wins = valid.count("MID_WIN")
+    fr_wins = valid.count("FRONTIER_WIN")
+    half = len(valid) / 2.0
+    if mid_wins > fr_wins and mid_wins >= half:
+        return "MID_WIN"
+    if fr_wins > mid_wins and fr_wins >= half:
+        return "FRONTIER_WIN"
+    return "TIE"
+
+
+def _merge_pass_gaps(passes: list[tuple[dict[str, Any], dict[str, Any]]], first_key: str, second_key: str) -> list[str]:
+    merged: list[str] = []
+    for p1, p2 in passes:
+        merged.extend(p1.get(first_key) or [])
+        merged.extend(p2.get(second_key) or [])
+    return list(dict.fromkeys(merged))
+
+
 def compare_pair(
     task_id: str,
     spec_text: str,
@@ -373,25 +405,32 @@ def compare_pair(
     frontier_pair: tuple[str, dict[str, Any]],
     judge_model: str = DEFAULT_JUDGE_MODEL,
     judge_thinking: str = DEFAULT_JUDGE_THINKING,
+    judge_samples: int = 1,
 ) -> dict[str, Any]:
     """Run position-swapped blinded A/B comparison between mid-tier and frontier (diff, det) pairs."""
     pair_mid = (mid_pair[0], objective_facts_for_judge(mid_pair[1]))
     pair_fr = (frontier_pair[0], objective_facts_for_judge(frontier_pair[1]))
     judge_cfg = (judge_model, judge_thinking)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
-        f1 = ex.submit(_invoke_blinded_ab, task_id, spec_text, pair_mid, pair_fr, judge_cfg)
-        f2 = ex.submit(_invoke_blinded_ab, task_id, spec_text, pair_fr, pair_mid, judge_cfg)
-        p1, p2 = f1.result(), f2.result()
-    verdict = aggregate_swapped_verdict(p1.get("winner"), p2.get("winner"))
-    mid_gaps = list(dict.fromkeys((p1.get("a_gaps") or []) + (p2.get("b_gaps") or [])))
-    frontier_gaps = list(dict.fromkeys((p1.get("b_gaps") or []) + (p2.get("a_gaps") or [])))
+    samples = max(1, int(judge_samples))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, 2 * samples)) as ex:
+        futs = [
+            (
+                ex.submit(_invoke_blinded_ab, task_id, spec_text, pair_mid, pair_fr, judge_cfg),
+                ex.submit(_invoke_blinded_ab, task_id, spec_text, pair_fr, pair_mid, judge_cfg),
+            )
+            for _ in range(samples)
+        ]
+        passes = [(f1.result(), f2.result()) for f1, f2 in futs]
+    sample_verdicts = [aggregate_swapped_verdict(p1.get("winner"), p2.get("winner")) for p1, p2 in passes]
+    p1, p2 = passes[0]
     return {
         "task_id": task_id,
-        "verdict": verdict,
+        "verdict": _consensus_verdict(sample_verdicts),
+        "sample_verdicts": sample_verdicts,
         "pass1_mid_as_A": p1,
         "pass2_frontier_as_A": p2,
-        "mid_gaps": mid_gaps,
-        "frontier_gaps": frontier_gaps,
+        "mid_gaps": _merge_pass_gaps(passes, "a_gaps", "b_gaps"),
+        "frontier_gaps": _merge_pass_gaps(passes, "b_gaps", "a_gaps"),
     }
 
 
@@ -667,22 +706,47 @@ def _locate_median_run_dir(root: Path, cand: str, arm: str | None, task_id: str)
     return root / "runs" / cand / task_id
 
 
-def cmd_compare(args: argparse.Namespace) -> None:
-    cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+def _load_compare_inputs(
+    cfg: dict[str, Any],
+    args: argparse.Namespace,
+    selected_tasks: list[str],
+) -> tuple[list[tuple[str, str, Path, dict[str, Any], Path, dict[str, Any]]], list[dict[str, Any]]]:
     mid_root = Path(args.mid_root)
     fr_root = Path(args.frontier_root)
+    ready: list[tuple[str, str, Path, dict[str, Any], Path, dict[str, Any]]] = []
+    excluded: list[dict[str, Any]] = []
+    for task_id in selected_tasks:
+        spec_text = Path(cfg["tasks"][task_id]["spec"]).read_text(encoding="utf-8")
+        mid_dir = _locate_median_run_dir(mid_root, args.mid, args.mid_arm, task_id)
+        fr_dir = _locate_median_run_dir(fr_root, args.frontier, args.frontier_arm, task_id)
+        mid_res = json.loads((mid_dir / "result.json").read_text(encoding="utf-8"))
+        fr_res = json.loads((fr_dir / "result.json").read_text(encoding="utf-8"))
+        mid_to = run_timed_out(mid_res)
+        fr_to = run_timed_out(fr_res)
+        if mid_to or fr_to:
+            excluded.append({
+                "task_id": task_id,
+                "reason": "timeout_excluded",
+                "mid_timed_out": mid_to,
+                "frontier_timed_out": fr_to,
+                "cand_run": mid_res.get("run_key"),
+                "opus_run": fr_res.get("run_key"),
+            })
+            continue
+        ready.append((task_id, spec_text, mid_dir, mid_res, fr_dir, fr_res))
+    return ready, excluded
+
+
+def cmd_compare(args: argparse.Namespace) -> None:
+    cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     selected_tasks = [t.strip() for t in args.tasks.split(",") if t.strip()] if args.tasks else list(cfg["tasks"].keys())
+    ready, excluded = _load_compare_inputs(cfg, args, selected_tasks)
+    judge_samples = max(1, int(getattr(args, "judge_samples", 1)))
 
     comparisons: list[dict[str, Any]] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(selected_tasks))) as ex:
-        futs = {}
-        for task_id in selected_tasks:
-            spec_text = Path(cfg["tasks"][task_id]["spec"]).read_text(encoding="utf-8")
-            mid_dir = _locate_median_run_dir(mid_root, args.mid, args.mid_arm, task_id)
-            fr_dir = _locate_median_run_dir(fr_root, args.frontier, args.frontier_arm, task_id)
-            mid_res = json.loads((mid_dir / "result.json").read_text(encoding="utf-8"))
-            fr_res = json.loads((fr_dir / "result.json").read_text(encoding="utf-8"))
-            fut = ex.submit(
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(ready))) as ex:
+        futs = {
+            ex.submit(
                 compare_pair,
                 task_id,
                 spec_text,
@@ -690,8 +754,10 @@ def cmd_compare(args: argparse.Namespace) -> None:
                 (read_run_diff(fr_dir), fr_res["det"]),
                 args.judge_model,
                 args.judge_thinking,
-            )
-            futs[fut] = (mid_res.get("run_key"), fr_res.get("run_key"))
+                judge_samples,
+            ): (mid_res.get("run_key"), fr_res.get("run_key"))
+            for task_id, spec_text, mid_dir, mid_res, fr_dir, fr_res in ready
+        }
         for fut in concurrent.futures.as_completed(futs):
             comp = fut.result()
             cand_rk, fr_rk = futs[fut]
@@ -707,7 +773,9 @@ def cmd_compare(args: argparse.Namespace) -> None:
         "frontier_arm": args.frontier_arm,
         "judge_model": args.judge_model,
         "judge_thinking": args.judge_thinking,
+        "judge_samples": judge_samples,
         "comparisons": comparisons,
+        "excluded_pairs": excluded,
     }
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -746,6 +814,7 @@ def main() -> None:
     c.add_argument("--tasks", default=None)
     c.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
     c.add_argument("--judge-thinking", default=DEFAULT_JUDGE_THINKING)
+    c.add_argument("--judge-samples", type=int, default=1)
     c.add_argument("--out", default=None)
     c.set_defaults(func=cmd_compare)
 
