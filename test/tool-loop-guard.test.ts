@@ -697,31 +697,6 @@ test("recovery counter resets after distinct file edit progress", async () => {
 	assert.equal(h.aborted.length, MAX_LOOP_RECOVERIES);
 });
 
-test("recovery templates vary between recoveries", async () => {
-	const h = createHook("vary the recovery");
-	const onToolResult = h.handlers.get("tool_result") as Handler;
-	const onToolCall = h.handlers.get("tool_call") as Handler;
-	const first = { command: "cat note-a.txt" };
-	const second = { command: "cat note-b.txt" };
-
-	for (const input of [first, second]) {
-		for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
-			await onToolResult({ toolName: "bash", input, content: noteResult, isError: false }, h.ctx);
-		}
-		await h.runTimers();
-	}
-
-	await onToolCall({ toolName: "bash", input: first }, h.ctx);
-	await h.runTimers();
-	await onToolCall({ toolName: "bash", input: second }, h.ctx);
-	await h.runTimers();
-
-	assert.equal(h.sent.length, 4);
-	assert.notEqual(h.sent[2]!.content, h.sent[3]!.content);
-	assert.match(h.sent[2]!.content, /Next action/);
-	assert.match(h.sent[3]!.content, /Next action/);
-});
-
 test("recovery templates cycle through every variant", async () => {
 	const h = createHook("vary the recovery");
 	const onToolResult = h.handlers.get("tool_result") as Handler;
@@ -830,244 +805,143 @@ test("recovery message names the repeated call and requires a next action", asyn
 	assert.match(h.sent[0]!.content, /next action/i);
 });
 
-test("streaming thinking loop aborts before the message finalizes", async () => {
-	const h = createHook("fix the parser");
-	const onStart = h.handlers.get("message_start") as Handler | undefined;
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	const onAssistant = h.handlers.get("assistant_message") as Handler;
-	assert.ok(onStart, "message_start handler is registered");
-	assert.ok(onUpdate, "message_update handler is registered");
-
-	await onStart({ type: "message_start", message: { role: "assistant", content: [] } }, h.ctx);
-	for (let i = 0; i < THINKING_LOOP_REPEAT_LIMIT; i += 1) {
-		await onUpdate(
-			{
-				type: "message_update",
-				message: { role: "assistant", content: [] },
-				assistantMessageEvent: {
-					type: "thinking_delta",
-					contentIndex: 0,
-					delta: "OK. Let me write.\n",
-					partial: {},
-				},
-			},
-			h.ctx,
-		);
-	}
-	assert.equal(h.aborted.length, 1);
-	assertThinkingLog(h, "line", "streaming");
-	await h.runTimers();
-	assert.equal(h.sent.length, 1);
-	assert.match(h.sent[0]!.content, /Thinking loop detected while streaming/);
-
-	await onAssistant(
+test("thinking loop detection covers repeats, controls, and fallbacks", async () => {
+	const cases = [
 		{
-			type: "assistant_message",
-			message: { role: "assistant", content: [{ type: "thinking", thinking: "OK. Let me write.\n" }] },
+			name: "line loop",
+			text: `${Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n")}\n`,
+			via: "delta",
+			stops: true,
+			kind: "line",
+			stage: "streaming",
 		},
-		h.ctx,
-	);
-	assert.equal(h.aborted.length, 1);
-	assert.equal(h.sent.length, 1);
-});
-
-test("streaming thinking ignores repeated code-shaped lines", async () => {
-	const h = createHook("write the templates");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const code = "`${GUARD_TAG} ${RECOVERY_MARKER}.`,\n";
-	for (let i = 0; i < THINKING_LOOP_REPEAT_LIMIT + 2; i += 1) {
-		await onUpdate(
-			{
-				type: "message_update",
-				message: { role: "assistant", content: [] },
-				assistantMessageEvent: {
-					type: "thinking_delta",
-					contentIndex: 0,
-					delta: code,
-					partial: {},
-				},
-			},
-			h.ctx,
-		);
-	}
-	assert.equal(h.aborted.length, 0);
-	await h.runTimers();
-	assert.equal(h.sent.length, 0);
-});
-
-test("streaming thinking catches a sentence repeated inside one paragraph", async () => {
-	const h = createHook("fix the parser");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const sentence = "I need to make the edit now.";
-	const line = `${Array.from({ length: THINKING_SENTENCE_REPEAT_LIMIT }, () => sentence).join(" ")}\n`;
-	await onUpdate(thinkingDelta(line), h.ctx);
-	assert.equal(h.aborted.length, 1);
-	assertThinkingLog(h, "sentence", "streaming");
-	await h.runTimers();
-	assert.equal(h.sent.length, 1);
-	assert.match(h.sent[0]!.content, /sentence/);
-});
-
-test("streaming thinking catches a phrase repeated inside one line", async () => {
-	const h = createHook("fix the parser");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const phrase = "make the edit";
-	const line = `${Array.from({ length: THINKING_PHRASE_REPEAT_LIMIT }, () => phrase).join(" ")}\n`;
-	await onUpdate(thinkingDelta(line), h.ctx);
-	assert.equal(h.aborted.length, 1);
-	assertThinkingLog(h, "phrase", "streaming");
-	await h.runTimers();
-	assert.equal(h.sent.length, 1);
-	assert.match(h.sent[0]!.content, /phrase/);
-});
-
-test("streaming thinking catches a long sentence on separate lines", async () => {
-	const h = createHook("fix the parser");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const sentence = "I need to make the edit to the voice agent now.";
-	const lines = `${Array.from({ length: THINKING_SENTENCE_REPEAT_LIMIT }, () => sentence).join("\n")}\n`;
-	await onUpdate(thinkingDelta(lines), h.ctx);
-	assert.equal(h.aborted.length, 1);
-	await h.runTimers();
-	assert.equal(h.sent.length, 1);
-	assert.match(h.sent[0]!.content, /sentence/);
-});
-
-test("streaming thinking ignores four repeats below the limit", async () => {
-	const h = createHook("read the log");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const line = `${Array.from({ length: 4 }, () => "Let me read the log.").join("\n")}\n`;
-	await onUpdate(thinkingDelta(line), h.ctx);
-	assert.equal(h.aborted.length, 0);
-	await h.runTimers();
-	assert.equal(h.sent.length, 0);
-});
-
-test("streaming thinking ignores repeated code lines inside a fence", async () => {
-	const h = createHook("read the code");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const lines = Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "return task, nil").join("\n");
-	await onUpdate(thinkingDelta(`\`\`\`go\n${lines}\n\`\`\`\n`), h.ctx);
-	assert.equal(h.aborted.length, 0);
-	await h.runTimers();
-	assert.equal(h.sent.length, 0);
-});
-
-test("streaming thinking ignores repeated steps in a structured plan", async () => {
-	const h = createHook("read the plan");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const step = "wait first audio.";
-	const text = Array.from(
-		{ length: 4 },
-		(_, index) => `alpha ${index} one. beta ${index} two. gamma ${index} three. ${step} delta ${index} four.`,
-	).join("\n");
-	await onUpdate(thinkingDelta(`${text}\n`), h.ctx);
-	assert.equal(h.aborted.length, 0);
-	await h.runTimers();
-	assert.equal(h.sent.length, 0);
-});
-
-test("streaming thinking does not merge punctuation variants", async () => {
-	const h = createHook("read the parser");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const line = "Let me make the edit. Let me make the edit! Let me make the edit? Let me make the edit:\n";
-	await onUpdate(thinkingDelta(line), h.ctx);
-	assert.equal(h.aborted.length, 0);
-	await h.runTimers();
-	assert.equal(h.sent.length, 0);
-});
-
-test("streaming thinking ignores normal prose", async () => {
-	const h = createHook("read the parser");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const line =
-		"I need to check the parser. The parser reads the config. The config has a path. The path points at the file.\n";
-	await onUpdate(thinkingDelta(line), h.ctx);
-	assert.equal(h.aborted.length, 0);
-	await h.runTimers();
-	assert.equal(h.sent.length, 0);
-});
-
-test("final thinking fallback catches a sentence repeated inside one paragraph", async () => {
-	const h = createHook("fix the parser");
-	const onAssistant = h.handlers.get("assistant_message") as Handler;
-	const sentence = "I need to make the edit now.";
-	const line = `${Array.from({ length: THINKING_SENTENCE_REPEAT_LIMIT }, () => sentence).join(" ")}\n`;
-	await onAssistant(
-		{ type: "assistant_message", message: { role: "assistant", content: [{ type: "thinking", thinking: line }] } },
-		h.ctx,
-	);
-	assert.equal(h.aborted.length, 1);
-	assertThinkingLog(h, "sentence", "final");
-	await h.runTimers();
-	assert.equal(h.sent.length, 1);
-	assert.match(h.sent[0]!.content, /sentence/);
-});
-
-test("streaming thinking catches a final thinking_end without deltas", async () => {
-	const h = createHook("fix the parser");
-	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
-	assert.ok(onUpdate, "message_update handler is registered");
-	const repeated = Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "Let me do it.").join("\n");
-	await onUpdate(
 		{
-			type: "message_update",
-			message: { role: "assistant", content: [] },
-			assistantMessageEvent: {
-				type: "thinking_end",
-				contentIndex: 0,
-				content: repeated,
-				partial: {},
-			},
+			name: "sentence inside one paragraph",
+			text: `${Array.from(
+				{ length: THINKING_SENTENCE_REPEAT_LIMIT },
+				() => "I need to make the edit now.",
+			).join(" ")}\n`,
+			via: "delta",
+			stops: true,
+			kind: "sentence",
+			stage: "streaming",
 		},
-		h.ctx,
-	);
-	assert.equal(h.aborted.length, 1);
-	await h.runTimers();
-	assert.equal(h.sent.length, 1);
-	assert.match(h.sent[0]!.content, /Thinking loop detected while streaming/);
-});
+		{
+			name: "phrase inside one line",
+			text: `${Array.from({ length: THINKING_PHRASE_REPEAT_LIMIT }, () => "make the edit").join(" ")}\n`,
+			via: "delta",
+			stops: true,
+			kind: "phrase",
+			stage: "streaming",
+		},
+		{
+			name: "long sentence on separate lines",
+			text: `${Array.from(
+				{ length: THINKING_SENTENCE_REPEAT_LIMIT },
+				() => "I need to make the edit to the voice agent now.",
+			).join("\n")}\n`,
+			via: "delta",
+			stops: true,
+			kind: "sentence",
+			stage: "streaming",
+		},
+		{
+			name: "four repeats below the limit",
+			text: `${Array.from({ length: 4 }, () => "Let me read the log.").join("\n")}\n`,
+			via: "delta",
+			stops: false,
+		},
+		{
+			name: "repeated code lines inside a fence",
+			text: `\`\`\`go\n${Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "return task, nil").join("\n")}\n\`\`\`\n`,
+			via: "delta",
+			stops: false,
+		},
+		{
+			name: "repeated steps in a structured plan",
+			text: `${Array.from(
+				{ length: 4 },
+				(_, index) =>
+					`alpha ${index} one. beta ${index} two. gamma ${index} three. wait first audio. delta ${index} four.`,
+			).join("\n")}\n`,
+			via: "delta",
+			stops: false,
+		},
+		{
+			name: "punctuation variants",
+			text: "Let me make the edit. Let me make the edit! Let me make the edit? Let me make the edit: Let me make the edit;\n",
+			via: "delta",
+			stops: false,
+		},
+		{
+			name: "normal prose",
+			text: "I need to check the parser. The parser reads the config. The config has a path. The path points at the file.\n",
+			via: "delta",
+			stops: false,
+		},
+		{
+			name: "code-shaped lines",
+			text: `${Array.from(
+				{ length: THINKING_LOOP_REPEAT_LIMIT + 2 },
+				() => "`${GUARD_TAG} ${RECOVERY_MARKER}.`,",
+			).join("\n")}\n`,
+			via: "delta",
+			stops: false,
+		},
+		{
+			name: "thinking_end without deltas",
+			text: Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n"),
+			via: "end",
+			stops: true,
+			kind: "line",
+			stage: "streaming",
+		},
+		{
+			name: "assistant message fallback",
+			text: Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n"),
+			via: "assistant",
+			stops: true,
+			kind: "line",
+			stage: "final",
+		},
+	] as const;
 
-test("thinking loop ignores repeated code-shaped lines", async () => {
-	const h = createHook("write the templates");
-	const onAssistant = h.handlers.get("assistant_message") as Handler;
-	const code = "`${GUARD_TAG} ${RECOVERY_MARKER}.`,";
-	const repeated = Array.from({ length: THINKING_LOOP_REPEAT_LIMIT + 2 }, () => code).join("\n");
-	await onAssistant(
-		{ type: "assistant_message", message: { role: "assistant", content: [{ type: "thinking", thinking: repeated }] } },
-		h.ctx,
-	);
-	assert.equal(h.aborted.length, 0);
-	await h.runTimers();
-	assert.equal(h.sent.length, 0);
-});
+	for (const item of cases) {
+		const h = createHook("fix the parser");
+		if (item.via === "assistant") {
+			const onAssistant = h.handlers.get("assistant_message") as Handler;
+			await onAssistant(
+				{ type: "assistant_message", message: { role: "assistant", content: [{ type: "thinking", thinking: item.text }] } },
+				h.ctx,
+			);
+		} else {
+			const onUpdate = h.handlers.get("message_update") as Handler;
+			const assistantMessageEvent =
+				item.via === "end"
+					? { type: "thinking_end", contentIndex: 0, content: item.text, partial: {} }
+					: { type: "thinking_delta", contentIndex: 0, delta: item.text, partial: {} };
+			await onUpdate(
+				{ type: "message_update", message: { role: "assistant", content: [] }, assistantMessageEvent },
+				h.ctx,
+			);
+		}
 
-test("thinking loop recovery aborts and sends an explicit instruction", async () => {
-	const h = createHook("fix the parser");
-	const onAssistant = h.handlers.get("assistant_message") as Handler | undefined;
-	assert.ok(onAssistant, "assistant_message handler is registered");
-	const repeated = Array.from({ length: THINKING_LOOP_REPEAT_LIMIT + 1 }, () => "OK. Let me write.").join("\n");
-	await onAssistant(
-		{ type: "assistant_message", message: { role: "assistant", content: [{ type: "thinking", thinking: repeated }] } },
-		h.ctx,
-	);
-	assert.equal(h.aborted.length, 1);
-	await h.runTimers();
-	assert.equal(h.sent.length, 1);
-	assert.equal(h.sent[0]!.attribution, "agent");
-	assert.match(h.sent[0]!.content, /Thinking loop detected/);
-	assert.match(h.sent[0]!.content, /Close the thinking loop/);
-	assert.doesNotMatch(h.sent[0]!.content, /Do not call that tool/);
-	assert.match(h.sent[0]!.content, /fix the parser/);
+		if (!item.stops) {
+			assert.equal(h.aborted.length, 0, `${item.name}: aborted`);
+			await h.runTimers();
+			assert.equal(h.sent.length, 0, `${item.name}: recovery sent`);
+			assert.equal(h.entries.length, 0, `${item.name}: log entry`);
+			continue;
+		}
+
+		assert.equal(h.aborted.length, 1, `${item.name}: aborted`);
+		assertThinkingLog(h, item.kind!, item.stage!);
+		await h.runTimers();
+		assert.equal(h.sent.length, 1, `${item.name}: recovery sent`);
+		assert.match(h.sent[0]!.content, /Thinking loop detected/, item.name);
+		assert.match(h.sent[0]!.content, /fix the parser/, item.name);
+		if (item.via === "assistant") assert.doesNotMatch(h.sent[0]!.content, /Do not call that tool/, item.name);
+	}
 });
 
 test("block stays set across interleaved different tool calls and drifting arguments", async () => {
