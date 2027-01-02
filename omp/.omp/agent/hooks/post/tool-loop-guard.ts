@@ -892,7 +892,7 @@ function isNonEmptyTextBlock(block: unknown): boolean {
 }
 
 function isProseThinkingLine(line: string): boolean {
-	if (/[`{}[\]();=<>|\\]/.test(line)) return false;
+	if (/[`{}[\]();=<>|\\"]/.test(line)) return false;
 	if (line.includes("${")) return false;
 	if (/^(?:\/\/|#|[-*+]|\d+[.)])\s/.test(line)) return false;
 	return true;

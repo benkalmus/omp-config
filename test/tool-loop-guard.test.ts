@@ -843,6 +843,16 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 			stops: false,
 		},
 		{
+			name: "quoted code literal",
+			text:
+				Array.from(
+					{ length: THINKING_REPEAT_LIMIT },
+					() => '"Explain how photosynthesis works in great detail, at least ten sentences.",',
+				).join("\n") + "\n",
+			via: "delta",
+			stops: false,
+		},
+		{
 			name: "real missed filler fixture",
 			text: thinkingFixture("real-missed.txt"),
 			via: "delta",
