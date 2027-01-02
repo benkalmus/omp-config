@@ -10,7 +10,6 @@ import qualityGate, {
 	extractScopedAddPaths,
 	isGitCommitCommand,
 	maybeBlockAdvisoryReview,
-	resolveHeadlessLateHotspotMs,
 	resolveTargetDir,
 	usesStagedIndex,
 } from "../omp/.omp/agent/hooks/post/quality-gate.ts";
@@ -1003,7 +1002,7 @@ test("per-finding advisory review pauses once per unseen >=80% advisory, ignores
 			},
 		];
 		const secondPause = (await toolCall(
-			{ toolName: "bash", input: { command: "git commit --amend -m 'refactor'" } },
+			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		)) as { block?: boolean; reason?: string };
 		assert.equal(secondPause?.block, true);
@@ -1516,10 +1515,12 @@ test("untested-caller-package pauses once at [86%] when pkgA adds tests and pkgB
 		assert.equal(headlessWaiveAttempt?.block, true, "objective defect untested-caller-package must never be waivable in headless mode");
 
 		const interactiveCtx = { cwd: repo, hasUI: true, ui: { notify() {} } };
-		const interactiveRetry = await toolCall({ toolName: "bash", input: { command: waivedCmd } }, interactiveCtx);
-		assert.equal(interactiveRetry, undefined, "interactive mode honors explicit per-item Allow-Advisory waiver");
-		const res = (await toolResult({ toolName: "bash", input: { command: waivedCmd } }, interactiveCtx)) as { additionalContext?: string };
-		assert.match(res?.additionalContext ?? "", /untested-caller-package/);
+		const interactiveRetry = (await toolCall({ toolName: "bash", input: { command: waivedCmd } }, interactiveCtx)) as {
+			block?: boolean;
+			reason?: string;
+		};
+		assert.equal(interactiveRetry?.block, true, "objective defect untested-caller-package must also stay unwaivable in UI mode");
+		assert.match(interactiveRetry?.reason ?? "", /untested-caller-package/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
@@ -1716,14 +1717,14 @@ test("git commit --amend --no-edit preserves session Commit #1 trailers without 
 		const toolCall = handlers.get("tool_call")!;
 		const ctx = { cwd: repo, hasUI: false, ui: { notify() {} } };
 
-		// 1) Amending pre-session baseRev (HEAD === baseRev) must NOT inherit its No-Tests trailer.
+		// 1) Amending pre-session baseRev (HEAD === baseRev) is blocked outright before rewriting pre-session history.
 		stageRepoFile(repo, "pkg/a/a.go", "package a\nfunc Run() { _ = 1 }\n");
 		const amendBase = (await toolCall(
 			{ toolName: "bash", input: { command: "git commit --amend --no-edit" } },
 			ctx,
 		)) as { block?: boolean; reason?: string };
 		assert.equal(amendBase?.block, true);
-		assert.match(amendBase?.reason ?? "", /Missing-test check:/);
+		assert.match(amendBase?.reason ?? "", /Refusing git commit --amend on pre-session HEAD/);
 
 		// 2) Create Commit #1 in this session with No-Tests trailer, then amend with --no-edit.
 		gitRun(repo, ["commit", "-q", "-m", "feat: slice 1\n\nNo-Tests: covered by integration suite"]);
@@ -2775,8 +2776,8 @@ test("iter27-eval-commit-ignores-preexisting-dirty-files-and-fails-closed-when-g
 				stderr: "",
 			}),
 			exec(cmd, args) {
-				if (failPostDiff && cmd === "git" && args[0] === "diff" && args[1] === "--name-only" && args[2] === "HEAD") {
-					return { code: 128, stdout: "", stderr: "fatal: git diff failed" };
+				if (failPostDiff && cmd === "git" && args[0] === "status" && args[1] === "--porcelain") {
+					return { code: 128, stdout: "", stderr: "fatal: git status failed" };
 				}
 				return undefined;
 			},
@@ -2810,8 +2811,7 @@ test("iter27-eval-commit-ignores-preexisting-dirty-files-and-fails-closed-when-g
 		assert.doesNotMatch(cleanPost?.additionalContext ?? "", /Partial commit|amend HEAD|user_wip\.go/);
 		assert.match(cleanPost?.additionalContext ?? "", /Commit verified on HEAD/);
 
-		// Now verify fail-closed behavior if post-commit `git diff --name-only HEAD` errors on a newly edited file.
-		failPostDiff = true;
+		// Now verify fail-closed behavior if post-commit `git status --porcelain` errors on a newly edited file.
 		writeRepoFile(
 			repo,
 			"pkg/feature.go",
@@ -2826,6 +2826,7 @@ test("iter27-eval-commit-ignores-preexisting-dirty-files-and-fails-closed-when-g
 		assert.equal(await onCall(commitEvent2, uiCtx), undefined);
 		gitRun(repo, ["add", "pkg/feature.go", "pkg/feature_test.go"]);
 		gitRun(repo, ["commit", "-m", "feat: bump Feature"]);
+		failPostDiff = true;
 
 		const failedDiffPost = (await onResult({ ...commitEvent2, isError: false }, uiCtx)) as { additionalContext?: string };
 		assert.match(failedDiffPost?.additionalContext ?? "", /Post-commit worktree diff check skipped/);
@@ -3109,7 +3110,7 @@ test("unchanged-retry-after-advisory-pause-never-double-pauses-when-late-advisor
 	}
 });
 
-test("headless-partial-commit-omitting-untracked-test-file-flags-incomplete-commit-and-arms-dirty-stop", async () => {
+test("partial-commit-omitting-untracked-test-file-emits-standard-note-and-dirty-stop-runs-in-ui", async () => {
 	// Setup
 	const repo = initRepo({
 		"go.mod": "module example.com/untrackedtest\n\ngo 1.22\n",
@@ -3134,29 +3135,32 @@ test("headless-partial-commit-omitting-untracked-test-file-flags-incomplete-comm
 		const onCall = handlers.get("tool_call")!;
 		const onResult = handlers.get("tool_result")!;
 		const onStop = handlers.get("session_stop")!;
-		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+		const uiCtx = { cwd: repo, hasUI: true, ui: { notify() {} } };
 
 		// Action: create untracked pkg/a_test.go + edit pkg/a.go, then commit ONLY pkg/a.go via d.only.
-		await onStart({}, headlessCtx);
+		await onStart({}, uiCtx);
 		writeRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
 		writeRepoFile(
 			repo,
 			"pkg/a_test.go",
 			'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { if Run() != 2 { t.Fatal() } }\n',
 		);
+		// Dirty-stop auto-continue runs in interactive UI mode before any commit is recorded.
+		await onCall({ toolName: "edit", input: { input: "@@:open pkg/a.go\n" } }, uiCtx);
+		const stopBeforeCommit = (await onStop({}, uiCtx)) as { continue?: boolean; additionalContext?: string };
+		assert.equal(stopBeforeCommit?.continue, true);
+		assert.match(stopBeforeCommit?.additionalContext ?? "", /pkg\/a_test\.go/);
+
 		const commitEvent = { toolName: "eval", input: { code: 'await d.only("pkg/a.go"); await d.commit("feat: update Run")' } };
-		assert.equal(await onCall(commitEvent, headlessCtx), undefined);
+		assert.equal(await onCall(commitEvent, uiCtx), undefined);
 		gitRun(repo, ["add", "pkg/a.go"]);
 		gitRun(repo, ["commit", "-m", "feat: update Run"]);
 
-		const post = (await onResult({ ...commitEvent, isError: false }, headlessCtx)) as { additionalContext?: string };
-		const stopCont = (await onStop({}, headlessCtx)) as { continue?: boolean; additionalContext?: string };
+		const post = (await onResult({ ...commitEvent, isError: false }, uiCtx)) as { additionalContext?: string };
 
-		// Assert
-		assert.match(post?.additionalContext ?? "", /Incomplete commit on HEAD/);
+		// Assert: calm standard note (no panic) on omitted files after a compiling partial commit.
+		assert.match(post?.additionalContext ?? "", /Note: uncommitted changes remain/);
 		assert.match(post?.additionalContext ?? "", /pkg\/a_test\.go/);
-		assert.equal(stopCont?.continue, true);
-		assert.match(stopCont?.additionalContext ?? "", /pkg\/a_test\.go/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
@@ -3353,10 +3357,10 @@ test("subagent-commits-enforce-quality-gate-and-respect-slice-commit-instruction
 	}
 });
 
-test("headless-followup-commit-after-clean-commit-requires-git-amend-while-ui-and-sub-stay-exempt", async () => {
+test("multiple-commits-allowed-freely-in-both-headless-and-interactive-modes", async () => {
 	// Setup
 	const repo = initRepo({
-		"go.mod": "module example.com/amendguard\n\ngo 1.22\n",
+		"go.mod": "module example.com/multicommit\n\ngo 1.22\n",
 		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
 		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { _ = Run() }\n',
 	});
@@ -3373,22 +3377,19 @@ test("headless-followup-commit-after-clean-commit-requires-git-amend-while-ui-an
 		const onResult = handlers.get("tool_result")!;
 		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
 
-		// Action: Commit #1 lands cleanly in headless session.
+		// Action: Commit #1 lands cleanly, then a 2nd commit and --amend --no-edit are both allowed.
 		await onStart({}, headlessCtx);
 		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
 		stageRepoFile(repo, "pkg/a_test.go", 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { _ = Run() }\nfunc TestRun2(t *testing.T) { if Run() != 2 { t.Fatal() } }\n');
-		const c1 = await onCall({ toolName: "bash", input: { command: "git commit -m 'feat: update Run'" } }, headlessCtx);
-		assert.equal(c1, undefined);
+		assert.equal(await onCall({ toolName: "bash", input: { command: "git commit -m 'feat: update Run'" } }, headlessCtx), undefined);
 		gitRun(repo, ["commit", "-q", "-m", "feat: update Run"]);
 		await onResult({ isError: false, toolName: "bash", input: { command: "git commit -m 'feat: update Run'" } }, headlessCtx);
 
-		// Follow-up edit + 2nd non-amend commit (commit.draft() or git commit -m) blocks in top-level headless mode.
 		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 3 }\n");
-		const blockedSecond = (await onCall(
-			{ toolName: "eval", input: { code: 'await d.commit("fix: advisor rework")' } },
+		const secondCommitOk = await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("fix: slice 2")' } },
 			headlessCtx,
-		)) as { block?: boolean; reason?: string };
-		// Amending via bash succeeds cleanly; interactive UI and subagent contexts are also exempt.
+		);
 		const amendOk = await onCall(
 			{ toolName: "bash", input: { command: "git commit --amend --no-edit" } },
 			headlessCtx,
@@ -3397,17 +3398,11 @@ test("headless-followup-commit-after-clean-commit-requires-git-amend-while-ui-an
 			{ toolName: "bash", input: { command: "git commit -m 'feat: interactive slice 2'" } },
 			{ cwd: repo, hasUI: true, ui: { notify() {} } },
 		);
-		const subOk = await onCall(
-			{ toolName: "bash", input: { command: "git commit -m 'feat: subagent slice'" } },
-			{ cwd: repo, hasUI: false, agent: { kind: "sub" }, ui: { notify() {} } },
-		);
 
 		// Assert
-		assert.equal(blockedSecond?.block, true);
-		assert.match(blockedSecond?.reason ?? "", /git commit --amend --no-edit/);
+		assert.equal(secondCommitOk, undefined);
 		assert.equal(amendOk, undefined);
 		assert.equal(uiOk, undefined);
-		assert.equal(subOk, undefined);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
@@ -3513,7 +3508,7 @@ test("advisory-review-enforces-per-item-waivers-and-closes-headless-and-fallback
 	assert.equal(interactiveFallbackWaived, null);
 });
 
-test("untouched-named-hotspot-and-proportional-late-headless-deadline", () => {
+test("untouched-named-hotspot-blocks-unmodified-prompt-named-functions", () => {
 	// Setup
 	const baseFn = (overrides: Partial<FunctionMetric> & { file: string; name: string; line: number }): FunctionMetric => ({
 		cyclomatic: 1,
@@ -3568,6 +3563,174 @@ test("untouched-named-hotspot-and-proportional-late-headless-deadline", () => {
 	assert.equal(hits[0]!.details?.length, 2);
 	assert.match(hits[0]!.details![0]!, /validateSources/);
 	assert.match(hits[0]!.details![1]!, /buildSource/);
-	assert.equal(resolveHeadlessLateHotspotMs("600"), 492_000);
-	assert.equal(resolveHeadlessLateHotspotMs(undefined), 738_000);
+});
+
+test("blocks-pre-session-amend-when-head-equals-session-base", async () => {
+	// Setup
+	const dir = initRepo({
+		"go.mod": "module example.com/amendguard\n\ngo 1.24\n",
+		"work.go": "package main\n\nfunc Work() int { return 1 }\n",
+		"work_test.go": 'package main\n\nimport "testing"\n\nfunc TestWork(t *testing.T) { if Work() != 1 { t.Fatal() } }\n',
+	});
+	try {
+		const { pi, handlers } = makePi({
+			astcheck: () => ({ code: 0, stdout: JSON.stringify(astReport({ functions: [] })), stderr: "" }),
+		});
+		qualityGate(pi as never);
+		await handlers.get("session_start")!({}, { cwd: dir, hasUI: false, ui: { notify() {} } });
+		writeRepoFile(dir, "work.go", "package main\n\nfunc Work() int { return 2 }\n");
+
+		// Action
+		const amendRes = (await handlers.get("tool_call")!(
+			{ toolName: "bash", input: { command: "git add work.go && git commit --amend --no-edit" } },
+			{ cwd: dir, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string } | undefined;
+
+		// Assert
+		assert.equal(amendRes?.block, true);
+		assert.match(amendRes?.reason ?? "", /Refusing git commit --amend on pre-session HEAD/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("content-bound-advisory-waiver-reblocks-edited-file-and-passes-unchanged-file", () => {
+	// Setup
+	const dir = initRepo({
+		"svc.go": "package svc\n\nfunc Fetch() error { return nil }\n",
+	});
+	const emptyReport = (ruleFindings: RuleFinding[]) =>
+		makeQualityReport({
+			productionLines: 10,
+			functions: [],
+			singleUse: [],
+			spacedSubtests: [],
+			suppressions: [],
+			testSkips: [],
+			deadPrivate: [],
+			ruleFindings,
+		});
+	try {
+		const reviewed = new Set<string>();
+		const delta = diffReports(
+			emptyReport([]),
+			emptyReport([
+				{
+					rule: "fallback-error-catch",
+					file: "svc.go",
+					line: 3,
+					severity: "advisory",
+					source: "astcheck:fallback-error-catch",
+					symbol: "Fetch",
+					value: 1,
+					message: "swallowed err invokes fallback",
+				},
+			]),
+		);
+		const reports = [{ pkg: ".", diff: delta }];
+
+		// Action 1: waive once on initial content
+		const waived = maybeBlockAdvisoryReview(
+			"strict",
+			"feat: add fallback\n\nAllow-Fallback: fallback-error-catch:Fetch spec requires cache fallback",
+			reviewed,
+			reports,
+			[],
+			{ hasUI: false, repoRoot: dir },
+		);
+		// Action 2: amend --no-edit with unchanged file (inherited waiver text stripped, relies on content hash)
+		const unchangedAmend = maybeBlockAdvisoryReview(
+			"strict",
+			"feat: add fallback",
+			reviewed,
+			reports,
+			[],
+			{ hasUI: false, repoRoot: dir },
+		);
+		// Action 3: edit the waived file, then amend --no-edit without fresh waiver
+		writeRepoFile(dir, "svc.go", "package svc\n\nfunc Fetch() error { return fallback() }\n");
+		const editedAmend = maybeBlockAdvisoryReview(
+			"strict",
+			"feat: add fallback",
+			reviewed,
+			reports,
+			[],
+			{ hasUI: false, repoRoot: dir },
+		);
+		// Action 4: objective defect waiver rejected in UI mode as well as headless
+		const uiObjectiveDelta = diffReports(
+			emptyReport([]),
+			emptyReport([
+				{
+					rule: "untested-caller-package",
+					file: "svc.go",
+					line: 1,
+					severity: "advisory",
+					source: "quality-gate:untested-caller-package",
+					symbol: "svc.go",
+					value: 1,
+					message: "svc.go modified without paired test update",
+				},
+			]),
+		);
+		const uiObjectiveBlocked = maybeBlockAdvisoryReview(
+			"strict",
+			"fix: svc\n\nAllow-Advisory: untested-caller-package:svc.go skip tests",
+			new Set<string>(),
+			[{ pkg: ".", diff: uiObjectiveDelta }],
+			[],
+			{ hasUI: true, repoRoot: dir },
+		);
+
+		// Assert
+		assert.equal(waived, null, "explicit Allow-Fallback must waive initial content");
+		assert.equal(unchangedAmend, null, "unchanged waived file must stay waived on --amend --no-edit");
+		assert.match(editedAmend ?? "", /fallback-error-catch/, "edited waived file must re-block on --amend --no-edit");
+		assert.match(uiObjectiveBlocked ?? "", /untested-caller-package/, "objective defects must stay unwaivable in UI mode too");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("catches-omitted-dirty-file-after-separate-git-add-and-commit-in-ui-and-headless", async () => {
+	for (const hasUI of [false, true]) {
+		// Setup
+		const dir = initRepo({
+			"go.mod": "module example.com/omitted\n\ngo 1.24\n",
+			"a.go": "package main\n\nfunc A() int { return 1 }\n",
+			"a_test.go": 'package main\n\nimport "testing"\n\nfunc TestA(t *testing.T) { if A() != 1 { t.Fatal() } }\n',
+			"b.go": "package main\n\nfunc B() int { return 1 }\n",
+		});
+		try {
+			const { pi, handlers } = makePi({
+				astcheck: () => ({ code: 0, stdout: JSON.stringify(astReport({ functions: [] })), stderr: "" }),
+			});
+			qualityGate(pi as never);
+			const ctx = { cwd: dir, hasUI, ui: { notify() {} } };
+			await handlers.get("session_start")!({}, ctx);
+			writeRepoFile(dir, "a.go", "package main\n\nfunc A() int { return 2 }\n");
+			writeRepoFile(dir, "a_test.go", 'package main\n\nimport "testing"\n\nfunc TestA(t *testing.T) { if A() != 2 { t.Fatal() } }\n');
+			writeRepoFile(dir, "b.go", "package main\n\nfunc B() int { return 2 }\n");
+			gitRun(dir, ["add", "a.go", "a_test.go"]);
+
+			// Action: separate git commit (source === "index") while b.go remains dirty
+			const commitCmd = 'git commit -m "feat: update A\n\nAllow-Test-Edit: updated TestA for A()=2"';
+			const pre = (await handlers.get("tool_call")!({ toolName: "bash", input: { command: commitCmd } }, ctx)) as
+				| { block?: boolean }
+				| undefined;
+			assert.equal(pre?.block, undefined);
+			gitRun(dir, ["commit", "-m", "feat: update A\n\nAllow-Test-Edit: updated TestA for A()=2"]);
+			const post = (await handlers.get("tool_result")!(
+				{ toolName: "bash", input: { command: commitCmd }, isError: false },
+				ctx,
+			)) as { additionalContext?: string } | undefined;
+
+			// Assert
+			const text = post?.additionalContext ?? "";
+			assert.match(text, /b\.go/, `hasUI=${hasUI}: must report omitted dirty file b.go after index-only commit`);
+			assert.doesNotMatch(text, /working tree is clean/, `hasUI=${hasUI}: must not claim working tree is clean`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
 });

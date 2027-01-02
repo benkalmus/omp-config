@@ -162,6 +162,7 @@ export interface ScoredAdvisoryItem {
 	key: string;
 	score: number;
 	line: string;
+	relPath?: string;
 }
 
 export interface FileBudgetStat {
@@ -1389,10 +1390,12 @@ export function extractHighConfidenceAdvisories(
 		if (seen.has(key)) continue;
 		seen.add(key);
 		const prefix = pkg ? `[${pkg}] ` : "";
+		const relPath = pkg && pkg !== "." && !item.file.startsWith(`${pkg}/`) ? `${pkg}/${item.file}` : item.file;
 		out.push({
 			key,
 			score,
 			line: `  - ${prefix}${item.file}:${item.line} [${score}%] ${item.rule}: ${item.message}`,
+			relPath,
 		});
 	}
 	return out.sort((a, b) => b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));

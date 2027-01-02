@@ -105,14 +105,7 @@ const ALLOW_EXPORT_RE = /\bAllow-Export:\s*\S+/i;
 const ALLOW_COMMENT_DROP_RE = /\bAllow-Comment-Drop:\s*\S+/i;
 const ALLOW_ADVISORY_RE = /\bAllow-Advisory:\s*\S+/i;
 const ALLOW_FALLBACK_RE = /\bAllow-Fallback:\s*\S+/i;
-const ALLOW_MULTI_COMMIT_RE = /\bAllow-Multi-Commit:\s*\S+/i;
 const COMMIT_FILE_FLAG_RE = /(?:^|\s)(?:-F|--file)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/;
-
-export function resolveHeadlessLateHotspotMs(envValue = process.env.OMP_MAX_TIME_S): number {
-	const parsed = Number(envValue);
-	const maxTimeSec = Number.isFinite(parsed) && parsed > 0 ? parsed : 900;
-	return Math.round(maxTimeSec * 0.82 * 1000);
-}
 
 export interface TouchedUnit {
 	adapter: LanguageAdapter;
@@ -1549,13 +1542,18 @@ function isItemWaived(
 	return waivers.some(w => w.rule === rule && w.symbol !== "*" && symbol.includes(w.symbol));
 }
 
+function advisoryWaiverKey(item: { key: string; relPath?: string }, repoRoot?: string): string {
+	if (!repoRoot || !item.relPath) return item.key;
+	return `${item.key}#${hashDirtyFileState(repoRoot, item.relPath)}`;
+}
+
 export function maybeBlockAdvisoryReview(
 	mode: GateMode,
 	commitText: string,
 	reviewedKeys: Set<string>,
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
 	crossAdvisories: RuleFinding[],
-	reviewCtx?: { hasUI?: boolean },
+	reviewCtx?: { hasUI?: boolean; repoRoot?: string },
 ): string | null {
 	if (mode === "advisory") return null;
 	const candidates = [
@@ -1563,17 +1561,16 @@ export function maybeBlockAdvisoryReview(
 		...extractHighConfidenceAdvisories(crossAdvisories, HIGH_CONFIDENCE_ADVISORY_MIN_SCORE),
 	];
 	const rawAdvisoryWaivers = parseStructuredWaivers(commitText, "Allow-Advisory");
-	const advisoryWaivers = reviewCtx?.hasUI
-		? rawAdvisoryWaivers
-		: rawAdvisoryWaivers.filter(w => !NON_WAIVABLE_HEADLESS_RULES.has(w.rule));
+	const advisoryWaivers = rawAdvisoryWaivers.filter(w => !NON_WAIVABLE_HEADLESS_RULES.has(w.rule));
 	const fallbackWaivers = parseStructuredWaivers(commitText, "Allow-Fallback");
 	const unwaived = [];
 	const seenNow = new Set<string>();
 	for (const item of candidates) {
-		if (reviewedKeys.has(item.key) || seenNow.has(item.key)) continue;
+		const waiverKey = advisoryWaiverKey(item, reviewCtx?.repoRoot);
+		if (reviewedKeys.has(waiverKey) || seenNow.has(item.key)) continue;
 		seenNow.add(item.key);
 		if (isItemWaived(item.key, advisoryWaivers, fallbackWaivers)) {
-			reviewedKeys.add(item.key);
+			reviewedKeys.add(waiverKey);
 			continue;
 		}
 		unwaived.push(item);
@@ -1582,7 +1579,7 @@ export function maybeBlockAdvisoryReview(
 	return (
 		`${GATE_TAG} Advisory review (${unwaived.length} high-confidence advisory finding(s) >= ${HIGH_CONFIDENCE_ADVISORY_MIN_SCORE}%):\n` +
 		`${unwaived.map(item => item.line).join("\n")}\n` +
-		`Fix the code/test findings above before committing (re-running git commit on unchanged files without fixing or documenting a rationale will block again). Objective defects cannot be waived in headless mode; heuristic advisories require per-item "Allow-Advisory: <rule>:<symbol> <reason>", and fallback advisories require deleting the unrequested fallback (or per-item "Allow-Fallback: <rule>:<symbol> <reason>" only when the task specification explicitly requested fallback resilience).`
+		`Fix the code/test findings above before committing (re-running git commit on unchanged files without fixing or documenting a rationale will block again). Objective defects cannot be waived; heuristic advisories require per-item "Allow-Advisory: <rule>:<symbol> <reason>", and fallback advisories require deleting the unrequested fallback (or per-item "Allow-Fallback: <rule>:<symbol> <reason>" only when the task specification explicitly requested fallback resilience).`
 	);
 }
 
@@ -1987,13 +1984,7 @@ async function resolveAdvancedHeadSha(pi: ExtensionAPI, repoRoot: string, priorR
 function filterAllowSlicingLines(raw: string): string {
 	return raw
 		.split("\n")
-		.filter(
-			line =>
-				ALLOW_SLICING_RE.test(line) ||
-				ALLOW_ADVISORY_RE.test(line) ||
-				ALLOW_FALLBACK_RE.test(line) ||
-				ALLOW_MULTI_COMMIT_RE.test(line),
-		)
+		.filter(line => ALLOW_SLICING_RE.test(line))
 		.join("\n");
 }
 
@@ -2008,12 +1999,16 @@ async function resolveSessionInheritance(
 	if (!headSha) return { inheritedText: "", testCompareRev: baseRev };
 	if (isAmendWithoutMessage(toolName, input)) {
 		const headMsg = await execGitTrimmed(pi, repoRoot, ["log", "-1", "--format=%B", headSha]);
+		const cleanHeadMsg = headMsg
+			.split("\n")
+			.filter(line => !ALLOW_ADVISORY_RE.test(line) && !ALLOW_FALLBACK_RE.test(line))
+			.join("\n");
 		const priorRaw = await execGitTrimmed(pi, repoRoot, ["log", "--format=%B", `${baseRev}..${headSha}~1`]);
 		const priorSha = ALLOW_TEST_EDIT_RE.test(priorRaw)
 			? await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", `${headSha}~1`])
 			: "";
 		return {
-			inheritedText: [headMsg, filterAllowSlicingLines(priorRaw)].filter(Boolean).join("\n"),
+			inheritedText: [cleanHeadMsg, filterAllowSlicingLines(priorRaw)].filter(Boolean).join("\n"),
 			testCompareRev: priorSha || baseRev,
 		};
 	}
@@ -2193,22 +2188,10 @@ class PendingCommitCheck {
 	}
 
 	async listOmittedWorktreeFiles(pi: ExtensionAPI, dirtyState: DirtyExitState): Promise<string[] | null> {
-		if (this.source !== "worktree") return [];
+		const dirty = await listDirtyCodePaths(pi, this.repoRoot);
+		if (dirty === null) return null;
 		const initial = dirtyState.initialDirtyByRepo.get(this.repoRoot);
-		const candidates = this.evaluatedCodeFiles.filter(
-			f => !isUnchangedInitialDirty(this.repoRoot, f, initial),
-		);
-		if (candidates.length === 0) return [];
-		const diffRes = await pi
-			.exec("git", ["diff", "--name-only", "HEAD", "--", ...candidates], { cwd: this.repoRoot })
-			.catch(() => ({ code: 1, stdout: "", stderr: "" }));
-		if (diffRes.code !== 0) return null;
-		const untrackedRes = await pi
-			.exec("git", ["ls-files", "--others", "--exclude-standard", "--", ...candidates], { cwd: this.repoRoot })
-			.catch(() => ({ code: 0, stdout: "", stderr: "" }));
-		const combined = `${diffRes.stdout}\n${untrackedRes.stdout}`;
-		const found = [...new Set(combined.split("\n").map(s => s.trim()).filter(Boolean))];
-		return found;
+		return dirty.filter(f => !isUnchangedInitialDirty(this.repoRoot, f, initial));
 	}
 
 	async formatOmittedOutcome(
@@ -2216,7 +2199,6 @@ class PendingCommitCheck {
 		afterSha: string,
 		omitted: string[],
 		dirtyState: DirtyExitState,
-		hasUI = true,
 	): Promise<string> {
 		const headCompile = await checkHeadGoCompile(pi, this.repoRoot, this.goPkgs);
 		const preview = omitted.slice(0, 5).join(", ") + (omitted.length > 5 ? ", ..." : "");
@@ -2225,12 +2207,6 @@ class PendingCommitCheck {
 			dirtyState.lastBlockHard = true;
 			const warn = `${GATE_TAG} Partial commit detected on HEAD (${afterSha.slice(0, 10)}): uncommitted hunks remain in ${omitted.length} session-edited code file(s) (${preview}); HEAD fails to compile:\n${formatFindings(headCompile)}\nInclude or stage only your omitted hunks and amend HEAD, then re-verify before finishing.`;
 			return this.withAdvisory(warn);
-		}
-		if (!hasUI) {
-			dirtyState.commitBlockedOrPaused = true;
-			dirtyState.lastBlockHard = false;
-			const headlessWarn = `${GATE_TAG} Incomplete commit on HEAD (${afterSha.slice(0, 10)}): ${omitted.length} session-created/edited code file(s) were omitted from the commit (${preview}). Stage them and amend HEAD via bash (git add <touched-files> && git commit --amend --no-edit) so git status --short is clean before finishing.`;
-			return this.withAdvisory(headlessWarn);
 		}
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
@@ -2242,7 +2218,6 @@ class PendingCommitCheck {
 		pi: ExtensionAPI,
 		dirtyState: DirtyExitState,
 		hasUI = true,
-		lastCommitByRepo?: Map<string, string>,
 	): Promise<string | undefined> {
 		const afterSha = await resolveAdvancedHeadSha(pi, this.repoRoot, this.preCommitSha);
 		if (!afterSha) return this.advisoryBody || undefined;
@@ -2251,9 +2226,8 @@ class PendingCommitCheck {
 			return this.withAdvisory(`${GATE_TAG} Post-commit worktree diff check skipped (git diff failed).`);
 		}
 		if (omitted.length > 0) {
-			return this.formatOmittedOutcome(pi, afterSha, omitted, dirtyState, hasUI);
+			return this.formatOmittedOutcome(pi, afterSha, omitted, dirtyState);
 		}
-		lastCommitByRepo?.set(this.repoRoot, afterSha);
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
 		dirtyState.cleanCommits += 1;
@@ -2377,7 +2351,7 @@ function isDirtyStopEligible(
 	ctx: { cwd?: string; hasUI?: boolean; agent?: { kind?: string }; sessionManager?: { getBranch?: () => readonly unknown[] } },
 	dirtyState: DirtyExitState,
 ): boolean {
-	if (ctx.hasUI || mode === "off" || !ctx.cwd) return false;
+	if (mode === "off" || !ctx.cwd) return false;
 	if (!dirtyState.commitBlockedOrPaused && !canContinueUnattemptedDirtyStop(ctx, dirtyState)) return false;
 	return (
 		dirtyState.continuations < MAX_DIRTY_STOP_CONTINUATIONS &&
@@ -2438,37 +2412,19 @@ async function checkHeadlessDirtyStop(
 	};
 }
 
-async function checkHeadlessFollowupAmend(
+async function checkPreSessionAmend(
 	pi: ExtensionAPI,
 	event: { toolName: string; input?: unknown },
-	ctx: { hasUI?: boolean; agent?: { kind?: string } } | undefined,
 	scope: CommitScope,
-	lastCommitByRepo: Map<string, string>,
 ): Promise<string | null> {
-	if (ctx?.hasUI || ctx?.agent?.kind === "sub") return null;
-	if (isAmendWithoutMessage(event.toolName, event.input) || isAmendReplacingMessage(event.toolName, event.input)) return null;
-	if (ALLOW_MULTI_COMMIT_RE.test(scope.commitText)) return null;
-	const priorSha = lastCommitByRepo.get(scope.repoRoot);
-	if (!priorSha) return null;
+	if (!isAmendWithoutMessage(event.toolName, event.input) && !isAmendReplacingMessage(event.toolName, event.input)) {
+		return null;
+	}
 	const headSha = await execGitTrimmed(pi, scope.repoRoot, ["rev-parse", "--verify", "HEAD"]);
-	if (!headSha || headSha !== priorSha) return null;
-	return `${GATE_TAG} Follow-up commit detected after clean session commit on HEAD (${headSha.slice(0, 10)}): fold post-review fixes into your existing commit via bash (git add <touched-files> && git commit --amend --no-edit) so the session produces one atomic commit instead of a 2nd fixup commit (do NOT call eval commit.draft() for follow-up fixes, or add "Allow-Multi-Commit: <reason>" when multiple commits were requested).`;
+	if (!headSha || headSha !== scope.baseRev) return null;
+	return `${GATE_TAG} Refusing git commit --amend on pre-session HEAD (${headSha.slice(0, 10)}): no commit has been created in this session yet. Create a new commit instead of rewriting pre-session history.`;
 }
 
-function relaxLateHeadlessHotspots(findings: GateFinding[]): GateFinding[] {
-	const out: GateFinding[] = [];
-	for (const f of findings) {
-		const relax =
-			f.severity === "universal" &&
-			f.category === "rule" &&
-			Boolean(f.details?.length) &&
-			f.details!.every(
-				d => d.includes("residual-touched-hotspot:") || d.includes("untouched-named-hotspot:"),
-			);
-		out.push(relax ? { ...f, severity: "advisory", category: "rule-advisory" } : f);
-	}
-	return out;
-}
 
 async function evaluateCommitGateOutcome(
 	pi: ExtensionAPI,
@@ -2498,7 +2454,10 @@ async function evaluateCommitGateOutcome(
 			}),
 		};
 	}
-	const advBlock = maybeBlockAdvisoryReview(mode, scope.commitText, reviewedAdvisoryKeys, reports, crossAdvisories, ctx);
+	const advBlock = maybeBlockAdvisoryReview(mode, scope.commitText, reviewedAdvisoryKeys, reports, crossAdvisories, {
+		...ctx,
+		repoRoot: scope.repoRoot,
+	});
 	const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
 	if (combinedPause) {
 		const blockReason = ctx.hasUI ? `${combinedPause}${hints}` : `${combinedPause}${hints}\n${HEADLESS_PAUSE_FOOTER}`;
@@ -2571,9 +2530,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		handler: async (args, ctx) => handleAdjudicatorCommand(args, ctx),
 	});
 
-	const lastSessionCommitByRepo = new Map<string, string>();
 	const planTracker = new ApprovedPlanTracker();
-	let sessionStartedAtMs = Date.now();
 
 	registerModeChangedPlanBinding(pi, planTracker);
 
@@ -2581,9 +2538,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		pendingCommit = null;
 		reviewedAdvisoryKeys.clear();
 		sessionBaseByRepo.clear();
-		lastSessionCommitByRepo.clear();
 		planTracker.clear();
-		sessionStartedAtMs = Date.now();
 		dirtyState.initialDirtyByRepo.clear();
 		dirtyState.continuations = 0;
 		dirtyState.noToolStreak = 0;
@@ -2602,11 +2557,11 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		if (!isGitCommitCommand(event.toolName, event.input)) return;
 		const startedAtMs = Date.now();
 		const { scope, listed } = await resolveCommitContext(pi, event.toolName, event.input, ctx.cwd, sessionBaseByRepo);
-		const amendReason = await checkHeadlessFollowupAmend(pi, event, ctx, scope, lastSessionCommitByRepo);
-		if (amendReason) {
+		const preSessionAmendReason = await checkPreSessionAmend(pi, event, scope);
+		if (preSessionAmendReason) {
 			dirtyState.commitBlockedOrPaused = true;
-			dirtyState.lastBlockHard = false;
-			return { block: true, reason: amendReason };
+			dirtyState.lastBlockHard = true;
+			return { block: true, reason: preSessionAmendReason };
 		}
 		scope.startedAtMs = startedAtMs;
 		scope.deadlineMs = resolveCommitGateDeadlineMs(startedAtMs);
@@ -2619,14 +2574,8 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		});
 		const collected = await collectCommitGateFindings(pi, scope, listed, mode, intent);
 		if (!collected) return;
-		const lateHotspotMs = resolveHeadlessLateHotspotMs();
-		const effectiveFindings =
-			!ctx?.hasUI && startedAtMs - sessionStartedAtMs >= lateHotspotMs
-				? relaxLateHeadlessHotspots(collected.findings)
-				: collected.findings;
 		const outcome = await evaluateCommitGateOutcome(pi, mode, ctx, scope, listed, {
 			...collected,
-			findings: effectiveFindings,
 			reviewedAdvisoryKeys,
 		});
 		if (outcome.blockReason) {
@@ -2635,7 +2584,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 			return { block: true, reason: outcome.blockReason };
 		}
 		dirtyState.advisoryPausePending = false;
-		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, effectiveFindings);
+		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, collected.findings);
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
@@ -2643,7 +2592,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		const pending = pendingCommit;
 		pendingCommit = null;
 		if (event.isError) return;
-		const note = await pending.evaluate(pi, dirtyState, Boolean(ctx?.hasUI), lastSessionCommitByRepo);
+		const note = await pending.evaluate(pi, dirtyState, Boolean(ctx?.hasUI));
 		return note ? { additionalContext: note } : undefined;
 	});
 
