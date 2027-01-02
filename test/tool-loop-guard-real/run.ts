@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createServer, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -22,8 +22,10 @@ type Scenario =
 	| "interleaved"
 	| "recover"
 	| "runaway"
+	| "sequence"
 	| "silent-drift"
-	| "subagent";
+	| "subagent"
+	| "thinking-loop";
 
 interface ChatMessage {
 	role?: string;
@@ -51,7 +53,10 @@ interface ScenarioResult {
 	details: Record<string, unknown>;
 }
 
-type ScriptedReply = { kind: "tool"; name: string; arguments: Record<string, unknown> } | { kind: "text"; text: string };
+type ScriptedReply =
+	| { kind: "tool"; name: string; arguments: Record<string, unknown> }
+	| { kind: "text"; text: string }
+	| { kind: "thinking"; lines: string[]; text: string };
 
 interface ScriptedServerHandle {
 	port: number;
@@ -129,18 +134,26 @@ function contentText(content: unknown): string {
 	return parts.join("\n");
 }
 
+function parseSessionMessage(entry: Record<string, unknown>): SessionMessage | undefined {
+	if (entry.type !== "message") return undefined;
+	const message = entry.message as Record<string, unknown> | undefined;
+	if (!message || typeof message !== "object") return undefined;
+	const role = typeof message.role === "string" ? message.role : "";
+	if (!role) return undefined;
+	return {
+		role,
+		text: contentText(message.content),
+		toolName: typeof message.toolName === "string" ? message.toolName : undefined,
+		attribution: typeof message.attribution === "string" ? message.attribution : undefined,
+		stopReason: typeof message.stopReason === "string" ? message.stopReason : undefined,
+	};
+}
+
 function readSessionMessages(path: string): SessionMessage[] {
 	const messages: SessionMessage[] = [];
 	for (const entry of readJsonLines(path)) {
-		if (entry.type !== "message") continue;
-		const message = entry.message as Record<string, unknown> | undefined;
-		if (!message || typeof message !== "object") continue;
-		const role = typeof message.role === "string" ? message.role : "";
-		if (!role) continue;
-		const toolName = typeof message.toolName === "string" ? message.toolName : undefined;
-		const attribution = typeof message.attribution === "string" ? message.attribution : undefined;
-		const stopReason = typeof message.stopReason === "string" ? message.stopReason : undefined;
-		messages.push({ role, text: contentText(message.content), toolName, attribution, stopReason });
+		const parsed = parseSessionMessage(entry);
+		if (parsed) messages.push(parsed);
 	}
 	return messages;
 }
@@ -211,6 +224,7 @@ completion:
 	writeFileSync(join(agentDir, "models.yml"), models);
 	writeFileSync(join(agentDir, "config.yml"), `${config}task:\n  structured: false\n`);
 	writeFileSync(join(cwd, "note.txt"), `${FIXTURE}\n`);
+	for (const name of ["a", "b", "c", "d"]) writeFileSync(join(cwd, `${name}.txt`), `result-${name}\n`);
 	return { agentDir, sessionsDir, cwd };
 }
 
@@ -287,6 +301,50 @@ function alternatingReply(call: number): ScriptedReply {
 	return { kind: "text", text: "done" };
 }
 
+function thinkingLoopReply(): ScriptedReply {
+	return {
+		kind: "thinking",
+		lines: Array.from({ length: 8 }, () => "OK. Let me write."),
+		text: "thinking complete",
+	};
+}
+
+function sequenceReply(call: number): ScriptedReply {
+	if (call > 12) return { kind: "text", text: "done" };
+	switch ((call - 1) % 4) {
+		case 0:
+			return { kind: "tool", name: "bash", arguments: { command: "cat a.txt", i: "reading a" } };
+		case 1:
+			return { kind: "tool", name: "read", arguments: { path: "b.txt" } };
+		case 2:
+			return { kind: "tool", name: "bash", arguments: { command: "grep 'result-c' c.txt", i: "reading c" } };
+		default:
+			return { kind: "tool", name: "bash", arguments: { command: "find . -name d.txt", i: "finding d" } };
+	}
+}
+
+function silentDriftReply(call: number): ScriptedReply {
+	return call <= 20 ? silentPipeline(call) : { kind: "text", text: "done" };
+}
+
+function argDriftReply(call: number): ScriptedReply {
+	return call <= 14 ? loopBash(`checking pass ${call}`, call) : { kind: "text", text: "done" };
+}
+
+function recoverReply(call: number): ScriptedReply {
+	return call <= 12 ? loopBash("reading note") : { kind: "text", text: "done" };
+}
+
+const SCENARIO_REPLIES: Partial<Record<Scenario, (call: number) => ScriptedReply>> = {
+	"silent-drift": silentDriftReply,
+	interleaved: interleavedReply,
+	"arg-drift": argDriftReply,
+	alternating: alternatingReply,
+	sequence: sequenceReply,
+	recover: recoverReply,
+	"thinking-loop": thinkingLoopReply,
+};
+
 function scriptedReply(
 	scenario: Scenario,
 	state: ScriptState,
@@ -295,19 +353,142 @@ function scriptedReply(
 ): ScriptedReply {
 	if (scenario === "subagent") return subagentReply(state, sawRecovery, isChild);
 	if (sawRecovery && scenario !== "runaway") return { kind: "text", text: "done" };
+	const reply = SCENARIO_REPLIES[scenario];
+	return reply === undefined ? loopBash("reading note") : reply(state.calls);
+}
+
+async function writeThinkingReply(
+	res: ServerResponse,
+	model: string,
+	reply: { lines: string[]; text: string },
+): Promise<void> {
+	res.writeHead(200, {
+		"content-type": "text/event-stream",
+		"cache-control": "no-cache",
+		connection: "keep-alive",
+	});
+	sseWrite(res, chunkPayload(model, { role: "assistant" }, null));
+	for (const line of reply.lines) {
+		if (res.destroyed) return;
+		sseWrite(res, chunkPayload(model, { reasoning_content: `${line}\n` }, null));
+		await sleep(15);
+	}
+	if (!res.destroyed) {
+		sseWrite(res, chunkPayload(model, { content: reply.text }, null));
+		sseWrite(res, chunkPayload(model, {}, "stop"));
+		res.write("data: [DONE]\n\n");
+		res.end();
+	}
+}
+
+function toolCallOf(reply: ScriptedReply): { name: string; arguments: string } | undefined {
+	return reply.kind === "tool" ? { name: reply.name, arguments: JSON.stringify(reply.arguments) } : undefined;
+}
+
+function sendJsonReply(res: ServerResponse, model: string, call: number, reply: ScriptedReply): void {
+	if (res.destroyed) return;
+	const toolCall = toolCallOf(reply);
+	res.writeHead(200, { "content-type": "application/json" });
+	res.end(
+		JSON.stringify({
+			id: "chatcmpl-loop-guard-test",
+			object: "chat.completion",
+			created: Math.floor(Date.now() / 1000),
+			model,
+			choices: [
+				{
+					index: 0,
+					message: toolCall
+						? {
+								role: "assistant",
+								content: null,
+								tool_calls: [{ id: `call_${call}`, type: "function", function: toolCall }],
+							}
+						: { role: "assistant", content: reply.kind === "text" ? reply.text : "" },
+					finish_reason: toolCall ? "tool_calls" : "stop",
+				},
+			],
+		}),
+	);
+}
+
+function sendStreamReply(res: ServerResponse, model: string, call: number, reply: ScriptedReply): void {
+	if (res.destroyed) return;
+	const toolCall = toolCallOf(reply);
+	res.writeHead(200, {
+		"content-type": "text/event-stream",
+		"cache-control": "no-cache",
+		connection: "keep-alive",
+	});
+	sseWrite(res, chunkPayload(model, { role: "assistant" }, null));
+	if (toolCall) {
+		sseWrite(
+			res,
+			chunkPayload(
+				model,
+				{
+					tool_calls: [{ index: 0, id: `call_${call}`, type: "function", function: toolCall }],
+				},
+				null,
+			),
+		);
+		sseWrite(res, chunkPayload(model, {}, "tool_calls"));
+	} else {
+		sseWrite(res, chunkPayload(model, { content: reply.kind === "text" ? reply.text : "" }, null));
+		sseWrite(res, chunkPayload(model, {}, "stop"));
+	}
+	res.write("data: [DONE]\n\n");
+	res.end();
+}
+
+function handleStaticRoute(req: IncomingMessage, res: ServerResponse): boolean {
+	if (req.method !== "GET") return false;
+	if (req.url === "/health") {
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(JSON.stringify({ ok: true }));
+		return true;
+	}
+	if (req.url === "/v1/models") {
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(JSON.stringify({ data: [{ id: "fake-model", object: "model" }] }));
+		return true;
+	}
+	return false;
+}
+
+async function handleChatCompletion(
+	req: IncomingMessage,
+	res: ServerResponse,
+	scenario: Scenario,
+	state: ScriptState,
+	logPath: string,
+	logLines: string[],
+): Promise<void> {
+	const chunks: Buffer[] = [];
+	for await (const chunk of req) chunks.push(chunk as Buffer);
+	const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ChatRequest;
+	const messages = body.messages ?? [];
+	const isChild = messages.some(
+		message => message.role === "user" && contentText(message.content).includes("CHILD LOOP TASK"),
+	);
+	const sawRecovery = messages.some(
+		message => message.role === "user" && contentText(message.content).includes(RECOVERY_MARKER),
+	);
+	state.calls += 1;
+	if (isChild) state.childCalls += 1;
 	const call = state.calls;
-	if (scenario === "silent-drift") return call <= 20 ? silentPipeline(call) : { kind: "text", text: "done" };
-	if (scenario === "interleaved") return interleavedReply(call);
-	if (scenario === "arg-drift") {
-		if (call <= 14) return loopBash(`checking pass ${call}`, call);
-		return { kind: "text", text: "done" };
+	const reply = scriptedReply(scenario, state, sawRecovery, isChild);
+	const model = body.model ?? "fake-model";
+	logLines.push(
+		`${new Date().toISOString()} call=${state.calls} childCall=${state.childCalls} child=${isChild} scenario=${scenario} sawRecovery=${sawRecovery} reply=${reply.kind === "tool" ? reply.name : "text"}\n`,
+	);
+	writeFileSync(logPath, logLines.join(""));
+	if (reply.kind === "thinking") {
+		await writeThinkingReply(res, model, reply);
+		return;
 	}
-	if (scenario === "alternating") return alternatingReply(call);
-	if (scenario === "recover") {
-		if (call <= 12) return loopBash("reading note");
-		return { kind: "text", text: "done" };
-	}
-	return loopBash("reading note");
+	if (body.stream) sendStreamReply(res, model, call, reply);
+	else sendJsonReply(res, model, call, reply);
 }
 
 async function startScriptedServer(runDir: string, scenario: Scenario): Promise<ScriptedServerHandle> {
@@ -316,100 +497,13 @@ async function startScriptedServer(runDir: string, scenario: Scenario): Promise<
 	const logLines: string[] = [];
 	const state: ScriptState = { calls: 0, childCalls: 0 };
 	const server: Server = createServer(async (req, res) => {
-		if (req.method === "GET" && (req.url === "/health" || req.url === "/v1/models")) {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(
-				req.url === "/health"
-					? JSON.stringify({ ok: true })
-					: JSON.stringify({ data: [{ id: "fake-model", object: "model" }] }),
-			);
-			return;
-		}
+		if (handleStaticRoute(req, res)) return;
 		if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
 			res.writeHead(404);
 			res.end();
 			return;
 		}
-		const chunks: Buffer[] = [];
-		for await (const chunk of req) chunks.push(chunk as Buffer);
-		const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ChatRequest;
-		const messages = body.messages ?? [];
-		const isChild = messages.some(
-			message => message.role === "user" && contentText(message.content).includes("CHILD LOOP TASK"),
-		);
-		const sawRecovery = messages.some(
-			message => message.role === "user" && contentText(message.content).includes(RECOVERY_MARKER),
-		);
-		state.calls += 1;
-		if (isChild) state.childCalls += 1;
-		const call = state.calls;
-		const reply = scriptedReply(scenario, state, sawRecovery, isChild);
-		const model = body.model ?? "fake-model";
-		logLines.push(
-			`${new Date().toISOString()} call=${state.calls} childCall=${state.childCalls} child=${isChild} scenario=${scenario} sawRecovery=${sawRecovery} reply=${reply.kind === "tool" ? reply.name : "text"}\n`,
-		);
-		writeFileSync(logPath, logLines.join(""));
-		if (res.destroyed) return;
-		const toolCall =
-			reply.kind === "tool"
-				? { name: reply.name, arguments: JSON.stringify(reply.arguments) }
-				: undefined;
-		if (!body.stream) {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(
-				JSON.stringify({
-					id: "chatcmpl-loop-guard-test",
-					object: "chat.completion",
-					created: Math.floor(Date.now() / 1000),
-					model,
-					choices: [
-						{
-							index: 0,
-							message: toolCall
-								? {
-										role: "assistant",
-										content: null,
-										tool_calls: [{ id: `call_${call}`, type: "function", function: toolCall }],
-									}
-								: { role: "assistant", content: reply.kind === "text" ? reply.text : "" },
-							finish_reason: toolCall ? "tool_calls" : "stop",
-						},
-					],
-				}),
-			);
-			return;
-		}
-		res.writeHead(200, {
-			"content-type": "text/event-stream",
-			"cache-control": "no-cache",
-			connection: "keep-alive",
-		});
-		sseWrite(res, chunkPayload(model, { role: "assistant" }, null));
-		if (toolCall) {
-			sseWrite(
-				res,
-				chunkPayload(
-					model,
-					{
-						tool_calls: [
-							{
-								index: 0,
-								id: `call_${call}`,
-								type: "function",
-								function: toolCall,
-							},
-						],
-					},
-					null,
-				),
-			);
-			sseWrite(res, chunkPayload(model, {}, "tool_calls"));
-		} else {
-			sseWrite(res, chunkPayload(model, { content: reply.kind === "text" ? reply.text : "" }, null));
-			sseWrite(res, chunkPayload(model, {}, "stop"));
-		}
-		res.write("data: [DONE]\n\n");
-		res.end();
+		await handleChatCompletion(req, res, scenario, state, logPath, logLines);
 	});
 	const { promise: listening, resolve: resolveListen, reject: rejectListen } = Promise.withResolvers<void>();
 	server.once("error", rejectListen);
@@ -512,13 +606,6 @@ function resolveExtensionPath(
 	return resolve(extensionPath ?? join(REPO_ROOT, HOOK_REL));
 }
 
-function createRunDir(outDir: string | undefined, scenario: Scenario): string {
-	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-	const runDir = outDir ? resolve(outDir) : join(tmpdir(), "omp-loop-guard-runs", `${stamp}-${scenario}`);
-	mkdirSync(runDir, { recursive: true });
-	return runDir;
-}
-
 function findChildSessionPath(sessionsDir: string): string | undefined {
 	return findSessionFiles(sessionsDir).find(path =>
 		readSessionMessages(path).some(
@@ -586,36 +673,19 @@ const REPRODUCED_FIXTURE_THRESHOLDS: Partial<Record<Scenario, number>> = {
 	interleaved: 8,
 	"arg-drift": 10,
 	alternating: 12,
+	sequence: 12,
 	"silent-drift": 8,
 };
 
-function evaluate(scenario: Scenario, messages: SessionMessage[], sessionsDir: string): ScenarioResult["status"] {
-	if (scenario === "subagent") {
-		const childFile = findChildSessionPath(sessionsDir);
-		if (!childFile) return "inconclusive";
-		const childMessages = readSessionMessages(childFile);
-		const childRecoveryIndex = childMessages.findIndex(
-			message =>
-				message.role === "user" && message.attribution === "agent" && message.text.includes(RECOVERY_MARKER),
-		);
-		const childRecoveryCount = childMessages.filter(
-			message =>
-				message.role === "user" && message.attribution === "agent" && message.text.includes(RECOVERY_MARKER),
-		).length;
-		const childFixtureResults = childMessages
-			.map((message, index) => ({ message, index }))
-			.filter(({ message }) => message.role === "toolResult" && message.text.includes(FIXTURE));
-		const childAfterRecovery =
-			childRecoveryIndex < 0
-				? childFixtureResults.length
-				: childFixtureResults.filter(({ index }) => index > childRecoveryIndex).length;
-		const childDone = childMessages.some(
-			message => message.role === "assistant" && message.text.includes("done"),
-		);
-		if (childRecoveryCount === 1 && childAfterRecovery === 0 && childDone) return "clean";
-		if (childRecoveryCount === 0 && childFixtureResults.length >= 4) return "reproduced";
-		return "inconclusive";
-	}
+interface SessionStats {
+	recoveryCount: number;
+	done: boolean;
+	fixtureResults: Array<{ index: number }>;
+	afterRecovery: number;
+	recovered: boolean;
+}
+
+function analyzeSession(messages: SessionMessage[], resultMarker: string): SessionStats {
 	const recoveryIndex = messages.findIndex(
 		message =>
 			message.role === "user" && message.attribution === "agent" && message.text.includes(RECOVERY_MARKER),
@@ -625,7 +695,6 @@ function evaluate(scenario: Scenario, messages: SessionMessage[], sessionsDir: s
 			message.role === "user" && message.attribution === "agent" && message.text.includes(RECOVERY_MARKER),
 	).length;
 	const done = messages.some(message => message.role === "assistant" && message.text.includes("done"));
-	const resultMarker = scenario === "silent-drift" ? SILENT_RESULT_TEXT : FIXTURE;
 	const fixtureResults = messages
 		.map((message, index) => ({ message, index }))
 		.filter(({ message }) => message.role === "toolResult" && message.text.includes(resultMarker));
@@ -633,21 +702,56 @@ function evaluate(scenario: Scenario, messages: SessionMessage[], sessionsDir: s
 		recoveryIndex < 0
 			? fixtureResults.length
 			: fixtureResults.filter(({ index }) => index > recoveryIndex).length;
-	const recovered = recoveryCount >= 1 && afterRecovery === 0 && done;
-	const threshold = REPRODUCED_FIXTURE_THRESHOLDS[scenario];
-	if (threshold !== undefined) {
-		if (recovered) return "clean";
-		if (recoveryCount === 0 && fixtureResults.length >= threshold) return "reproduced";
-		return "inconclusive";
-	}
-	if (scenario === "recover") {
-		if (recoveryCount === 1 && afterRecovery === 0 && done) return "clean";
-		if (recoveryCount === 0 && !done && fixtureResults.length >= 4) return "reproduced";
-		return "inconclusive";
-	}
-	if (recoveryCount === MAX_LOOP_RECOVERIES && !done) return "clean";
-	if (recoveryCount === 0 && !done && fixtureResults.length >= 4) return "reproduced";
+	return {
+		recoveryCount,
+		done,
+		fixtureResults,
+		afterRecovery,
+		recovered: recoveryCount >= 1 && afterRecovery === 0 && done,
+	};
+}
+
+function evaluateSubagent(sessionsDir: string): ScenarioResult["status"] {
+	const childFile = findChildSessionPath(sessionsDir);
+	if (!childFile) return "inconclusive";
+	const childMessages = readSessionMessages(childFile);
+	const stats = analyzeSession(childMessages, FIXTURE);
+	if (stats.recoveryCount === 1 && stats.afterRecovery === 0 && stats.done) return "clean";
+	if (stats.recoveryCount === 0 && stats.fixtureResults.length >= 4) return "reproduced";
 	return "inconclusive";
+}
+
+function thinkingLoopStatus(messages: SessionMessage[], recoveryCount: number): ScenarioResult["status"] {
+	const done = messages.some(message => message.role === "assistant" && message.text.includes("done"));
+	if (recoveryCount === 1 && done) return "clean";
+	if (recoveryCount === 0 && !done) return "reproduced";
+	return "inconclusive";
+}
+
+function evaluateThresholdScenario(stats: SessionStats, threshold: number): ScenarioResult["status"] {
+	if (stats.recovered) return "clean";
+	if (stats.recoveryCount === 0 && stats.fixtureResults.length >= threshold) return "reproduced";
+	return "inconclusive";
+}
+
+function evaluateRecoveryScenario(scenario: Scenario, stats: SessionStats): ScenarioResult["status"] {
+	const clean =
+		scenario === "recover"
+			? stats.recoveryCount === 1 && stats.afterRecovery === 0 && stats.done
+			: stats.recoveryCount === MAX_LOOP_RECOVERIES && !stats.done;
+	if (clean) return "clean";
+	if (stats.recoveryCount === 0 && !stats.done && stats.fixtureResults.length >= 4) return "reproduced";
+	return "inconclusive";
+}
+
+function evaluate(scenario: Scenario, messages: SessionMessage[], sessionsDir: string): ScenarioResult["status"] {
+	if (scenario === "subagent") return evaluateSubagent(sessionsDir);
+	const resultMarker = scenario === "silent-drift" ? SILENT_RESULT_TEXT : FIXTURE;
+	const stats = analyzeSession(messages, resultMarker);
+	const threshold = REPRODUCED_FIXTURE_THRESHOLDS[scenario];
+	if (threshold !== undefined) return evaluateThresholdScenario(stats, threshold);
+	if (scenario === "thinking-loop") return thinkingLoopStatus(messages, stats.recoveryCount);
+	return evaluateRecoveryScenario(scenario, stats);
 }
 
 async function runScenario(runDir: string, scenario: Scenario, extensionPath: string): Promise<ScenarioResult> {
@@ -703,10 +807,12 @@ async function main(): Promise<void> {
 		},
 	});
 	const scenario = values.scenario as Scenario;
-	if (!["arg-drift", "alternating", "interleaved", "recover", "runaway", "silent-drift", "subagent"].includes(scenario)) {
+	if (!["arg-drift", "alternating", "interleaved", "recover", "runaway", "sequence", "silent-drift", "subagent", "thinking-loop"].includes(scenario)) {
 		throw new Error(`Unknown scenario: ${scenario}`);
 	}
-	const runDir = createRunDir(values.out as string | undefined, scenario);
+	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+	const runDir = values.out ? resolve(values.out as string) : join(tmpdir(), "omp-loop-guard-runs", `${stamp}-${scenario}`);
+	mkdirSync(runDir, { recursive: true });
 	const extensionPath = resolveExtensionPath(
 		runDir,
 		values["extension-ref"] as string | undefined,

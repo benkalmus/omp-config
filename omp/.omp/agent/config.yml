@@ -112,6 +112,12 @@ compaction:
   autoContinue: true
 display:
   collapseCompacted: false
+  usage:
+    items:
+      - turn.time
+      - turn.tokens
+      - turn.cost
+      - request.stamp
 dev:
   autoqaConsent: denied
 memory:

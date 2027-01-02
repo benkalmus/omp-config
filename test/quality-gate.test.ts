@@ -5,12 +5,16 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import qualityGate, {
+	collectUntouchedNamedHotspotFindings,
 	dropNestedUnits,
 	extractScopedAddPaths,
+	isGitCommitCommand,
+	maybeBlockAdvisoryReview,
+	resolveHeadlessLateHotspotMs,
 	resolveTargetDir,
 	usesStagedIndex,
-	isGitCommitCommand,
 } from "../omp/.omp/agent/hooks/post/quality-gate.ts";
+import { diffReports, makeQualityReport, type FunctionMetric, type RuleFinding } from "../omp/.omp/agent/hooks/lib/quality.ts";
 import { goAdapter } from "../omp/.omp/agent/hooks/lib/adapters/go.ts";
 import { tsAdapter } from "../omp/.omp/agent/hooks/lib/adapters/ts.ts";
 import {
@@ -972,14 +976,21 @@ test("per-finding advisory review pauses once per unseen >=80% advisory, ignores
 		)) as { block?: boolean; reason?: string };
 		assert.equal(firstPause?.block, true);
 		assert.match(firstPause?.reason ?? "", /Advisory review \(1 high-confidence advisory finding\(s\) >= 80%\)/);
-		assert.match(firstPause?.reason ?? "", /Double-check each finding above/);
+		assert.match(firstPause?.reason ?? "", /re-running git commit on unchanged files/);
 
-		// Unchanged retry proceeds cleanly.
-		const retryOk = await toolCall(
+		// Zero-edit unchanged retry without fixing or Allow-Advisory MUST still block.
+		const unchangedRetry = (await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'refactor'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(unchangedRetry?.block, true);
+
+		// Explicit Allow-Advisory rationale waives that finding cleanly.
+		const waivedOk = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Advisory: dup-code:A.Run|B.Run separate protocol lifecycles'" } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		);
-		assert.equal(retryOk, undefined);
+		assert.equal(waivedOk, undefined);
 
 		// A brand-new >=80% advisory in a later commit/amend pauses once again.
 		curRuleFindings = [
@@ -1045,9 +1056,9 @@ test("unifies confirmation pause and >=80% advisory review into one single pause
 		assert.match(firstPause?.reason ?? "", /Allow-Test-Edit/);
 		assert.match(firstPause?.reason ?? "", /Advisory review \(1 high-confidence advisory finding\(s\) >= 80%\)/);
 
-		// Commit #2 with Allow-Test-Edit trailer succeeds immediately without a second advisory block.
+		// Commit #2 with both explicit trailers succeeds immediately without a second advisory block.
 		const secondCommit = await toolCall(
-			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Test-Edit: renamed test'" } },
+			{ toolName: "bash", input: { command: "git commit -m 'refactor\n\nAllow-Test-Edit: renamed test\nAllow-Advisory: dup-code:A.Run|B.Run intentional split'" } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		);
 		assert.equal(secondCommit, undefined);
@@ -1494,15 +1505,20 @@ test("untested-caller-package pauses once at [86%] when pkgA adds tests and pkgB
 		assert.match(first?.reason ?? "", /\[86%\] untested-caller-package/);
 		assert.match(first?.reason ?? "", /pkgB\/b\.go:1/);
 
-		const retry = await toolCall(
+		const unchangedRetry = (await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'feat: update A and B'" } },
 			ctx,
-		);
-		assert.equal(retry, undefined);
-		const res = (await toolResult(
-			{ toolName: "bash", input: { command: "git commit -m 'feat: update A and B'" } },
-			ctx,
-		)) as { additionalContext?: string };
+		)) as { block?: boolean; reason?: string };
+		assert.equal(unchangedRetry?.block, true, "zero-edit retry must never bypass untested-caller-package");
+
+		const waivedCmd = "git commit -m 'feat: update A and B\n\nAllow-Advisory: untested-caller-package:pkgB covered by integration harness'";
+		const headlessWaiveAttempt = (await toolCall({ toolName: "bash", input: { command: waivedCmd } }, ctx)) as { block?: boolean; reason?: string };
+		assert.equal(headlessWaiveAttempt?.block, true, "objective defect untested-caller-package must never be waivable in headless mode");
+
+		const interactiveCtx = { cwd: repo, hasUI: true, ui: { notify() {} } };
+		const interactiveRetry = await toolCall({ toolName: "bash", input: { command: waivedCmd } }, interactiveCtx);
+		assert.equal(interactiveRetry, undefined, "interactive mode honors explicit per-item Allow-Advisory waiver");
+		const res = (await toolResult({ toolName: "bash", input: { command: waivedCmd } }, interactiveCtx)) as { additionalContext?: string };
 		assert.match(res?.additionalContext ?? "", /untested-caller-package/);
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
@@ -1644,8 +1660,13 @@ test("coverageGate advisory and strict detect uncovered-diff-blocks and subsumed
 		assert.match(advPause?.reason ?? "", /\[83%\] uncovered-diff-blocks/);
 		assert.doesNotMatch(advPause?.reason ?? "", /\[82%\] subsumed-subtest-row/);
 
-		const advRetry = await toolCall(
+		const advUnchanged = (await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'feat: classify negatives'" } },
+			ctx,
+		)) as { block?: boolean; reason?: string };
+		assert.equal(advUnchanged?.block, true);
+		const advRetry = await toolCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: classify negatives\n\nAllow-Advisory: uncovered-diff-blocks:pkg defensive fallback'" } },
 			ctx,
 		);
 		assert.equal(advRetry, undefined);
@@ -1779,12 +1800,12 @@ test("dropped-rationale-comment pauses once at [83%], allows retry or Allow-Comm
 		assert.equal(paused?.block, true);
 		assert.match(paused?.reason ?? "", /\[83%\] dropped-rationale-comment/);
 
-		// 2) Retrying the commit proceeds once reviewed.
-		const retry = await toolCall(
+		// 2) Zero-edit retry without restoring the comment or adding Allow-Comment-Drop stays blocked.
+		const retry = (await toolCall(
 			{ toolName: "bash", input: { command: "git commit -m 'refactor: simplify Run'" } },
 			ctx,
-		);
-		assert.equal(retry, undefined);
+		)) as { block?: boolean; reason?: string };
+		assert.equal(retry?.block, true);
 
 		// 3) Reset session state: Allow-Comment-Drop trailer bypasses immediately.
 		await sessionStart({}, ctx);
@@ -2519,11 +2540,23 @@ test("iter22-headless-pause-block-emits-non-blocking-confirmation-footer-and-pas
 		)) as { block?: boolean; reason?: string };
 		assert.equal(first?.block, true);
 		assert.match(first?.reason ?? "", /Advisory review \(1 high-confidence advisory finding/);
-		assert.match(first?.reason ?? "", /0 hard-blocking findings — 1-shot confirmation pause/);
+		assert.match(first?.reason ?? "", /re-running git commit on unchanged files/);
 		assert.doesNotMatch(first?.reason ?? "", /Fix the blocking findings above/);
 
-		const retry = await toolCall(
+		const unchanged = (await toolCall(
 			{ toolName: "eval", input: { code: 'await d.commit("refactor: shrink Work")' } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(unchanged?.block, true);
+
+		const wrongWaiver = (await toolCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: shrink Work\\n\\nAllow-Advisory: low-yield-test-bloat:pkg boundary fixture")' } },
+			{ cwd: repo, hasUI: false, ui: { notify() {} } },
+		)) as { block?: boolean; reason?: string };
+		assert.equal(wrongWaiver?.block, true, "mismatched Allow-Advisory rule must not clear residual-touched-hotspot");
+
+		const retry = await toolCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: shrink Work\\n\\nAllow-Advisory: residual-touched-hotspot:Work core state machine")' } },
 			{ cwd: repo, hasUI: false, ui: { notify() {} } },
 		);
 		assert.equal(retry, undefined);
@@ -3051,10 +3084,26 @@ test("unchanged-retry-after-advisory-pause-never-double-pauses-when-late-advisor
 			headlessCtx,
 		);
 
+		const wrongWaiver = await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("refactor: update Run\\n\\nAllow-Advisory: uncovered-diff-blocks:pkg warm fallback")' } },
+			headlessCtx,
+		);
+		const waivedRetry = await onCall(
+			{
+				toolName: "eval",
+				input: {
+					code: 'await d.commit("refactor: update Run\\n\\nAllow-Advisory: dup-code:Run|Other distinct domain methods\\nAllow-Advisory: uncovered-diff-blocks:pkg warm fallback")',
+				},
+			},
+			headlessCtx,
+		);
+
 		// Assert
 		assert.equal(firstPause?.block, true);
 		assert.match(firstPause?.reason ?? "", /Advisory review/);
-		assert.equal(unchangedRetry, undefined, "unchanged retry after 1-shot advisory pause must pass immediately");
+		assert.equal((unchangedRetry as { block?: boolean } | undefined)?.block, true, "zero-edit retry must stay blocked");
+		assert.equal((wrongWaiver as { block?: boolean } | undefined)?.block, true, "mismatched Allow-Advisory never blanket-clears dup-code");
+		assert.equal(waivedRetry, undefined, "matching per-item Allow-Advisory waiver passes cleanly");
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
@@ -3302,4 +3351,223 @@ test("subagent-commits-enforce-quality-gate-and-respect-slice-commit-instruction
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}
+});
+
+test("headless-followup-commit-after-clean-commit-requires-git-amend-while-ui-and-sub-stay-exempt", async () => {
+	// Setup
+	const repo = initRepo({
+		"go.mod": "module example.com/amendguard\n\ngo 1.22\n",
+		"pkg/a.go": "package pkg\nfunc Run() int { return 1 }\n",
+		"pkg/a_test.go": 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { _ = Run() }\n',
+	});
+	try {
+		const rep = astReport({
+			functions: [{ file: "a.go", name: "Run", line: 2, cyclomatic: 1, cognitive: 0, exported: true }],
+		});
+		const { pi, handlers } = makePi({
+			astcheck: () => ({ code: 0, stdout: JSON.stringify(rep), stderr: "" }),
+		});
+		qualityGate(pi as never);
+		const onStart = handlers.get("session_start")!;
+		const onCall = handlers.get("tool_call")!;
+		const onResult = handlers.get("tool_result")!;
+		const headlessCtx = { cwd: repo, hasUI: false, ui: { notify() {} } };
+
+		// Action: Commit #1 lands cleanly in headless session.
+		await onStart({}, headlessCtx);
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 2 }\n");
+		stageRepoFile(repo, "pkg/a_test.go", 'package pkg\nimport "testing"\nfunc TestRun(t *testing.T) { _ = Run() }\nfunc TestRun2(t *testing.T) { if Run() != 2 { t.Fatal() } }\n');
+		const c1 = await onCall({ toolName: "bash", input: { command: "git commit -m 'feat: update Run'" } }, headlessCtx);
+		assert.equal(c1, undefined);
+		gitRun(repo, ["commit", "-q", "-m", "feat: update Run"]);
+		await onResult({ isError: false, toolName: "bash", input: { command: "git commit -m 'feat: update Run'" } }, headlessCtx);
+
+		// Follow-up edit + 2nd non-amend commit (commit.draft() or git commit -m) blocks in top-level headless mode.
+		stageRepoFile(repo, "pkg/a.go", "package pkg\nfunc Run() int { return 3 }\n");
+		const blockedSecond = (await onCall(
+			{ toolName: "eval", input: { code: 'await d.commit("fix: advisor rework")' } },
+			headlessCtx,
+		)) as { block?: boolean; reason?: string };
+		// Amending via bash succeeds cleanly; interactive UI and subagent contexts are also exempt.
+		const amendOk = await onCall(
+			{ toolName: "bash", input: { command: "git commit --amend --no-edit" } },
+			headlessCtx,
+		);
+		const uiOk = await onCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: interactive slice 2'" } },
+			{ cwd: repo, hasUI: true, ui: { notify() {} } },
+		);
+		const subOk = await onCall(
+			{ toolName: "bash", input: { command: "git commit -m 'feat: subagent slice'" } },
+			{ cwd: repo, hasUI: false, agent: { kind: "sub" }, ui: { notify() {} } },
+		);
+
+		// Assert
+		assert.equal(blockedSecond?.block, true);
+		assert.match(blockedSecond?.reason ?? "", /git commit --amend --no-edit/);
+		assert.equal(amendOk, undefined);
+		assert.equal(uiOk, undefined);
+		assert.equal(subOk, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("advisory-review-enforces-per-item-waivers-and-closes-headless-and-fallback-loopholes", () => {
+	// Setup
+	const crossAdvisories: RuleFinding[] = [
+		{
+			file: "a.go",
+			line: 10,
+			rule: "dup-code",
+			source: "astcheck:dup-code:parallel-method",
+			severity: "advisory",
+			symbol: "pair:A.Run|B.Run",
+			message: "parallel methods A.Run and B.Run (overlap=0.72)",
+		},
+		{
+			file: "b.go",
+			line: 1,
+			rule: "untested-caller-package",
+			source: "quality-gate:untested-caller-package",
+			severity: "advisory",
+			symbol: "pkgB",
+			message: "package pkgB modified without tests",
+		},
+		{
+			file: "c.go",
+			line: 25,
+			rule: "fallback-error-catch",
+			source: "astcheck:fallback:error-catch",
+			severity: "advisory",
+			symbol: "Run->legacyRun",
+			message: "catches error and falls back to legacyRun",
+		},
+	];
+
+	// Action: unrelated Allow-Advisory never blanket-clears dup-code.
+	const unrelatedWaiver = maybeBlockAdvisoryReview(
+		"strict",
+		"fix: refactor\n\nAllow-Advisory: uncovered-diff-blocks:pkg other",
+		new Set(),
+		[],
+		[crossAdvisories[0]!],
+		{ hasUI: false },
+	);
+	const matchingHeuristicWaiver = maybeBlockAdvisoryReview(
+		"strict",
+		"fix: refactor\n\nAllow-Advisory: dup-code:A.Run|B.Run distinct domains",
+		new Set(),
+		[],
+		[crossAdvisories[0]!],
+		{ hasUI: false },
+	);
+	const headlessObjectiveBlocked = maybeBlockAdvisoryReview(
+		"strict",
+		"fix: refactor\n\nAllow-Advisory: untested-caller-package:pkgB excuse",
+		new Set(),
+		[],
+		[crossAdvisories[1]!],
+		{ hasUI: false },
+	);
+	const headlessFallbackWrongTrailerBlocked = maybeBlockAdvisoryReview(
+		"strict",
+		"fix: refactor\n\nAllow-Advisory: fallback-error-catch:Run->legacyRun wrong trailer",
+		new Set(),
+		[],
+		[crossAdvisories[2]!],
+		{ hasUI: false },
+	);
+	const headlessFallbackUnchangedBlocked = maybeBlockAdvisoryReview(
+		"strict",
+		"fix: refactor",
+		new Set(),
+		[],
+		[crossAdvisories[2]!],
+		{ hasUI: false },
+	);
+	const headlessRequestedFallbackWaived = maybeBlockAdvisoryReview(
+		"strict",
+		"fix: refactor\n\nAllow-Fallback: fallback-error-catch:Run->legacyRun spec explicitly requires fallback",
+		new Set(),
+		[],
+		[crossAdvisories[2]!],
+		{ hasUI: false },
+	);
+	const interactiveFallbackWaived = maybeBlockAdvisoryReview(
+		"strict",
+		"fix: refactor\n\nAllow-Fallback: fallback-error-catch:Run->legacyRun user approved",
+		new Set(),
+		[],
+		[crossAdvisories[2]!],
+		{ hasUI: true },
+	);
+
+	// Assert
+	assert.match(unrelatedWaiver ?? "", /dup-code/);
+	assert.equal(matchingHeuristicWaiver, null);
+	assert.match(headlessObjectiveBlocked ?? "", /untested-caller-package/);
+	assert.match(headlessFallbackWrongTrailerBlocked ?? "", /fallback-error-catch/);
+	assert.match(headlessFallbackUnchangedBlocked ?? "", /fallback-error-catch/);
+	assert.equal(headlessRequestedFallbackWaived, null);
+	assert.equal(interactiveFallbackWaived, null);
+});
+
+test("untouched-named-hotspot-and-proportional-late-headless-deadline", () => {
+	// Setup
+	const baseFn = (overrides: Partial<FunctionMetric> & { file: string; name: string; line: number }): FunctionMetric => ({
+		cyclomatic: 1,
+		cognitive: 0,
+		paramCount: 0,
+		exported: false,
+		passThrough: false,
+		...overrides,
+	});
+	const before = makeQualityReport({
+		productionLines: 80,
+		functions: [
+			baseFn({ file: "main.go", name: "RunMain", line: 10, cyclomatic: 15, cognitive: 26 }),
+			baseFn({ file: "main.go", name: "validateSources", line: 50, cyclomatic: 13, cognitive: 14 }),
+			baseFn({ file: "source.go", name: "buildSource", line: 10, cyclomatic: 9, cognitive: 19 }),
+		],
+		singleUse: [],
+		spacedSubtests: [],
+		suppressions: [],
+		testSkips: [],
+		deadPrivate: [],
+		ruleFindings: [],
+	});
+	const after = makeQualityReport({
+		productionLines: 75,
+		functions: [
+			baseFn({ file: "main.go", name: "RunMain", line: 10, cyclomatic: 6, cognitive: 8 }),
+			baseFn({ file: "main.go", name: "validateSources", line: 50, cyclomatic: 13, cognitive: 14 }),
+			baseFn({ file: "source.go", name: "buildSource", line: 10, cyclomatic: 9, cognitive: 19 }),
+		],
+		singleUse: [],
+		spacedSubtests: [],
+		suppressions: [],
+		testSkips: [],
+		deadPrivate: [],
+		ruleFindings: [],
+	});
+	const diff = diffReports(before, after);
+	const unitFuncs = new Map<string, FunctionMetric[]>([["pkg", after.functions]]);
+
+	// Action
+	const hits = collectUntouchedNamedHotspotFindings(
+		[{ pkg: "pkg", diff }],
+		unitFuncs,
+		new Set(["validateSources", "source.go"]),
+	);
+
+	// Assert
+	assert.equal(hits.length, 1);
+	assert.equal(hits[0]!.severity, "universal");
+	assert.match(hits[0]!.message, /untouched-named-hotspot/);
+	assert.equal(hits[0]!.details?.length, 2);
+	assert.match(hits[0]!.details![0]!, /validateSources/);
+	assert.match(hits[0]!.details![1]!, /buildSource/);
+	assert.equal(resolveHeadlessLateHotspotMs("600"), 492_000);
+	assert.equal(resolveHeadlessLateHotspotMs(undefined), 738_000);
 });

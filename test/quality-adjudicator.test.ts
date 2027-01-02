@@ -8,9 +8,11 @@ import test from "node:test";
 import {
 	AdjudicatorCache,
 	OnnxWorkerDecisionClient,
+	adjudicateFallbackFindings,
 	adjudicateGuardReport,
 	adjudicateNewFindings,
 	adjudicatorUnavailableReason,
+	combineAdjudicatorVerdict,
 	defaultAdjudicatorConfig,
 	parseAdjudicatorConfig,
 	redactCodeSecrets,
@@ -21,6 +23,7 @@ import {
 	type AdjudicatorRequest,
 } from "../omp/.omp/agent/hooks/lib/adjudicator.ts";
 import {
+	parseFallbackProbabilities,
 	resolveDefaultModelDir,
 	type AdjudicatorRequest as ClientRequest,
 	type DecisionClient,
@@ -700,6 +703,156 @@ test("diff-provenance-gate-preserves-newly-minted-pairs-while-suppressing-preexi
 		assert.equal(resPromoted[0].severity, "error", "promoteAdvisories=true promotes diff-minted similar-function to error");
 		assert.equal(resPromoted[1].severity, "error", "promoteAdvisories=true promotes sibling-dup similar-function to error");
 		assert.equal(resPromoted[2].severity, "error", "promoteAdvisories=true also promotes high-TP shared-block");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("structural-dup-rules-skip-boilerplate-suppression-while-preserving-tension-downgrades", () => {
+	// Setup
+	const cfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress" };
+	const lowLogicProbs = { sameDomainLogic: 0.01, mergeNeedsModeFlag: 0.05, crossesLayerBoundary: 0.05 };
+	const modeFlagProbs = { sameDomainLogic: 0.02, mergeNeedsModeFlag: 0.85, crossesLayerBoundary: 0.05 };
+	const layerProbs = { sameDomainLogic: 0.02, mergeNeedsModeFlag: 0.05, crossesLayerBoundary: 0.88 };
+
+	// Action
+	const fnSuppressed = combineAdjudicatorVerdict(lowLogicProbs, "error", cfg, "dup-code:similar-function");
+	const oneSidedSimilarStruct = combineAdjudicatorVerdict(lowLogicProbs, "advisory", cfg, "dup-code:similar-struct");
+	const structKept = combineAdjudicatorVerdict(lowLogicProbs, "error", cfg, "dup-code:duplicate-struct");
+	const methodKept = combineAdjudicatorVerdict(lowLogicProbs, "advisory", cfg, "dup-code:parallel-method");
+	const structModeDowngraded = combineAdjudicatorVerdict(modeFlagProbs, "error", cfg, "dup-code:duplicate-struct");
+	const methodLayerDowngraded = combineAdjudicatorVerdict(layerProbs, "error", cfg, "dup-code:parallel-method");
+
+	// Assert
+	assert.equal(fnSuppressed.action, "suppress", "non-structural function rule still suppresses low-logic boilerplate");
+	assert.equal(oneSidedSimilarStruct.action, "suppress", "1-sided legacy-vs-new similar-struct allows scope extraction");
+	assert.equal(structKept.action, "keep", "duplicate-struct must not be suppressed by low sameDomainLogic");
+	assert.equal(methodKept.action, "keep", "parallel-method must not be suppressed by low sameDomainLogic");
+	assert.equal(structModeDowngraded.action, "downgrade", "mode-flag tension downgrade remains intact");
+	assert.equal(methodLayerDowngraded.action, "downgrade", "layer-boundary tension downgrade remains intact");
+});
+
+test("adjudicate-fallback-findings-promotes-suppresses-and-guards-empty-intent", async () => {
+	// Setup
+	const dir = mkdtempSync(join(tmpdir(), "fallback-adj-"));
+	try {
+		writeFileSync(
+			join(dir, "svc.go"),
+			[
+				"package svc",
+				"func fetch(id string) string {",
+				"  res, err := fetchV2(id)",
+				"  if err != nil {",
+				"    return fetchLegacy(id)",
+				"  }",
+				"  return res",
+				"}",
+			].join("\n"),
+		);
+		const shadowCfg: AdjudicatorConfig = { ...defaultAdjudicatorConfig(), mode: "suppress" };
+		assert.equal(shadowCfg.fallbackMode, "shadow", "fallback ONNX defaults to shadow mode until v2 clears generalization gates");
+		const cfg: AdjudicatorConfig = { ...shadowCfg, fallbackMode: "enforce" };
+		const finding: RuleFinding = {
+			file: "svc.go",
+			line: 4,
+			rule: "fallback-error-catch",
+			source: "astcheck:fallback:error-catch",
+			severity: "advisory",
+			symbol: "fetch->fetchLegacy",
+			message: "catches error and calls fetchLegacy [provenance: primary=NEW secondary=HEAD]",
+			spanA: { file: "svc.go", startLine: 4, endLine: 6 },
+		};
+		const parsedSnake = parseFallbackProbabilities({
+			unrequested_fallback: 0.91,
+			intended_resilience: 0.05,
+			silent_state_masking: 0.82,
+		});
+		assert.deepEqual(parsedSnake, {
+			unrequestedFallback: 0.91,
+			intendedResilience: 0.05,
+			silentStateMasking: 0.82,
+		});
+
+		const seenRequests: ClientRequest[] = [];
+		const makeClient = (fb: { unrequestedFallback: number; intendedResilience: number; silentStateMasking: number }): DecisionClient => ({
+			async evaluate(req) {
+				seenRequests.push(req);
+				return {
+					probabilities: { sameDomainLogic: 0, mergeNeedsModeFlag: 0, crossesLayerBoundary: 0 },
+					fallbackProbabilities: fb,
+					latencyMs: 5,
+				};
+			},
+		});
+
+		// Action
+		const shadowLogFile = join(dir, "telemetry", "fallback_shadow.jsonl");
+		const prevShadowEnv = process.env.OMP_ADJUDICATOR_SHADOW_LOG;
+		process.env.OMP_ADJUDICATOR_SHADOW_LOG = shadowLogFile;
+		const envMergedCfg = parseAdjudicatorConfig({ mode: "suppress" });
+		if (prevShadowEnv === undefined) delete process.env.OMP_ADJUDICATOR_SHADOW_LOG;
+		else process.env.OMP_ADJUDICATOR_SHADOW_LOG = prevShadowEnv;
+		assert.equal(envMergedCfg.shadowLogPath, shadowLogFile, "parseAdjudicatorConfig preserves OMP_ADJUDICATOR_SHADOW_LOG");
+
+		const shadowKept = await adjudicateFallbackFindings([finding], {
+			config: envMergedCfg,
+			snapshotDir: dir,
+			trustedIntentText: "Cut over directly to fetchV2.",
+			client: makeClient({ unrequestedFallback: 0.95, intendedResilience: 0.02, silentStateMasking: 0.50 }),
+			cache: new AdjudicatorCache(),
+		});
+		assert.equal(shadowKept.length, 1);
+		assert.equal(shadowKept[0]!.severity, "advisory", "default shadow fallbackMode must never promote or suppress live findings");
+		const shadowRow = JSON.parse(readFileSync(shadowLogFile, "utf8").trim()) as Record<string, unknown>;
+		assert.equal(shadowRow.rule, "fallback:error-catch");
+		assert.equal(shadowRow.mode, "shadow");
+		seenRequests.length = 0;
+
+		const promoted = await adjudicateFallbackFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			trustedIntentText: "Cut over directly to fetchV2.",
+			fallbackCoverageTag: "fallback_cov=0",
+			client: makeClient({ unrequestedFallback: 0.88, intendedResilience: 0.06, silentStateMasking: 0.40 }),
+			cache: new AdjudicatorCache(),
+		});
+		const suppressed = await adjudicateFallbackFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			trustedIntentText: "Keep legacy fallback if fetchV2 fails.",
+			client: makeClient({ unrequestedFallback: 0.12, intendedResilience: 0.85, silentStateMasking: 0.10 }),
+			cache: new AdjudicatorCache(),
+		});
+		const emptyIntentKept = await adjudicateFallbackFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			trustedIntentText: "",
+			client: makeClient({ unrequestedFallback: 0.10, intendedResilience: 0.92, silentStateMasking: 0.05 }),
+			cache: new AdjudicatorCache(),
+		});
+		const errorKept = await adjudicateFallbackFindings([finding], {
+			config: cfg,
+			snapshotDir: dir,
+			trustedIntentText: "Keep legacy fallback.",
+			client: {
+				async evaluate() {
+					throw new Error("fallback-model-unavailable");
+				},
+			},
+			cache: new AdjudicatorCache(),
+		});
+
+		// Assert
+		assert.equal(seenRequests[0]?.rule, "fallback:error-catch");
+		assert.match(seenRequests[0]?.snippetA ?? "", /fallback_cov=0/);
+		assert.equal(promoted.length, 1);
+		assert.equal(promoted[0]!.severity, "error");
+		assert.match(promoted[0]!.message, /\[fallback-adjudicator:unrequested p=0\.88\]/);
+		assert.equal(suppressed.length, 0, "intended resilience with trusted intent suppresses advisory");
+		assert.equal(emptyIntentKept.length, 1, "empty trustedIntentText must never suppress fallback advisory");
+		assert.equal(emptyIntentKept[0]!.severity, "advisory");
+		assert.equal(errorKept.length, 1, "worker error preserves advisory fail-safely");
+		assert.equal(errorKept[0]!.severity, "advisory");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

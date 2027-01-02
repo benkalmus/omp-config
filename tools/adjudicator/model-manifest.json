@@ -110,5 +110,26 @@
       "opus_iter26_replay_promoted_errors_if_promote_advisories": 0,
       "opus_iter26_replay_suppressed": "17/18"
     }
+  },
+  "fallback_checkpoints": {
+    "active_default_mode": "shadow",
+    "active_bundled_version": "fallback-v1",
+    "fallback-v1": {
+      "version": "fallback-v1",
+      "status": "shadow_only_shortcut_confounded",
+      "float_weights_preserved": false,
+      "fp32_onnx_preserved": false,
+      "note": "v1 preserved int8 ONNX, tokenizer, calibration, split JSONLs, and eval_report; float PyTorch weights and fp32 ONNX are preserved starting in v2+.",
+      "checkpoint_dir": "../omp-config-wt/model-checkpoints/fallback-v1",
+      "onnx_sha256": "5ea4ff5859d7eb1c616988e750690c147a3e14222ca984959a659784078e79bb",
+      "tokenizer_sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+      "calibration_sha256": "b1d4e2579a252bdf5d4dc5212aa33e27c2b3c62fb29b9e82c3d178c63a0f2e35",
+      "split_sha256": {
+        "holdout.jsonl": "2d1c7074f71e585d47277d145684742832ad265c8f0fd20ce9b7a1863bc7ef52",
+        "real_holdout.jsonl": "0883ef68b4b72c95613bae63ba42933affc6240adc35ef124142df834f4c944b",
+        "train.jsonl": "d6284f90e036379a12353720ff104161a4a2e76360a548466871553d221f89c7",
+        "val.jsonl": "671c7f5240ef239289985bd5405f9de4e477ed26cf316044295b1c8753b46afd"
+      }
+    }
   }
 }

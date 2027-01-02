@@ -1,5 +1,12 @@
 import {
+	annotateFallbackFindings,
+	collectFunctionSymbols,
+	collectLegacyCompatShimFindings,
+	collectTestPinnedDeadCodeFindings,
+} from "./fallback-rules.ts";
+import {
 	collectTopologyFindings,
+	dirOfRelFile,
 	resolveParamViolationAdvice,
 	resolveRuleTensions,
 	type SlicingBudgetContext,
@@ -51,6 +58,23 @@ export class AnalysisError extends Error {
 	}
 }
 
+interface DelegatesToInfo {
+	target: string;
+	injectsDefaults: boolean;
+}
+
+export interface SymbolRefItem {
+	file: string;
+	line: number;
+	name: string;
+	kind: "func" | "method" | "type";
+	exported: boolean;
+	prodRefs: number;
+	testRefs: number;
+	completeness: "exact" | "open";
+	testRefSite?: string;
+}
+
 export interface FunctionMetric {
 	file: string;
 	name: string;
@@ -66,6 +90,7 @@ export interface FunctionMetric {
 	closures?: number;
 	maxDepth?: number;
 	maxNestingDepth?: number;
+	delegatesTo?: DelegatesToInfo;
 }
 
 export interface SingleUseItem {
@@ -165,6 +190,7 @@ export interface QualityReport {
 	summary: QualitySummary;
 	fileStats?: Record<string, FileBudgetStat>;
 	prodTypes?: ProdTypeInfo[];
+	symbolRefs?: SymbolRefItem[];
 	functions: FunctionMetric[];
 	testFunctions?: SymbolItem[];
 	singleUse: SingleUseItem[];
@@ -233,6 +259,8 @@ const MID_EDIT_SUPPRESSED_RULES = new Set([
 	"fragment-file",
 	"premature-file-split",
 	"redundant-receiver-param",
+	"test-pinned-dead-code",
+	"legacy-compat-shim",
 ]);
 
 function isMidEditDeferredBagRule(item: RuleFinding): boolean {
@@ -255,6 +283,12 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"no-hardcoded-credential": 92,
 	"fragment-file": 90,
 	"no-hardcoded-path": 90,
+	"test-pinned-dead-code": 90,
+	"legacy-compat-shim": 89,
+	"untouched-named-hotspot": 90,
+	"fallback-error-catch": 86,
+	"fallback-dual-field": 86,
+	"dead-param-fallback": 85,
 	"zero-diff-coverage-test": 89,
 	"residual-touched-hotspot": 89,
 	"redundant-helper-fanin": 89,
@@ -280,6 +314,7 @@ const STATIC_RULE_SCORES: Record<string, number> = {
 	"tautological-mock-matrix": 84,
 	"e2e-error-matrix": 84,
 	"low-yield-test-bloat": 84,
+	"eager-error-arg": 84,
 	"unmerged-target-tests": 83,
 	"dropped-rationale-comment": 83,
 	"uncovered-diff-blocks": 83,
@@ -317,24 +352,16 @@ const DYNAMIC_RULE_SCORES: Record<string, DynamicRuleScorer> = {
 	"new-struct-sprawl": item => (item.severity === "error" ? 89 : 88),
 	"mode-param": item => (item.severity === "error" ? 85 : 84),
 	"type-lifetime": item => (item.severity === "error" ? 82 : item.message.includes("unpacked by callers") ? 84 : 60),
-	"similar-function": item => (isSameDirCrossFile(item) ? 83 : 78),
+	"similar-function": item =>
+		item.spanA && item.spanB && item.spanA.file !== item.spanB.file && dirOfRelFile(item.spanA.file) === dirOfRelFile(item.spanB.file)
+			? 83
+			: 78,
 	"no-hardcoded-endpoint": item => (item.severity === "error" ? 90 : 74),
 	"infinite-poll-loop": item => (item.severity === "error" ? 86 : 75),
 	"shellcheck": item => (item.severity === "error" ? 86 : 68),
 	"shared-block": item => 48 + ((parseSignalRatio(item.message) ?? 0) >= 0.8 ? 10 : 0),
 	"repeated-guard": item => 42 + ((item.value ?? 0) >= 3 ? 10 : 0),
 };
-
-function dirOfSpanFile(file: string): string {
-	const norm = file.replaceAll("\\", "/");
-	const idx = norm.lastIndexOf("/");
-	return idx >= 0 ? norm.slice(0, idx) : "";
-}
-
-function isSameDirCrossFile(item: RuleFinding): boolean {
-	if (!item.spanA || !item.spanB || item.spanA.file === item.spanB.file) return false;
-	return dirOfSpanFile(item.spanA.file) === dirOfSpanFile(item.spanB.file);
-}
 
 function parseSignalRatio(message: string): number | undefined {
 	const match = SIGNAL_RATIO_RE.exec(message);
@@ -354,10 +381,78 @@ function baseRuleScore(item: RuleFinding): number {
 
 export function scoreRuleFinding(item: RuleFinding): number {
 	let score = baseRuleScore(item);
+	if (item.rule === "test-pinned-dead-code" && item.severity === "advisory") return 88;
+	if (item.rule === "legacy-compat-shim" && item.severity === "advisory") return 87;
 	if (item.rule === "dup-code" && item.severity === "advisory" && item.value !== undefined && item.value >= 3) {
 		score += Math.min(15, (item.value - 2) * 5);
 	}
 	return Math.max(0, Math.min(100, Math.round(score)));
+}
+
+export function normalizeDelegatesTo(raw: unknown): DelegatesToInfo | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const obj = raw as Record<string, unknown>;
+	const target = typeof obj.target === "string" ? obj.target.trim() : "";
+	if (!target) return undefined;
+	return {
+		target,
+		injectsDefaults: Boolean(obj.injectsDefaults ?? obj.injects_defaults),
+	};
+}
+
+function numField(obj: Record<string, unknown>, primary: string, alt: string, fallback = 0): number {
+	const raw = obj[primary] ?? obj[alt];
+	return typeof raw === "number" ? raw : fallback;
+}
+
+export function normalizeFindingSpan(raw: unknown): FindingSpan | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const obj = raw as Record<string, unknown>;
+	const file = typeof obj.file === "string" ? obj.file : "";
+	const startLine = numField(obj, "startLine", "start_line");
+	const endLine = numField(obj, "endLine", "end_line");
+	if (!file || startLine <= 0 || endLine < startLine) return undefined;
+	return { file, startLine, endLine };
+}
+
+function toSymbolRefKind(raw: unknown): SymbolRefItem["kind"] {
+	if (raw === "method" || raw === "type") return raw;
+	return "func";
+}
+
+function strField(obj: Record<string, unknown>, primary: string, alt?: string): string {
+	const raw = alt ? (obj[primary] ?? obj[alt]) : obj[primary];
+	return typeof raw === "string" ? raw : "";
+}
+
+function toSymbolRefItem(raw: unknown): SymbolRefItem | null {
+	if (!raw || typeof raw !== "object") return null;
+	const obj = raw as Record<string, unknown>;
+	const name = strField(obj, "name");
+	if (!name) return null;
+	const testRefSite = strField(obj, "testRefSite", "test_ref_site");
+	const item: SymbolRefItem = {
+		file: strField(obj, "file"),
+		line: numField(obj, "line", "line", 1),
+		name,
+		kind: toSymbolRefKind(obj.kind),
+		exported: Boolean(obj.exported),
+		prodRefs: numField(obj, "prodRefs", "prod_refs"),
+		testRefs: numField(obj, "testRefs", "test_refs"),
+		completeness: obj.completeness === "exact" ? "exact" : "open",
+	};
+	if (testRefSite) item.testRefSite = testRefSite;
+	return item;
+}
+
+export function normalizeSymbolRefs(raw: unknown): SymbolRefItem[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const out: SymbolRefItem[] = [];
+	for (const entry of raw) {
+		const item = toSymbolRefItem(entry);
+		if (item) out.push(item);
+	}
+	return out;
 }
 
 function compareScoredFindings(
@@ -418,6 +513,7 @@ export function makeQualityReport(input: QualityReportInput): QualityReport {
 		metadata: input.metadata,
 		fileStats: input.fileStats,
 		...(input.prodTypes !== undefined ? { prodTypes: input.prodTypes } : {}),
+		...(input.symbolRefs !== undefined ? { symbolRefs: input.symbolRefs } : {}),
 		summary: {
 			productionLines: input.productionLines,
 			totalCognitive,
@@ -480,31 +576,67 @@ function defaultTopologyOptions(
 }
 
 function promoteNewHelperModeParams(addedFuncs: FunctionMetric[], findings: RuleFinding[]): RuleFinding[] {
-	if (addedFuncs.length === 0) return findings;
-	const newUnexported = new Set<string>();
-	for (const fn of addedFuncs) {
-		if (fn.exported) continue;
-		newUnexported.add(fn.name);
-		const dot = fn.name.lastIndexOf(".");
-		if (dot >= 0) newUnexported.add(fn.name.slice(dot + 1));
-	}
+	const newUnexported = collectFunctionSymbols(addedFuncs.filter(fn => !fn.exported));
 	if (newUnexported.size === 0) return findings;
-	return findings.map(rf =>
-		rf.rule === "mode-param" && rf.severity === "advisory" && rf.symbol && newUnexported.has(rf.symbol)
+	return findings.map(rf => {
+		const baseSym = rf.symbol?.split(":")[0] ?? "";
+		return rf.rule === "mode-param" && rf.severity === "advisory" && baseSym && newUnexported.has(baseSym)
 			? { ...rf, severity: "error" }
-			: rf,
-	);
+			: rf;
+	});
 }
 
-function collectResidualHotspotFindings(functions: QualityDelta["functions"]): RuleFinding[] {
+function promoteRefactorEagerErrorArgs(addedFuncs: FunctionMetric[], findings: RuleFinding[]): RuleFinding[] {
+	const newSymbols = collectFunctionSymbols(addedFuncs);
+	if (newSymbols.size === 0) return findings;
+	return findings.map(rf => {
+		const baseSym = rf.symbol?.split(":")[0] ?? "";
+		return rf.rule === "eager-error-arg" && rf.severity === "commit-hint" && baseSym && newSymbols.has(baseSym)
+			? { ...rf, severity: "advisory" }
+			: rf;
+	});
+}
+
+function exceedsGuardFunctionLimits(fn: FunctionMetric): boolean {
+	return fn.cyclomatic > GUARD_MAX_CYCLOMATIC || fn.cognitive > GUARD_MAX_COGNITIVE;
+}
+
+function isSevereIncompleteHotspot(before: FunctionMetric, after: FunctionMetric): boolean {
+	if (after.cyclomatic >= 14 || after.cognitive >= 20) return true;
+	return after.cyclomatic >= before.cyclomatic && after.cognitive >= before.cognitive;
+}
+
+function formatBlockingHotspotMessage(before: FunctionMetric, after: FunctionMetric): string {
+	const unreduced = after.cyclomatic >= before.cyclomatic && after.cognitive >= before.cognitive;
+	if (unreduced) {
+		return `edited function ${after.name} modified body without reducing complexity (cyc ${before.cyclomatic}->${after.cyclomatic}, cog ${before.cognitive}->${after.cognitive}) while above guard limits (max cyc<=10, cog<=15); unify shared branches and flatten ${after.name} to cyc<=10, cog<=15`;
+	}
+	return `edited function ${after.name} (cyc ${before.cyclomatic}->${after.cyclomatic}, cog ${before.cognitive}->${after.cognitive}) still far exceeds guard limits (cyc>=14 or cog>=20; max cyc<=10, cog<=15); unify duplicated branches into one shared helper/method until <= 10/15`;
+}
+
+function formatAdvisoryHotspotMessage(before: FunctionMetric, after: FunctionMetric): string {
+	return `edited function ${after.name} reduced complexity (cyc ${before.cyclomatic}->${after.cyclomatic}, cog ${before.cognitive}->${after.cognitive}) but still exceeds hotspot limits (max cyc<=10, cog<=15); double-check whether core duplicated branches inside ${after.name} can be unified rather than only extracting leaf helpers`;
+}
+
+function collectResidualHotspotFindings(functions: QualityDelta["functions"], cogDelta: number): RuleFinding[] {
 	const findings: RuleFinding[] = [];
-	for (const change of functions.changed) {
-		const reduced =
-			change.after.cognitive < change.before.cognitive ||
-			change.after.cyclomatic < change.before.cyclomatic;
-		const stillHot = isComplexityHotspot(change.after);
-		if (!reduced || !stillHot) continue;
-		const { before, after } = change;
+	for (const { before, after } of functions.changed) {
+		if (!hasFunctionBodyChange(before, after) || !exceedsGuardFunctionLimits(before)) continue;
+		if (cogDelta < 0 && exceedsGuardFunctionLimits(after) && isSevereIncompleteHotspot(before, after)) {
+			findings.push({
+				rule: "residual-touched-hotspot",
+				file: after.file,
+				line: after.line,
+				severity: "error",
+				source: "quality:residual-touched-hotspot",
+				symbol: after.name,
+				value: Math.max(after.cyclomatic, after.cognitive),
+				message: formatBlockingHotspotMessage(before, after),
+			});
+			continue;
+		}
+		const reduced = after.cognitive < before.cognitive || after.cyclomatic < before.cyclomatic;
+		if (!reduced || !isComplexityHotspot(after)) continue;
 		findings.push({
 			rule: "residual-touched-hotspot",
 			file: after.file,
@@ -513,10 +645,43 @@ function collectResidualHotspotFindings(functions: QualityDelta["functions"]): R
 			source: "quality:residual-touched-hotspot",
 			symbol: after.name,
 			value: after.cognitive,
-			message: `edited function ${after.name} reduced complexity (cyc ${before.cyclomatic}->${after.cyclomatic}, cog ${before.cognitive}->${after.cognitive}) but still exceeds hotspot limits (max cyc<=10, cog<=15); double-check whether core duplicated branches inside ${after.name} can be unified rather than only extracting leaf helpers`,
+			message: formatAdvisoryHotspotMessage(before, after),
 		});
 	}
 	return findings;
+}
+
+function collectBodyModifiedKeys(functions: QualityDelta["functions"]): Set<string> {
+	const keys = new Set<string>();
+	for (const { before, after } of functions.changed) {
+		if (hasFunctionBodyChange(before, after)) keys.add(`${after.file}|${after.name}`);
+	}
+	return keys;
+}
+
+function collectSurvivingReceiverFindings(
+	after: QualityReport,
+	functions: QualityDelta["functions"],
+	existing: RuleFinding[],
+	cogDelta: number,
+): RuleFinding[] {
+	const rules = after.ruleFindings ?? [];
+	if (cogDelta >= 0 || rules.length === 0) return [];
+	const bodyChanged = collectBodyModifiedKeys(functions);
+	if (bodyChanged.size === 0) return [];
+	const seen = new Set(existing.map(f => `${f.rule}|${f.file}|${f.symbol ?? ""}`));
+	return rules
+		.filter(rf => rf.rule === "redundant-receiver-param" && Boolean(rf.symbol))
+		.filter(rf => bodyChanged.has(`${rf.file}|${rf.symbol!.split(":")[0]}`) && !seen.has(`${rf.rule}|${rf.file}|${rf.symbol}`))
+		.map(rf => ({ ...rf, severity: "error" as const }));
+}
+
+export function midEditDeferredDiffFindings(base: QualityReport | null, current: QualityReport): RuleFinding[] {
+	if (!base) return [];
+	return [
+		...collectTestPinnedDeadCodeFindings(base, current),
+		...collectLegacyCompatShimFindings(diffFunctions(base.functions, current.functions)),
+	];
 }
 
 export function diffReports(
@@ -526,18 +691,26 @@ export function diffReports(
 ): QualityDelta {
 	const b = before.summary;
 	const a = after.summary;
+	const cogDelta = a.totalCognitive - b.totalCognitive;
 	const fnDiff = diffFunctions(before.functions, after.functions);
 	const topology = defaultTopologyOptions(before, after, options?.topology);
+	const newlyIntroduced = filterNewlyIntroducedRules(
+		before,
+		diffRuleFindings(before.ruleFindings, after.ruleFindings),
+		options?.splitFileCognitive,
+	);
+	const modePromoted = promoteNewHelperModeParams(fnDiff.added, newlyIntroduced);
+	const promoted =
+		cogDelta < 0 && before.functions.length > 0
+			? promoteRefactorEagerErrorArgs(fnDiff.added, modePromoted)
+			: modePromoted;
+	const enriched = annotateFallbackFindings(before, fnDiff, promoted);
 	const rawFindings = [
-		...promoteNewHelperModeParams(
-			fnDiff.added,
-			filterNewlyIntroducedRules(
-				before,
-				diffRuleFindings(before.ruleFindings, after.ruleFindings),
-				options?.splitFileCognitive,
-			),
-		),
-		...collectResidualHotspotFindings(fnDiff),
+		...enriched,
+		...collectTestPinnedDeadCodeFindings(before, after),
+		...collectLegacyCompatShimFindings(fnDiff),
+		...collectSurvivingReceiverFindings(after, fnDiff, enriched, cogDelta),
+		...collectResidualHotspotFindings(fnDiff, cogDelta),
 		...collectTopologyFindings(before, after, topology),
 	];
 	return {
@@ -553,11 +726,11 @@ export function diffReports(
 			dead_private_count: a.deadPrivateCount - b.deadPrivateCount,
 			hotspot_count: a.hotspotCount - b.hotspotCount,
 		},
-		added_suppressions: diffDirectives(before.suppressions, after.suppressions),
-		added_test_skips: diffDirectives(before.testSkips, after.testSkips),
+		added_suppressions: diffByFileAndField(before.suppressions, after.suppressions, "text"),
+		added_test_skips: diffByFileAndField(before.testSkips, after.testSkips, "text"),
 		added_dead_private: diffFileNamedItems(before.deadPrivate, after.deadPrivate),
 		added_single_use: diffFileNamedItems(before.singleUse, after.singleUse),
-		added_spaced_subtests: diffSubtests(before.spacedSubtests, after.spacedSubtests),
+		added_spaced_subtests: diffByFileAndField(before.spacedSubtests, after.spacedSubtests, "name"),
 		added_rule_findings: resolveRuleTensions(before, after, rawFindings, topology),
 		file_cognitive_growth: diffFileCognitiveGrowth(before.functions, after.functions),
 		functions: fnDiff,
@@ -1153,15 +1326,19 @@ function diffFileCognitiveGrowth(
 		.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-function diffDirectives(before: DirectiveItem[], after: DirectiveItem[]): DirectiveItem[] {
+function diffByFileAndField<T extends { file: string }, K extends keyof T>(
+	before: T[],
+	after: T[],
+	field: K,
+): T[] {
 	const counts = new Map<string, number>();
 	for (const item of before) {
-		const key = `${item.file}|${item.text}`;
+		const key = `${item.file}|${String(item[field])}`;
 		counts.set(key, (counts.get(key) ?? 0) + 1);
 	}
-	const added: DirectiveItem[] = [];
+	const added: T[] = [];
 	for (const item of after) {
-		const key = `${item.file}|${item.text}`;
+		const key = `${item.file}|${String(item[field])}`;
 		const remaining = counts.get(key) ?? 0;
 		if (remaining > 0) {
 			counts.set(key, remaining - 1);
@@ -1181,10 +1358,6 @@ function ruleFindingKey(item: RuleFinding): string {
 	if (item.rule === "dup-code" && item.symbol) return `${item.rule}|${item.symbol}`;
 	if (item.symbol) return `${item.file}|${item.rule}|${item.symbol}`;
 	return `${item.file}|${item.rule}|${item.message}`;
-}
-
-function advisoryReviewKey(item: RuleFinding): string {
-	return `${item.rule}|${item.symbol || `${item.file}:${item.line}`}`;
 }
 
 function collectAdvisoryRules(
@@ -1212,7 +1385,7 @@ export function extractHighConfidenceAdvisories(
 	for (const { pkg, item } of collectAdvisoryRules(reportsOrFindings)) {
 		const score = scoreRuleFinding(item);
 		if (score < minScore) continue;
-		const key = advisoryReviewKey(item);
+		const key = `${item.rule}|${item.symbol || `${item.file}:${item.line}`}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
 		const prefix = pkg ? `[${pkg}] ` : "";
@@ -1335,33 +1508,14 @@ function diffRuleFindings(before: RuleFinding[], after: RuleFinding[]): RuleFind
 }
 
 
-function diffSubtests(before: SubtestItem[], after: SubtestItem[]): SubtestItem[] {
-	const counts = new Map<string, number>();
-	for (const item of before) {
-		const key = `${item.file}|${item.name}`;
-		counts.set(key, (counts.get(key) ?? 0) + 1);
-	}
-	const added: SubtestItem[] = [];
-	for (const item of after) {
-		const key = `${item.file}|${item.name}`;
-		const remaining = counts.get(key) ?? 0;
-		if (remaining > 0) {
-			counts.set(key, remaining - 1);
-			continue;
-		}
-		added.push(item);
-	}
-	return added;
-}
-
-function functionChanged(prev: FunctionMetric, fn: FunctionMetric): boolean {
+export function hasFunctionBodyChange(prev: FunctionMetric, fn: FunctionMetric): boolean {
 	return (
-		prev.cyclomatic !== fn.cyclomatic ||
-		prev.cognitive !== fn.cognitive ||
-		prev.paramCount !== fn.paramCount ||
-		prev.passThrough !== fn.passThrough ||
-		prev.exported !== fn.exported ||
-		prev.line !== fn.line
+		!sameFunctionMetrics(prev, fn) ||
+		prev.lines !== fn.lines ||
+		prev.callees !== fn.callees ||
+		prev.closures !== fn.closures ||
+		prev.maxDepth !== fn.maxDepth ||
+		prev.maxNestingDepth !== fn.maxNestingDepth
 	);
 }
 
@@ -1413,7 +1567,7 @@ function diffFunctions(
 			added.push(fn);
 			continue;
 		}
-		if (functionChanged(prev, fn)) changed.push({ before: prev, after: fn });
+		if (prev.line !== fn.line || hasFunctionBodyChange(prev, fn)) changed.push({ before: prev, after: fn });
 	}
 	const removed: FunctionMetric[] = [];
 	for (const list of beforeLists.values()) removed.push(...list);

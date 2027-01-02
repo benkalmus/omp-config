@@ -14,7 +14,11 @@ import toolLoopGuard, {
 	READ_STREAK_DISCOVERY_LIMIT,
 	READ_STREAK_IMPL_LIMIT,
 	RECOVERY_MARKER,
+	SEQUENCE_MAX_LENGTH,
+	SEQUENCE_REPEAT_LIMIT,
 	THINKING_LOOP_REPEAT_LIMIT,
+	THINKING_PHRASE_REPEAT_LIMIT,
+	THINKING_SENTENCE_REPEAT_LIMIT,
 	UNCHANGED_RESULT_LIMIT,
 	UNVERIFIED_EDIT_STREAK_LIMIT,
 	createGuardState,
@@ -67,6 +71,19 @@ interface HookResult {
 }
 
 type Handler = (event: unknown, ctx: TestContext) => Promise<unknown> | unknown;
+
+function thinkingDelta(delta: string): Record<string, unknown> {
+	return {
+		type: "message_update",
+		message: { role: "assistant", content: [] },
+		assistantMessageEvent: {
+			type: "thinking_delta",
+			contentIndex: 0,
+			delta,
+			partial: {},
+		},
+	};
+}
 
 function createHook(goal: string | null = "fix the loop bug", agentKind: "main" | "sub" = "main") {
 	const handlers = new Map<string, Handler>();
@@ -177,13 +194,13 @@ test("intent text does not hide identical calls", () => {
 	assert.match(decision.notice ?? "", /repeated the same call/);
 });
 
-test("different commands with the same empty result stop at UNCHANGED_RESULT_LIMIT", () => {
+test("different reads with the same empty result stop at UNCHANGED_RESULT_LIMIT", () => {
 	const state = createGuardState();
 
 	for (let index = 1; index < UNCHANGED_RESULT_LIMIT; index += 1) {
 		const decision = observeToolResult(state, {
 			toolName: "bash",
-			input: { command: `find /tmp -name '*qwen*' -grep-v-${index}` },
+			input: { command: `cat missing-${index}` },
 			content: emptyResult,
 			isError: false,
 		});
@@ -192,7 +209,7 @@ test("different commands with the same empty result stop at UNCHANGED_RESULT_LIM
 
 	const decision = observeToolResult(state, {
 		toolName: "bash",
-		input: { command: `find /tmp -name '*qwen*' -grep-v-${UNCHANGED_RESULT_LIMIT}` },
+		input: { command: `cat missing-${UNCHANGED_RESULT_LIMIT}` },
 		content: emptyResult,
 		isError: false,
 	});
@@ -207,7 +224,7 @@ test("alternating tools with the same result stop at UNCHANGED_RESULT_LIMIT", ()
 	for (let index = 1; index < UNCHANGED_RESULT_LIMIT; index += 1) {
 		const decision = observeToolResult(state, {
 			toolName: index % 2 === 1 ? "bash" : "read",
-			input: index % 2 === 1 ? { command: `cat note.txt # ${index}` } : { path: "note.txt" },
+			input: index % 2 === 1 ? { command: "cat a.txt" } : { path: "b.txt" },
 			content: noteResult,
 			isError: false,
 		});
@@ -216,7 +233,7 @@ test("alternating tools with the same result stop at UNCHANGED_RESULT_LIMIT", ()
 
 	const decision = observeToolResult(state, {
 		toolName: "bash",
-		input: { command: "cat note.txt # final" },
+		input: { command: "cat a.txt # final" },
 		content: noteResult,
 		isError: false,
 	});
@@ -231,7 +248,7 @@ test("drifting arguments with the same result stop at UNCHANGED_RESULT_LIMIT", (
 	for (let index = 1; index < UNCHANGED_RESULT_LIMIT; index += 1) {
 		const decision = observeToolResult(state, {
 			toolName: "bash",
-			input: { command: `cat note.txt # pass ${index}`, i: `pass ${index}` },
+			input: { command: `cat note.txt # pass-${index}`, i: `pass ${index}` },
 			content: noteResult,
 			isError: false,
 		});
@@ -240,7 +257,7 @@ test("drifting arguments with the same result stop at UNCHANGED_RESULT_LIMIT", (
 
 	const decision = observeToolResult(state, {
 		toolName: "bash",
-		input: { command: `cat note.txt # pass ${UNCHANGED_RESULT_LIMIT}`, i: "last pass" },
+		input: { command: `cat note.txt # pass-${UNCHANGED_RESULT_LIMIT}`, i: "last pass" },
 		content: noteResult,
 		isError: false,
 	});
@@ -249,16 +266,17 @@ test("drifting arguments with the same result stop at UNCHANGED_RESULT_LIMIT", (
 	assert.match(decision.notice ?? "", new RegExp(`same result ${UNCHANGED_RESULT_LIMIT} times`));
 });
 
-test("a repeating cycle of distinct tool calls stops at IDENTICAL_CALL_LIMIT", () => {
+test("a repeating cycle of distinct tool calls trips the sequence detector", () => {
 	const state = createGuardState();
 	const cycle = [
 		{ toolName: "bash", input: { command: "cat a" }, text: "a" },
-		{ toolName: "bash", input: { command: "cat b" }, text: "b" },
-		{ toolName: "read", input: { path: "a" }, text: "a-read" },
-		{ toolName: "read", input: { path: "b" }, text: "b-read" },
+		{ toolName: "bash", input: { command: "head b" }, text: "b" },
+		{ toolName: "bash", input: { command: "grep c" }, text: "c" },
+		{ toolName: "bash", input: { command: "find d" }, text: "d" },
 	];
+	const total = cycle.length * SEQUENCE_REPEAT_LIMIT;
 
-	for (let step = 0; step < (IDENTICAL_CALL_LIMIT - 1) * cycle.length; step += 1) {
+	for (let step = 0; step < total - 1; step += 1) {
 		const entry = cycle[step % cycle.length]!;
 		const decision = observeToolResult(state, {
 			toolName: entry.toolName,
@@ -268,7 +286,7 @@ test("a repeating cycle of distinct tool calls stops at IDENTICAL_CALL_LIMIT", (
 		});
 		assert.equal(decision.stop, false);
 	}
-	const entry = cycle[0]!;
+	const entry = cycle[(total - 1) % cycle.length]!;
 	const decision = observeToolResult(state, {
 		toolName: entry.toolName,
 		input: entry.input,
@@ -277,7 +295,90 @@ test("a repeating cycle of distinct tool calls stops at IDENTICAL_CALL_LIMIT", (
 	});
 
 	assert.equal(decision.stop, true);
-	assert.match(decision.notice ?? "", /repeated the same call/);
+	assert.match(decision.notice ?? "", /sequence/);
+});
+
+test("alternating distinct calls trip the sequence detector", () => {
+	const state = createGuardState();
+	const cycle = [
+		{ toolName: "read", input: { path: "a.ts" }, text: "same a" },
+		{ toolName: "read", input: { path: "b.ts" }, text: "same b" },
+	];
+
+	for (let step = 0; step < cycle.length * SEQUENCE_REPEAT_LIMIT; step += 1) {
+		const entry = cycle[step % cycle.length]!;
+		const decision = observeToolResult(state, {
+			toolName: entry.toolName,
+			input: entry.input,
+			content: [{ type: "text", text: entry.text }],
+			isError: false,
+		});
+		if (step < cycle.length * SEQUENCE_REPEAT_LIMIT - 1) assert.equal(decision.stop, false);
+		else {
+			assert.equal(decision.stop, true);
+			assert.match(decision.notice ?? "", /sequence/);
+		}
+	}
+});
+
+test("a three-call sequence trips after three cycles", () => {
+	const state = createGuardState();
+	const cycle = [
+		{ toolName: "read", input: { path: "a.ts" }, text: "same a" },
+		{ toolName: "read", input: { path: "b.ts" }, text: "same b" },
+		{ toolName: "read", input: { path: "c.ts" }, text: "same c" },
+	];
+	let decision;
+	for (let step = 0; step < cycle.length * SEQUENCE_REPEAT_LIMIT; step += 1) {
+		const entry = cycle[step % cycle.length]!;
+		decision = observeToolResult(state, {
+			toolName: entry.toolName,
+			input: entry.input,
+			content: [{ type: "text", text: entry.text }],
+			isError: false,
+		});
+	}
+	assert.equal(decision?.stop, true);
+	assert.match(decision?.notice ?? "", /sequence/);
+});
+
+test("a six-call sequence trips after three cycles", () => {
+	const state = createGuardState();
+	const cycle = Array.from({ length: SEQUENCE_MAX_LENGTH }, (_, index) => ({
+		toolName: "read",
+		input: { path: `file-${index}.ts` },
+		text: `same ${index}`,
+	}));
+	let decision;
+	for (let step = 0; step < cycle.length * SEQUENCE_REPEAT_LIMIT; step += 1) {
+		const entry = cycle[step % cycle.length]!;
+		decision = observeToolResult(state, {
+			toolName: entry.toolName,
+			input: entry.input,
+			content: [{ type: "text", text: entry.text }],
+			isError: false,
+		});
+	}
+	assert.equal(decision?.stop, true);
+	assert.match(decision?.notice ?? "", /sequence/);
+});
+
+test("a partial sequence does not trip", () => {
+	const state = createGuardState();
+	const cycle = [
+		{ toolName: "read", input: { path: "a.ts" }, text: "same a" },
+		{ toolName: "read", input: { path: "b.ts" }, text: "same b" },
+	];
+	for (let step = 0; step < cycle.length * (SEQUENCE_REPEAT_LIMIT - 1); step += 1) {
+		const entry = cycle[step % cycle.length]!;
+		const decision = observeToolResult(state, {
+			toolName: entry.toolName,
+			input: entry.input,
+			content: [{ type: "text", text: entry.text }],
+			isError: false,
+		});
+		assert.equal(decision.stop, false);
+	}
 });
 
 test("input key order does not hide identical calls", () => {
@@ -481,6 +582,29 @@ test("qwen4 profile lowers identical and unchanged thresholds", () => {
 	assert.match(decision.notice ?? "", /repeated the same call/);
 });
 
+test("action signature trips when variants share one result", () => {
+	const state = createGuardState("qwen4-unbound-llamacpp-parallel2");
+	const content = [{ type: "text", text: "same match" }];
+	const commands = ["grep -n foo src/app.ts", "rg foo src/app.ts", "rg -n foo src/app.ts"];
+	for (const command of commands.slice(0, ACTION_STREAK_LIMIT - 1)) {
+		const decision = observeToolResult(state, {
+			toolName: "bash",
+			input: { command },
+			content,
+			isError: false,
+		});
+		assert.equal(decision.stop, false);
+	}
+	const decision = observeToolResult(state, {
+		toolName: "bash",
+		input: { command: commands[ACTION_STREAK_LIMIT - 1]! },
+		content,
+		isError: false,
+	});
+	assert.equal(decision.stop, true);
+	assert.match(decision.notice ?? "", /same action/);
+});
+
 test("action signature catches grep and rg variants before the identical window trips", () => {
 	const state = createGuardState("qwen4-unbound-llamacpp-parallel2");
 	const calls = [
@@ -536,7 +660,7 @@ test("per-signature counters catch a long rotation outside the observation windo
 });
 
 test("recovery counter resets after distinct file edit progress", async () => {
-	assert.equal(MAX_LOOP_RECOVERIES, 3);
+	assert.equal(MAX_LOOP_RECOVERIES, 8);
 	const h = createHook("recover and continue");
 	const onToolResult = h.handlers.get("tool_result") as Handler;
 	const input = { command: "cat note.txt", i: "checking" };
@@ -556,6 +680,80 @@ test("recovery counter resets after distinct file edit progress", async () => {
 	assert.equal(h.aborted.length, MAX_LOOP_RECOVERIES);
 });
 
+test("recovery templates vary between recoveries", async () => {
+	const h = createHook("vary the recovery");
+	const onToolResult = h.handlers.get("tool_result") as Handler;
+	const onToolCall = h.handlers.get("tool_call") as Handler;
+	const first = { command: "cat note-a.txt" };
+	const second = { command: "cat note-b.txt" };
+
+	for (const input of [first, second]) {
+		for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
+			await onToolResult({ toolName: "bash", input, content: noteResult, isError: false }, h.ctx);
+		}
+		await h.runTimers();
+	}
+
+	await onToolCall({ toolName: "bash", input: first }, h.ctx);
+	await h.runTimers();
+	await onToolCall({ toolName: "bash", input: second }, h.ctx);
+	await h.runTimers();
+
+	assert.equal(h.sent.length, 4);
+	assert.notEqual(h.sent[2]!.content, h.sent[3]!.content);
+	assert.match(h.sent[2]!.content, /Next action/);
+	assert.match(h.sent[3]!.content, /Next action/);
+});
+
+test("reads do not reset the recovery budget", async () => {
+	const h = createHook("keep going");
+	const onToolResult = h.handlers.get("tool_result") as Handler;
+	const inputFor = (cycle: number) => ({ command: `cat note-${cycle}.txt` });
+
+	for (let cycle = 0; cycle < MAX_LOOP_RECOVERIES; cycle += 1) {
+		const input = inputFor(cycle);
+		for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
+			await onToolResult({ toolName: "bash", input, content: noteResult, isError: false }, h.ctx);
+		}
+		await h.runTimers();
+		assert.equal(h.sent.length, cycle + 1);
+		for (let i = 0; i < 2; i += 1) {
+			await onToolResult(
+				{ toolName: "read", input: { path: `recovery-${cycle}-${i}.go` }, content: [{ type: "text", text: `read-${cycle}-${i}` }], isError: false },
+				h.ctx,
+			);
+		}
+	}
+
+	const input = inputFor(MAX_LOOP_RECOVERIES);
+	let last: HookResult | undefined;
+	for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
+		last = (await onToolResult({ toolName: "bash", input, content: noteResult, isError: false }, h.ctx)) as HookResult | undefined;
+	}
+	await h.runTimers();
+	assert.equal(h.sent.length, MAX_LOOP_RECOVERIES);
+	assert.match(last?.additionalContext ?? "", /Runaway tool-call loop/);
+});
+
+test("repeat trip escalates the recovery instruction", async () => {
+	const h = createHook("stop repeating");
+	const onToolResult = h.handlers.get("tool_result") as Handler;
+	const onToolCall = h.handlers.get("tool_call") as Handler;
+	const input = { command: "cat note.txt" };
+	const event: ToolResultEvent = { toolName: "bash", input, content: noteResult, isError: false };
+
+	for (let i = 1; i <= IDENTICAL_CALL_LIMIT; i += 1) {
+		await onToolResult(event, h.ctx);
+	}
+	await h.runTimers();
+	const blocked = (await onToolCall({ toolName: "bash", input }, h.ctx)) as HookResult;
+	assert.equal(blocked.block, true);
+	await h.runTimers();
+	assert.equal(h.sent.length, 2);
+	assert.match(h.sent[1]!.content, /same loop after a recovery/);
+	assert.match(h.sent[1]!.content, /Do not restate the failed hypothesis/);
+});
+
 test("recovery message names the repeated call and requires a next action", async () => {
 	const h = createHook("fix the broken parser");
 	const onToolResult = h.handlers.get("tool_result") as Handler;
@@ -571,6 +769,186 @@ test("recovery message names the repeated call and requires a next action", asyn
 	assert.match(h.sent[0]!.content, /grep -n missing src\/app\.ts/);
 	assert.match(h.sent[0]!.content, /Do not call/);
 	assert.match(h.sent[0]!.content, /next action/i);
+});
+
+test("streaming thinking loop aborts before the message finalizes", async () => {
+	const h = createHook("fix the parser");
+	const onStart = h.handlers.get("message_start") as Handler | undefined;
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	const onAssistant = h.handlers.get("assistant_message") as Handler;
+	assert.ok(onStart, "message_start handler is registered");
+	assert.ok(onUpdate, "message_update handler is registered");
+
+	await onStart({ type: "message_start", message: { role: "assistant", content: [] } }, h.ctx);
+	for (let i = 0; i < THINKING_LOOP_REPEAT_LIMIT; i += 1) {
+		await onUpdate(
+			{
+				type: "message_update",
+				message: { role: "assistant", content: [] },
+				assistantMessageEvent: {
+					type: "thinking_delta",
+					contentIndex: 0,
+					delta: "OK. Let me write.\n",
+					partial: {},
+				},
+			},
+			h.ctx,
+		);
+	}
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /Thinking loop detected while streaming/);
+
+	await onAssistant(
+		{
+			type: "assistant_message",
+			message: { role: "assistant", content: [{ type: "thinking", thinking: "OK. Let me write.\n" }] },
+		},
+		h.ctx,
+	);
+	assert.equal(h.aborted.length, 1);
+	assert.equal(h.sent.length, 1);
+});
+
+test("streaming thinking ignores repeated code-shaped lines", async () => {
+	const h = createHook("write the templates");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const code = "`${GUARD_TAG} ${RECOVERY_MARKER}.`,\n";
+	for (let i = 0; i < THINKING_LOOP_REPEAT_LIMIT + 2; i += 1) {
+		await onUpdate(
+			{
+				type: "message_update",
+				message: { role: "assistant", content: [] },
+				assistantMessageEvent: {
+					type: "thinking_delta",
+					contentIndex: 0,
+					delta: code,
+					partial: {},
+				},
+			},
+			h.ctx,
+		);
+	}
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
+});
+
+test("streaming thinking catches a sentence repeated inside one paragraph", async () => {
+	const h = createHook("fix the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const sentence = "I need to make the edit now.";
+	const line = `${Array.from({ length: THINKING_SENTENCE_REPEAT_LIMIT }, () => sentence).join(" ")}\n`;
+	await onUpdate(thinkingDelta(line), h.ctx);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /sentence/);
+});
+
+test("streaming thinking catches a phrase repeated inside one line", async () => {
+	const h = createHook("fix the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const phrase = "make the edit";
+	const line = `${Array.from({ length: THINKING_PHRASE_REPEAT_LIMIT }, () => phrase).join(" ")}\n`;
+	await onUpdate(thinkingDelta(line), h.ctx);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /phrase/);
+});
+
+test("streaming thinking catches a long sentence on separate lines", async () => {
+	const h = createHook("fix the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const sentence = "I need to make the edit to the voice agent now.";
+	const lines = `${Array.from({ length: THINKING_SENTENCE_REPEAT_LIMIT }, () => sentence).join("\n")}\n`;
+	await onUpdate(thinkingDelta(lines), h.ctx);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /sentence/);
+});
+
+test("streaming thinking does not merge punctuation variants", async () => {
+	const h = createHook("read the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const line = "Let me make the edit. Let me make the edit! Let me make the edit? Let me make the edit:\n";
+	await onUpdate(thinkingDelta(line), h.ctx);
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
+});
+
+test("streaming thinking ignores normal prose", async () => {
+	const h = createHook("read the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const line =
+		"I need to check the parser. The parser reads the config. The config has a path. The path points at the file.\n";
+	await onUpdate(thinkingDelta(line), h.ctx);
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
+});
+
+test("final thinking fallback catches a sentence repeated inside one paragraph", async () => {
+	const h = createHook("fix the parser");
+	const onAssistant = h.handlers.get("assistant_message") as Handler;
+	const sentence = "I need to make the edit now.";
+	const line = `${Array.from({ length: THINKING_SENTENCE_REPEAT_LIMIT }, () => sentence).join(" ")}\n`;
+	await onAssistant(
+		{ type: "assistant_message", message: { role: "assistant", content: [{ type: "thinking", thinking: line }] } },
+		h.ctx,
+	);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /sentence/);
+});
+
+test("streaming thinking catches a final thinking_end without deltas", async () => {
+	const h = createHook("fix the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const repeated = Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "Let me do it.").join("\n");
+	await onUpdate(
+		{
+			type: "message_update",
+			message: { role: "assistant", content: [] },
+			assistantMessageEvent: {
+				type: "thinking_end",
+				contentIndex: 0,
+				content: repeated,
+				partial: {},
+			},
+		},
+		h.ctx,
+	);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /Thinking loop detected while streaming/);
+});
+
+test("thinking loop ignores repeated code-shaped lines", async () => {
+	const h = createHook("write the templates");
+	const onAssistant = h.handlers.get("assistant_message") as Handler;
+	const code = "`${GUARD_TAG} ${RECOVERY_MARKER}.`,";
+	const repeated = Array.from({ length: THINKING_LOOP_REPEAT_LIMIT + 2 }, () => code).join("\n");
+	await onAssistant(
+		{ type: "assistant_message", message: { role: "assistant", content: [{ type: "thinking", thinking: repeated }] } },
+		h.ctx,
+	);
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
 });
 
 test("thinking loop recovery aborts and sends an explicit instruction", async () => {
@@ -601,7 +979,7 @@ test("block stays set across interleaved different tool calls and drifting argum
 		await onToolResult(
 			{
 				toolName: "bash",
-				input: { command: `cat note.txt # pass ${index}`, i: `pass ${index}` },
+				input: { command: `cat note.txt # pass-${index}`, i: `pass ${index}` },
 				content: noteResult,
 				isError: false,
 			},
@@ -615,7 +993,7 @@ test("block stays set across interleaved different tool calls and drifting argum
 	assert.equal(other, undefined);
 
 	const blocked = (await onToolCall(
-		{ toolName: "bash", input: { command: "cat note.txt # pass 999", i: "different intent" } },
+		{ toolName: "bash", input: { command: "cat note.txt # pass-999", i: "different intent" } },
 		h.ctx,
 	)) as HookResult;
 	assert.equal(blocked.block, true);
@@ -751,16 +1129,20 @@ test("distinct edit and go build cycles do not trip IDENTICAL_CALL_LIMIT", () =>
 	}
 });
 
-test("alternating A/B/A/B edits still trip IDENTICAL_CALL_LIMIT", () => {
+test("alternating A/B/A/B edits trip the sequence detector", () => {
 	const state = createGuardState();
 	const editA = { toolName: "edit", input: { input: "open a.go\nfind x\nrep y" }, content: [{ type: "text", text: "ok" }], isError: false };
 	const editB = { toolName: "edit", input: { input: "open a.go\nfind y\nrep x" }, content: [{ type: "text", text: "ok" }], isError: false };
 
-	for (let i = 1; i < IDENTICAL_CALL_LIMIT; i += 1) {
+	for (let i = 1; i < SEQUENCE_REPEAT_LIMIT; i += 1) {
 		assert.equal(observeToolResult(state, editA).stop, false);
 		assert.equal(observeToolResult(state, editB).stop, false);
 	}
-	assert.equal(observeToolResult(state, editA).stop, true);
+	const beforeTrip = observeToolResult(state, editA);
+	assert.equal(beforeTrip.stop, false);
+	const decision = observeToolResult(state, editB);
+	assert.equal(decision.stop, true);
+	assert.match(decision.notice ?? "", /sequence/);
 });
 
 test("repeated failing edits with distinct arguments trip UNCHANGED_RESULT_LIMIT", () => {
@@ -1106,7 +1488,7 @@ test("iter26-readonly-analyzer-and-which-commands-preserve-read-streak", () => {
 		"shcheck -dir scripts",
 	];
 	for (let i = 0; i < READ_STREAK_DISCOVERY_LIMIT; i += 1) {
-		const cmd = cmds[i % cmds.length];
+		const cmd = `${cmds[i % cmds.length]} # pass-${i}`;
 		const res = observeToolResult(state, {
 			toolName: "bash",
 			input: { command: cmd },

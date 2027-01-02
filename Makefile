@@ -130,6 +130,9 @@ install-adjudicator: check-prereqs
 	install -m644 tools/adjudicator/model/adjudicator_int8.onnx "$(ADJUDICATOR_CACHE)/adjudicator_int8.onnx"
 	install -m644 tools/adjudicator/model/tokenizer.json "$(ADJUDICATOR_CACHE)/tokenizer.json"
 	install -m644 tools/adjudicator/model/calibration.json "$(ADJUDICATOR_CACHE)/calibration.json"
+	install -m644 tools/adjudicator/model/fallback_adjudicator_int8.onnx "$(ADJUDICATOR_CACHE)/fallback_adjudicator_int8.onnx"
+	install -m644 tools/adjudicator/model/fallback_tokenizer.json "$(ADJUDICATOR_CACHE)/fallback_tokenizer.json"
+	install -m644 tools/adjudicator/model/fallback_calibration.json "$(ADJUDICATOR_CACHE)/fallback_calibration.json"
 	OMP_ADJUDICATOR_PYTHON="$(ADJUDICATOR_CACHE)/venv/bin/python" "$(NODE)" tools/adjudicator/configure.mjs --smoke-test
 	@echo "[adjudicator] Ready (mode=suppress globally by default; override per-repo with make disable-adjudicator TARGET=/path/to/repo or /adjudicator off)"
 

@@ -32,12 +32,15 @@ import {
 	evaluateGateDelta,
 	extractHighConfidenceAdvisories,
 	formatFindings,
+	hasFunctionBodyChange,
 	makeQualityReport,
 	maxRefactorCyclomaticDelta,
 	parseGateMode,
 	rankAndCapAdvisories,
+	scoreRuleFinding,
 	shouldBlock,
 	softRefactorCyclomaticDelta,
+	type FunctionMetric,
 	type GateFinding,
 	type GateMode,
 	type QualityDelta,
@@ -45,12 +48,19 @@ import {
 	type RuleFinding,
 } from "../lib/quality.ts";
 import {
+	adjudicateFallbackFindings,
 	adjudicateNewFindings,
 	adjudicatorUnavailableReason,
 	resolveAdjudicatorConfigRoot,
 	writeAdjudicatorModeConfig,
 	type AdjudicatorMode,
 } from "../lib/adjudicator.ts";
+import {
+	ApprovedPlanTracker,
+	extractAuthoritativeIntent,
+	type AuthoritativeIntent,
+	type IntentExtractionContext,
+} from "../lib/intent-context.ts";
 import { collectDiffAddedSymbols } from "../lib/topology-resolver.ts";
 import {
 	defaultReferenceConfig,
@@ -93,7 +103,16 @@ const ALLOW_SLICING_RE = /\bAllow-Slicing:\s*\S+/i;
 const ALLOW_THIN_PKG_RE = /\bAllow-Thin-Package:\s*\S+/i;
 const ALLOW_EXPORT_RE = /\bAllow-Export:\s*\S+/i;
 const ALLOW_COMMENT_DROP_RE = /\bAllow-Comment-Drop:\s*\S+/i;
+const ALLOW_ADVISORY_RE = /\bAllow-Advisory:\s*\S+/i;
+const ALLOW_FALLBACK_RE = /\bAllow-Fallback:\s*\S+/i;
+const ALLOW_MULTI_COMMIT_RE = /\bAllow-Multi-Commit:\s*\S+/i;
 const COMMIT_FILE_FLAG_RE = /(?:^|\s)(?:-F|--file)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/;
+
+export function resolveHeadlessLateHotspotMs(envValue = process.env.OMP_MAX_TIME_S): number {
+	const parsed = Number(envValue);
+	const maxTimeSec = Number.isFinite(parsed) && parsed > 0 ? parsed : 900;
+	return Math.round(maxTimeSec * 0.82 * 1000);
+}
 
 export interface TouchedUnit {
 	adapter: LanguageAdapter;
@@ -129,35 +148,20 @@ function deadlineSkipFinding(pkg: string, checkName: string): GateFinding {
 	};
 }
 
-function isSnapshotDeadlineError(msg?: string): boolean {
-	return msg === "snapshot timed out (commit gate deadline reached)";
-}
-
 interface CommitScope {
 	repoRoot: string;
 	baseRev: string;
-	testCompareRev?: string;
+	testCompareRev: string;
 	source: "index" | "worktree";
 	commitText: string;
 	startedAtMs?: number;
 	deadlineMs?: number;
 }
 
-function sortUnits(units: Map<string, TouchedUnit>): TouchedUnit[] {
-	return [...units.values()].sort((a, b) => {
-		if (a.relDir !== b.relDir) return a.relDir < b.relDir ? -1 : 1;
-		return a.adapter.id < b.adapter.id ? -1 : a.adapter.id > b.adapter.id ? 1 : 0;
-	});
-}
-
-function resolveTouchedPath(repoRoot: string, rel: string): string {
-	const abs = join(repoRoot, ...rel.split("/"));
-	return existsSync(abs) ? abs : rel;
-}
-
 function addUnits(units: Map<string, TouchedUnit>, touchedPaths: string[], repoRoot?: string): void {
 	for (const raw of touchedPaths) {
-		const probe = repoRoot ? resolveTouchedPath(repoRoot, raw) : raw;
+		const abs = repoRoot ? join(repoRoot, ...raw.split("/")) : raw;
+		const probe = repoRoot && existsSync(abs) ? abs : raw;
 		const adapter = adapterForPath(probe);
 		if (!adapter) continue;
 		const relDir = dirname(raw.replace(/\\/g, "/"));
@@ -229,13 +233,6 @@ async function listWorkingGitFiles(
 	return { files: [...seen] };
 }
 
-function relToRoot(canonRoot: string, canonTarget: string, rawAdd: string): string | null {
-	const resolvedAdd = resolve(canonTarget, rawAdd);
-	const rel = relative(canonRoot, resolvedAdd).replace(/\\/g, "/").replace(/\/+$/, "");
-	if (!rel || rel.startsWith("..")) return null;
-	return rel;
-}
-
 function addDirtyUnder(
 	units: Map<string, TouchedUnit>,
 	matchedFiles: Set<string>,
@@ -272,17 +269,13 @@ async function scopedAddUnits(
 	for (const f of staged.files) matchedFiles.add(f);
 	const dirty = await listWorkingGitFiles(pi, canonRoot, baseRev);
 	if (dirty.error) return { units, files: [], error: dirty.error };
-	let needsFullDirty = false;
 	for (const rawAdd of scopedAddPaths) {
-		const rel = relToRoot(canonRoot, canonTarget, rawAdd);
-		if (rel === null || !addDirtyUnder(units, matchedFiles, dirty.files, rel, canonRoot)) {
-			needsFullDirty = true;
-			break;
+		const rel = relative(canonRoot, resolve(canonTarget, rawAdd)).replace(/\\/g, "/").replace(/\/+$/, "");
+		if (!rel || rel.startsWith("..") || !addDirtyUnder(units, matchedFiles, dirty.files, rel, canonRoot)) {
+			addUnits(units, dirty.files, canonRoot);
+			for (const f of dirty.files) matchedFiles.add(f);
+			return { units, files: [...matchedFiles] };
 		}
-	}
-	if (needsFullDirty) {
-		addUnits(units, dirty.files, canonRoot);
-		for (const f of dirty.files) matchedFiles.add(f);
 	}
 	return { units, files: [...matchedFiles] };
 }
@@ -295,18 +288,28 @@ async function listTouchedUnits(
 	scopedAddPaths: string[] | null,
 	baseRev = "HEAD",
 ): Promise<{ units: TouchedUnit[]; files: string[]; error?: string }> {
+	let units: Map<string, TouchedUnit>;
+	let files: string[];
 	if (scopedAddPaths && scopedAddPaths.length > 0) {
 		const scoped = await scopedAddUnits(pi, repoRoot, targetDir, scopedAddPaths, baseRev);
-		return { units: dropNestedUnits(sortUnits(scoped.units)), files: scoped.files, error: scoped.error };
+		if (scoped.error) return { units: [], files: [], error: scoped.error };
+		units = scoped.units;
+		files = scoped.files;
+	} else {
+		const listed = source === "index"
+			? await listStagedGitFiles(pi, repoRoot, baseRev)
+			: await listWorkingGitFiles(pi, repoRoot, baseRev);
+		if (listed.error) return { units: [], files: [], error: listed.error };
+		units = new Map<string, TouchedUnit>();
+		files = listed.files;
+		addUnits(units, files, repoRoot);
+		if (source === "index") await addStagedShebangUnits(pi, repoRoot, files, units);
 	}
-	const listed = source === "index"
-		? await listStagedGitFiles(pi, repoRoot, baseRev)
-		: await listWorkingGitFiles(pi, repoRoot, baseRev);
-	if (listed.error) return { units: [], files: [], error: listed.error };
-	const units = new Map<string, TouchedUnit>();
-	addUnits(units, listed.files, repoRoot);
-	if (source === "index") await addStagedShebangUnits(pi, repoRoot, listed.files, units);
-	return { units: dropNestedUnits(sortUnits(units)), files: listed.files };
+	const sorted = [...units.values()].sort((a, b) => {
+		if (a.relDir !== b.relDir) return a.relDir < b.relDir ? -1 : 1;
+		return a.adapter.id < b.adapter.id ? -1 : a.adapter.id > b.adapter.id ? 1 : 0;
+	});
+	return { units: dropNestedUnits(sorted), files };
 }
 
 async function addStagedShebangUnits(
@@ -368,7 +371,7 @@ async function collectCommitTestCaseDiff(
 ): Promise<{ summary: string; signature: string } | null> {
 	const testFiles = files.filter(isHandledTestFile);
 	if (testFiles.length === 0) return null;
-	const compareRev = scope.testCompareRev ?? scope.baseRev;
+	const compareRev = scope.testCompareRev;
 	const beforeAll: TestCaseEntry[] = [];
 	const afterAll: TestCaseEntry[] = [];
 	for (const rel of testFiles) {
@@ -404,8 +407,9 @@ function checkSlicingPause(reports: Array<{ pkg: string; diff: QualityDelta }>):
 function extractCommitText(rawInput: unknown, targetDir: string): string {
 	if (!rawInput || typeof rawInput !== "object") return "";
 	const obj = rawInput as { command?: unknown; code?: unknown };
-	const base = typeof obj.command === "string" ? obj.command : typeof obj.code === "string" ? obj.code : "";
-	const fileMatch = COMMIT_FILE_FLAG_RE.exec(base);
+	const raw = typeof obj.command === "string" ? obj.command : typeof obj.code === "string" ? obj.code : "";
+	const base = raw.replaceAll("\\n", "\n");
+	const fileMatch = COMMIT_FILE_FLAG_RE.exec(raw);
 	const msgPath = fileMatch?.[1] ?? fileMatch?.[2] ?? fileMatch?.[3];
 	if (msgPath) {
 		const abs = resolve(targetDir, msgPath);
@@ -420,12 +424,17 @@ function extractCommitText(rawInput: unknown, targetDir: string): string {
 	return base;
 }
 
-async function checkMissingTestPause(
-	pi: ExtensionAPI,
-	scope: CommitScope,
+interface MissingTestChange {
+	prodFiles: string[];
+	absCog: number;
+	absCyc: number;
+	maxDelta: number;
+}
+
+function measureProdChange(
 	files: string[],
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
-): Promise<string | null> {
+): MissingTestChange | null {
 	const prodFiles = files.filter(f => adapterForPath(f) !== null && !isHandledTestFile(f));
 	if (prodFiles.length === 0) return null;
 	let absCog = 0;
@@ -434,9 +443,19 @@ async function checkMissingTestPause(
 		absCog += Math.abs(diff.delta.total_cognitive);
 		absCyc += Math.abs(diff.delta.total_cyclomatic);
 	}
-	if (absCog < 5 && absCyc < 5) return null;
+	return { prodFiles, absCog, absCyc, maxDelta: Math.max(absCog, absCyc) };
+}
+
+async function checkMissingTestPause(
+	pi: ExtensionAPI,
+	scope: CommitScope,
+	files: string[],
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+): Promise<string | null> {
+	const change = measureProdChange(files, reports);
+	if (!change || change.maxDelta < 5) return null;
 	if (await hasRealTestCaseUpdate(pi, scope, files)) return null;
-	const sorted = [...prodFiles].sort();
+	const sorted = [...change.prodFiles].sort();
 	return (
 		`${GATE_TAG} Missing-test check: ${sorted.length} production file(s) changed with 0 added/updated test cases (${sorted.slice(0, 4).join(", ")}).\n` +
 		`Add or update table-driven tests, or include "No-Tests: <reason>" in the commit message.`
@@ -540,23 +559,16 @@ async function checkHardMissingTests(
 ): Promise<GateFinding[]> {
 	if (process.env.OMP_GATE_ALLOW_NO_TESTS === "1") return [];
 	if (NO_TESTS_TRAILER_RE.test(scope.commitText)) return [];
-	const prodFiles = files.filter(f => adapterForPath(f) !== null && !isHandledTestFile(f));
-	if (prodFiles.length === 0) return [];
-	let absCog = 0;
-	let absCyc = 0;
-	for (const { diff } of reports) {
-		absCog += Math.abs(diff.delta.total_cognitive);
-		absCyc += Math.abs(diff.delta.total_cyclomatic);
-	}
-	if (absCog < 10 && absCyc < 10) return [];
+	const change = measureProdChange(files, reports);
+	if (!change || change.maxDelta < 10) return [];
 	if (await hasRealTestCaseUpdate(pi, scope, files)) return [];
 	return [
 		{
 			pkg: ".",
 			severity: "universal",
 			category: "missing-tests",
-			message: `large production change (|cog|=${absCog}, |cyc|=${absCyc}) with 0 added/updated test cases; add table-driven tests or include a "No-Tests: <reason>" commit trailer`,
-			details: prodFiles.slice(0, 6),
+			message: `large production change (|cog|=${change.absCog}, |cyc|=${change.absCyc}) with 0 added/updated test cases; add table-driven tests or include a "No-Tests: <reason>" commit trailer`,
+			details: change.prodFiles.slice(0, 6),
 		},
 	];
 }
@@ -888,18 +900,30 @@ function summarizeBaseUnitTests(
 	return { hasBaseTests, baseTestFiles };
 }
 
+interface AnalyzedUnitOutcome {
+	findings: GateFinding[];
+	reports: Array<{ pkg: string; diff: QualityDelta }>;
+	unitFunctions?: FunctionMetric[];
+	hasBaseTests: boolean;
+	baseTestFiles: string[];
+}
+
 function recordAnalyzedUnit(
 	unitRelDir: string,
-	result: { findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] },
-	findings: GateFinding[],
-	reports: Array<{ pkg: string; diff: QualityDelta }>,
-	baseTestedPkgs: Set<string>,
-	baseTestFiles: Set<string>,
+	result: AnalyzedUnitOutcome,
+	acc: {
+		findings: GateFinding[];
+		reports: Array<{ pkg: string; diff: QualityDelta }>;
+		unitFunctions: Map<string, FunctionMetric[]>;
+		baseTestedPkgs: Set<string>;
+		baseTestFiles: Set<string>;
+	},
 ): void {
-	findings.push(...result.findings);
-	reports.push(...result.reports);
-	if (result.hasBaseTests) baseTestedPkgs.add(unitRelDir);
-	for (const tf of result.baseTestFiles) baseTestFiles.add(tf);
+	acc.findings.push(...result.findings);
+	acc.reports.push(...result.reports);
+	if (result.unitFunctions) acc.unitFunctions.set(unitRelDir, result.unitFunctions);
+	if (result.hasBaseTests) acc.baseTestedPkgs.add(unitRelDir);
+	for (const tf of result.baseTestFiles) acc.baseTestFiles.add(tf);
 }
 
 function reconcileSkippedExternalChecks(
@@ -924,7 +948,7 @@ async function evaluateUnitReports(
 	baseReport: QualityReport,
 	currentReport: QualityReport,
 	referenceConfig: QualityReferenceConfig,
-): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] }> {
+): Promise<AnalyzedUnitOutcome> {
 	const { effectiveCurrent, skippedChecks } = reconcileSkippedExternalChecks(baseReport, currentReport);
 	const diff = diffReports(baseReport, effectiveCurrent, {
 		splitFileCognitive: referenceConfig.splitFileCognitive,
@@ -950,7 +974,13 @@ async function evaluateUnitReports(
 		unitFindings.push(deadlineSkipFinding(unit.relDir, skippedChecks.join(", ")));
 	}
 	const { hasBaseTests, baseTestFiles } = summarizeBaseUnitTests(dirs.baseUnitDir, unit, baseReport);
-	return { findings: unitFindings, reports: [{ pkg: unit.relDir, diff }], hasBaseTests, baseTestFiles };
+	return {
+		findings: unitFindings,
+		reports: [{ pkg: unit.relDir, diff }],
+		unitFunctions: effectiveCurrent.functions,
+		hasBaseTests,
+		baseTestFiles,
+	};
 }
 
 async function analyzeUnit(
@@ -960,7 +990,7 @@ async function analyzeUnit(
 	baseRoot: string,
 	currentRoot: string,
 	referenceConfig: QualityReferenceConfig,
-): Promise<{ findings: GateFinding[]; reports: Array<{ pkg: string; diff: QualityDelta }>; hasBaseTests: boolean; baseTestFiles: string[] }> {
+): Promise<AnalyzedUnitOutcome> {
 	const parts = unit.relDir.split("/");
 	const checkPath = referenceConfig.corpus !== "unit" ? join(currentRoot, ...parts) : resolve(scope.repoRoot, unit.relDir);
 	if (!existsSync(checkPath)) return { findings: [], reports: [], hasBaseTests: false, baseTestFiles: [] };
@@ -1021,6 +1051,7 @@ async function analyzeCommit(
 ): Promise<{
 	findings: GateFinding[];
 	reports: Array<{ pkg: string; diff: QualityDelta }>;
+	unitFunctions: Map<string, FunctionMetric[]>;
 	crossAdvisories: RuleFinding[];
 	referenceConfig: QualityReferenceConfig;
 	baseTestedPkgs: Set<string>;
@@ -1035,14 +1066,22 @@ async function analyzeCommit(
 		currentSnapshot = await snapshotUnits(pi, scope.repoRoot, { kind: scope.source }, specs, scope.deadlineMs);
 	} catch (err) {
 		const detail = err instanceof Error ? err.message : String(err);
-		const findings = isSnapshotDeadlineError(detail)
+		const findings = detail === "snapshot timed out (commit gate deadline reached)"
 			? [deadlineSkipFinding(".", "commit-snapshot")]
 			: units.map(unit => ({
 				pkg: unit.relDir,
 				severity: "universal" as const,
 				message: `snapshot failed (${detail})`,
 			}));
-		return { findings, reports: [], crossAdvisories: [], referenceConfig: defaultReferenceConfig(), baseTestedPkgs: new Set(), baseTestFiles: new Set() };
+		return {
+			findings,
+			reports: [],
+			unitFunctions: new Map(),
+			crossAdvisories: [],
+			referenceConfig: defaultReferenceConfig(),
+			baseTestedPkgs: new Set(),
+			baseTestFiles: new Set(),
+		};
 	}
 
 	const headCfgRaw = await readGitObject(pi, scope.repoRoot, `${scope.baseRev}:.omp-quality.json`);
@@ -1056,21 +1095,25 @@ async function analyzeCommit(
 		return {
 			findings: [{ pkg: ".", severity: "universal", message: `invalid HEAD:.omp-quality.json (${detail})` }],
 			reports: [],
+			unitFunctions: new Map(),
 			crossAdvisories: [],
 			referenceConfig: defaultReferenceConfig(),
 			baseTestedPkgs: new Set(),
 			baseTestFiles: new Set(),
 		};
 	}
-	const findings: GateFinding[] = [];
-	const reports: Array<{ pkg: string; diff: QualityDelta }> = [];
+	const acc = {
+		findings: [] as GateFinding[],
+		reports: [] as Array<{ pkg: string; diff: QualityDelta }>,
+		unitFunctions: new Map<string, FunctionMetric[]>(),
+		baseTestedPkgs: new Set<string>(),
+		baseTestFiles: new Set<string>(),
+	};
 	const crossAdvisories: RuleFinding[] = [];
-	const baseTestedPkgs = new Set<string>();
-	const baseTestFiles = new Set<string>();
 	try {
 		for (const unit of units) {
 			const result = await analyzeUnit(pi, scope, unit, baseSnapshot.root, currentSnapshot.root, referenceConfig);
-			recordAnalyzedUnit(unit.relDir, result, findings, reports, baseTestedPkgs, baseTestFiles);
+			recordAnalyzedUnit(unit.relDir, result, acc);
 		}
 		const crossRoots: CrossPkgRoots = {
 			repoRoot: scope.repoRoot,
@@ -1081,13 +1124,13 @@ async function analyzeCommit(
 		};
 		const crossDup = await collectCrossPackageGoDupFindings(pi, crossRoots, units, scope.source === "index", referenceConfig);
 		const nonGoCrossDup = await collectNonGoCrossUnitDupFindings(pi, crossRoots, units, referenceConfig);
-		findings.push(...crossDup.findings, ...nonGoCrossDup.findings);
+		acc.findings.push(...crossDup.findings, ...nonGoCrossDup.findings);
 		crossAdvisories.push(...crossDup.advisoryRules, ...nonGoCrossDup.advisoryRules);
 	} finally {
 		baseSnapshot.cleanup();
 		currentSnapshot.cleanup();
 	}
-	return { findings, reports, crossAdvisories, referenceConfig, baseTestedPkgs, baseTestFiles };
+	return { ...acc, crossAdvisories, referenceConfig };
 }
 
 function commonParentDir(dirs: string[]): string {
@@ -1100,11 +1143,6 @@ function commonParentDir(dirs: string[]): string {
 		else break;
 	}
 	return common.length === 0 ? "." : common.join("/");
-}
-
-function isCloseCrossDupLCA(lca: string, goDirs: string[]): boolean {
-	const prefix = lca === "." ? "" : `${lca}/`;
-	return goDirs.every(d => d === lca || (d.startsWith(prefix) && !d.slice(prefix.length).includes("/")));
 }
 
 interface CrossPkgDiffPayload {
@@ -1222,7 +1260,8 @@ async function runScopedCrossDup(
 	stagedOnly: boolean,
 	cfg: QualityReferenceConfig,
 ): Promise<{ result: { parsed?: CrossPkgDiffPayload; error?: string; timedOut?: boolean }; scopeNotes: GateFinding[] }> {
-	if (isCloseCrossDupLCA(lca, goDirs)) {
+	const prefix = lca === "." ? "" : `${lca}/`;
+	if (goDirs.every(d => d === lca || (d.startsWith(prefix) && !d.slice(prefix.length).includes("/")))) {
 		const full = await runCrossPackageAstcheck(pi, roots, lca, stagedOnly, cfg);
 		if (!full.timedOut) {
 			return { result: full, scopeNotes: [] };
@@ -1463,33 +1502,144 @@ export function formatCommitHints(reports: Array<{ pkg: string; diff: QualityDel
 	return `\n${GATE_TAG} Hints (capped):\n${lines.join("\n")}`;
 }
 
-function maybeBlockAdvisoryReview(
+interface StructuredWaiver {
+	rule: string;
+	symbol: string;
+	reason: string;
+}
+
+const NON_WAIVABLE_HEADLESS_RULES = new Set([
+	"untested-caller-package",
+	"under-tested-refactor",
+	"eager-error-arg",
+	"zero-diff-coverage-test",
+	"untouched-named-hotspot",
+]);
+
+const FALLBACK_ADVISORY_RULES = new Set([
+	"fallback-error-catch",
+	"fallback-dual-field",
+	"dead-param-fallback",
+]);
+
+function parseStructuredWaivers(
+	commitText: string,
+	trailer: "Allow-Advisory" | "Allow-Fallback",
+): StructuredWaiver[] {
+	const re = new RegExp(`(?:^|[\\n;])\\s*${trailer}:\\s*([a-z0-9_-]+):(\\S+)\\s+(\\S[^\\n]*)`, "gi");
+	const waivers: StructuredWaiver[] = [];
+	for (const match of commitText.matchAll(re)) {
+		const rule = (match[1] ?? "").toLowerCase();
+		const symbol = (match[2] ?? "").toLowerCase();
+		const reason = (match[3] ?? "").trim();
+		if (rule && symbol && reason) waivers.push({ rule, symbol, reason });
+	}
+	return waivers;
+}
+
+function isItemWaived(
+	key: string,
+	advisoryWaivers: readonly StructuredWaiver[],
+	fallbackWaivers: readonly StructuredWaiver[],
+): boolean {
+	const sep = key.indexOf("|");
+	const rule = (sep < 0 ? key : key.slice(0, sep)).toLowerCase();
+	const symbol = sep < 0 ? "" : key.slice(sep + 1).toLowerCase();
+	const waivers = FALLBACK_ADVISORY_RULES.has(rule) ? fallbackWaivers : advisoryWaivers;
+	return waivers.some(w => w.rule === rule && w.symbol !== "*" && symbol.includes(w.symbol));
+}
+
+export function maybeBlockAdvisoryReview(
 	mode: GateMode,
+	commitText: string,
 	reviewedKeys: Set<string>,
-	dirtyState: DirtyExitState,
 	reports: Array<{ pkg: string; diff: QualityDelta }>,
 	crossAdvisories: RuleFinding[],
+	reviewCtx?: { hasUI?: boolean },
 ): string | null {
 	if (mode === "advisory") return null;
 	const candidates = [
 		...extractHighConfidenceAdvisories(reports, HIGH_CONFIDENCE_ADVISORY_MIN_SCORE),
 		...extractHighConfidenceAdvisories(crossAdvisories, HIGH_CONFIDENCE_ADVISORY_MIN_SCORE),
 	];
-	const unseen = [];
+	const rawAdvisoryWaivers = parseStructuredWaivers(commitText, "Allow-Advisory");
+	const advisoryWaivers = reviewCtx?.hasUI
+		? rawAdvisoryWaivers
+		: rawAdvisoryWaivers.filter(w => !NON_WAIVABLE_HEADLESS_RULES.has(w.rule));
+	const fallbackWaivers = parseStructuredWaivers(commitText, "Allow-Fallback");
+	const unwaived = [];
 	const seenNow = new Set<string>();
 	for (const item of candidates) {
 		if (reviewedKeys.has(item.key) || seenNow.has(item.key)) continue;
 		seenNow.add(item.key);
-		unseen.push(item);
+		if (isItemWaived(item.key, advisoryWaivers, fallbackWaivers)) {
+			reviewedKeys.add(item.key);
+			continue;
+		}
+		unwaived.push(item);
 	}
-	for (const item of unseen) reviewedKeys.add(item.key);
-	if (unseen.length === 0 || dirtyState.advisoryPausePending) return null;
-	dirtyState.advisoryPausePending = true;
+	if (unwaived.length === 0) return null;
 	return (
-		`${GATE_TAG} Advisory review (${unseen.length} high-confidence advisory finding(s) >= ${HIGH_CONFIDENCE_ADVISORY_MIN_SCORE}%):\n` +
-		`${unseen.map(item => item.line).join("\n")}\n` +
-		`Double-check each finding above; address what improves clarity or retry git commit to proceed.`
+		`${GATE_TAG} Advisory review (${unwaived.length} high-confidence advisory finding(s) >= ${HIGH_CONFIDENCE_ADVISORY_MIN_SCORE}%):\n` +
+		`${unwaived.map(item => item.line).join("\n")}\n` +
+		`Fix the code/test findings above before committing (re-running git commit on unchanged files without fixing or documenting a rationale will block again). Objective defects cannot be waived in headless mode; heuristic advisories require per-item "Allow-Advisory: <rule>:<symbol> <reason>", and fallback advisories require deleting the unrequested fallback (or per-item "Allow-Fallback: <rule>:<symbol> <reason>" only when the task specification explicitly requested fallback resilience).`
 	);
+}
+
+function collectTouchedHotspotContext(diff: QualityDelta): { fnKeys: Set<string>; files: Set<string> } {
+	const fnKeys = new Set<string>();
+	const files = new Set<string>();
+	for (const fn of diff.functions.added) {
+		fnKeys.add(`${fn.file}|${fn.name}`);
+		files.add(basename(fn.file));
+	}
+	for (const { before, after } of diff.functions.changed) {
+		if (!hasFunctionBodyChange(before, after)) continue;
+		fnKeys.add(`${after.file}|${after.name}`);
+		files.add(basename(after.file));
+	}
+	return { fnKeys, files };
+}
+
+function isNamedUntouchedHotspot(
+	fn: FunctionMetric,
+	touched: { fnKeys: Set<string>; files: Set<string> },
+	namedIdentifiers: ReadonlySet<string>,
+): boolean {
+	if (fn.cyclomatic < 12 && fn.cognitive < 18) return false;
+	if (touched.fnKeys.has(`${fn.file}|${fn.name}`)) return false;
+	const dot = fn.name.lastIndexOf(".");
+	const shortName = dot >= 0 ? fn.name.slice(dot + 1) : fn.name;
+	if (namedIdentifiers.has(fn.name) || namedIdentifiers.has(shortName)) return true;
+	const fileBase = basename(fn.file);
+	return !touched.files.has(fileBase) && namedIdentifiers.has(fileBase);
+}
+
+export function collectUntouchedNamedHotspotFindings(
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	unitFunctions: ReadonlyMap<string, FunctionMetric[]>,
+	namedIdentifiers: ReadonlySet<string>,
+): GateFinding[] {
+	if (namedIdentifiers.size === 0) return [];
+	const findings: GateFinding[] = [];
+	for (const { pkg, diff } of reports) {
+		if (diff.delta.total_cognitive >= 0) continue;
+		const funcs = unitFunctions.get(pkg) ?? [];
+		const touched = collectTouchedHotspotContext(diff);
+		const hits = funcs.filter(fn => isNamedUntouchedHotspot(fn, touched, namedIdentifiers));
+		if (hits.length === 0) continue;
+		findings.push({
+			pkg,
+			severity: "universal",
+			category: "rule",
+			message: `+${hits.length} untouched prompt-named hotspot(s) (untouched-named-hotspot)`,
+			details: hits.map(
+				fn =>
+					`${fn.file}:${fn.line} [90%] untouched-named-hotspot: prompt-named hotspot ${fn.name} (cyc=${fn.cyclomatic}, cog=${fn.cognitive}) was left unedited during this refactor; flatten ${fn.name} to cyc<=10, cog<=15 before committing [quality-gate:untouched-named-hotspot]`,
+			),
+		});
+	}
+	return findings;
 }
 
 function cog2ProdFiles(pkg: string, diff: QualityDelta): string[] {
@@ -1661,11 +1811,63 @@ function shouldSkipCoverageForDeadline(
 	return referenceConfig.coverageGate !== "off" && goPkgs.length > 0 && isDeadlineBelow(deadlineMs, 4_000);
 }
 
+const COVERAGE_PCT_RE = /(\d+(?:\.\d+)?)%/;
+
+function extractFallbackCoverageTag(coverageFindings: GateFinding[]): string {
+	for (const f of coverageFindings) {
+		const m = COVERAGE_PCT_RE.exec(f.message);
+		if (m?.[1]) return `fallback_cov=${m[1]}`;
+	}
+	return "fallback_cov=unknown";
+}
+
+function promotedFallbackGateFinding(pkg: string, promoted: RuleFinding[]): GateFinding {
+	return {
+		pkg,
+		severity: "universal",
+		category: "rule",
+		message: `+${promoted.length} unrequested fallback finding(s) (${[...new Set(promoted.map(f => f.rule))].join(", ")})`,
+		details: promoted.map(
+			item => `${item.file}:${item.line} [${scoreRuleFinding(item)}%] ${item.rule}: ${item.message}${item.source ? ` [${item.source}]` : ""}`,
+		),
+	};
+}
+
+async function adjudicateReportFallbacks(
+	reports: Array<{ pkg: string; diff: QualityDelta }>,
+	repoRoot: string,
+	referenceConfig: QualityReferenceConfig,
+	trustedIntentText: string,
+	fallbackCoverageTag: string,
+): Promise<GateFinding[]> {
+	const promotedFindings: GateFinding[] = [];
+	for (const { pkg, diff } of reports) {
+		const hasAdvisoryFallback = diff.added_rule_findings.some(
+			rf => rf.severity === "advisory" && FALLBACK_ADVISORY_RULES.has(rf.rule),
+		);
+		if (!hasAdvisoryFallback) continue;
+		const nextRules = await adjudicateFallbackFindings(diff.added_rule_findings, {
+			config: referenceConfig.adjudicator,
+			snapshotDir: resolve(repoRoot, pkg),
+			fallbackDir: repoRoot,
+			trustedIntentText,
+			fallbackCoverageTag,
+		});
+		const promoted = nextRules.filter(
+			rf => rf.severity === "error" && FALLBACK_ADVISORY_RULES.has(rf.rule) && rf.message.includes("[fallback-adjudicator:"),
+		);
+		diff.added_rule_findings = nextRules;
+		if (promoted.length > 0) promotedFindings.push(promotedFallbackGateFinding(pkg, promoted));
+	}
+	return promotedFindings;
+}
+
 async function collectCommitGateFindings(
 	pi: ExtensionAPI,
 	scope: CommitScope,
 	listed: { units: TouchedUnit[]; files: string[]; error?: string },
 	mode: GateMode,
+	intent?: AuthoritativeIntent,
 ): Promise<{
 	findings: GateFinding[];
 	reports: Array<{ pkg: string; diff: QualityDelta }>;
@@ -1689,9 +1891,13 @@ async function collectCommitGateFindings(
 	const indexCompile = goPkgs.length > 0 && isDeadlineBelow(scope.deadlineMs, 2_000)
 		? [deadlineSkipFinding(goPkgs[0], "index-compile")]
 		: await checkIndexGoCompile(pi, scope, goPkgs);
+	const untouchedNamedHotspots = intent
+		? collectUntouchedNamedHotspotFindings(reports, analyzed.unitFunctions, intent.namedIdentifiers)
+		: [];
 	const preCoverageFindings = [
 		...configHardcodedPaths,
 		...analyzed.findings,
+		...untouchedNamedHotspots,
 		...indexCompile,
 		...missingTests,
 		...evaluateCombinedRefactorDelta(reports),
@@ -1713,8 +1919,15 @@ async function collectCommitGateFindings(
 		coverage.findings.push(...nonGoRefactor.findings);
 		coverage.advisoryRules.push(...nonGoRefactor.advisoryRules);
 	}
+	const fallbackPromoted = await adjudicateReportFallbacks(
+		reports,
+		scope.repoRoot,
+		analyzed.referenceConfig,
+		intent?.trustedText ?? "",
+		extractFallbackCoverageTag(coverage.findings),
+	);
 	return {
-		findings: [...preCoverageFindings, ...coverage.findings],
+		findings: [...preCoverageFindings, ...coverage.findings, ...fallbackPromoted],
 		reports,
 		crossAdvisories: [
 			...analyzed.crossAdvisories,
@@ -1725,11 +1938,6 @@ async function collectCommitGateFindings(
 	};
 }
 
-function isBlockingFinding(mode: GateMode, finding: GateFinding): boolean {
-	if (mode === "refactor") return finding.severity !== "advisory";
-	return mode === "strict" && finding.severity === "universal";
-}
-
 function partitionFindings(
 	mode: GateMode,
 	findings: GateFinding[],
@@ -1737,7 +1945,10 @@ function partitionFindings(
 	const blocking: GateFinding[] = [];
 	const advisory: GateFinding[] = [];
 	for (const f of findings) {
-		if (isBlockingFinding(mode, f)) blocking.push(f);
+		const isBlocking = mode === "refactor"
+			? f.severity !== "advisory"
+			: mode === "strict" && f.severity === "universal";
+		if (isBlocking) blocking.push(f);
 		else advisory.push(f);
 	}
 	return { blocking, advisory };
@@ -1747,7 +1958,7 @@ const HEADLESS_RETRY_FOOTER =
 	"Do NOT re-run git commit or commit.draft() on unchanged files — retrying without code edits will fail identically. Fix the blocking findings above and retry git commit (headless mode: do not stop uncommitted, do not present Option A/B/C choices, and do not ask for a waiver; combine small helper pairs into cohesive cyc<=9/cog<=14 helpers or unify duplicates across files until the gate passes, then commit now).";
 
 const HEADLESS_PAUSE_FOOTER =
-	"Headless mode (0 hard-blocking findings — 1-shot confirmation pause): address any valid item above, or re-run your commit command now (including any required Allow-*/No-Tests trailer named above; Advisory review items are already marked reviewed and pass immediately on retry). Do not stop with an uncommitted worktree.";
+	"Headless mode: fix the code/test findings above before retrying git commit — re-running git commit on unchanged files without fixing the finding or including the explicit Allow-*/No-Tests trailer named above will block again. Do not stop with an uncommitted worktree.";
 
 function formatGateBlock(
 	mode: GateMode,
@@ -1767,11 +1978,6 @@ function formatGateBlock(
 	return `${sections.join("\n")}${parts.hints}\n${tail}`;
 }
 
-function formatPauseBlock(ctx: { hasUI: boolean }, combinedPause: string, hints: string): string {
-	if (ctx.hasUI) return `${combinedPause}${hints}`;
-	return `${combinedPause}${hints}\n${HEADLESS_PAUSE_FOOTER}`;
-}
-
 async function resolveAdvancedHeadSha(pi: ExtensionAPI, repoRoot: string, priorRev: string): Promise<string> {
 	if (!priorRev || priorRev === "HEAD") return "";
 	const headSha = await execGitTrimmed(pi, repoRoot, ["rev-parse", "--verify", "HEAD"]);
@@ -1781,7 +1987,13 @@ async function resolveAdvancedHeadSha(pi: ExtensionAPI, repoRoot: string, priorR
 function filterAllowSlicingLines(raw: string): string {
 	return raw
 		.split("\n")
-		.filter(line => ALLOW_SLICING_RE.test(line))
+		.filter(
+			line =>
+				ALLOW_SLICING_RE.test(line) ||
+				ALLOW_ADVISORY_RE.test(line) ||
+				ALLOW_FALLBACK_RE.test(line) ||
+				ALLOW_MULTI_COMMIT_RE.test(line),
+		)
 		.join("\n");
 }
 
@@ -1831,7 +2043,7 @@ async function resolveCommitContext(
 	const dirErr = unresolvedCommitDirError(target);
 	if (dirErr) {
 		return {
-			scope: { repoRoot: ".", baseRev: "HEAD", source, commitText: "" },
+			scope: { repoRoot: ".", baseRev: "HEAD", testCompareRev: "HEAD", source, commitText: "" },
 			listed: { units: [], files: [], error: dirErr },
 		};
 	}
@@ -1839,7 +2051,7 @@ async function resolveCommitContext(
 	if (!root) {
 		const msg = `cannot resolve git repository for commit directory "${target.targetDir}"`;
 		return {
-			scope: { repoRoot: ".", baseRev: "HEAD", source, commitText: "" },
+			scope: { repoRoot: ".", baseRev: "HEAD", testCompareRev: "HEAD", source, commitText: "" },
 			listed: { units: [], files: [], error: msg },
 		};
 	}
@@ -2017,7 +2229,7 @@ class PendingCommitCheck {
 		if (!hasUI) {
 			dirtyState.commitBlockedOrPaused = true;
 			dirtyState.lastBlockHard = false;
-			const headlessWarn = `${GATE_TAG} Incomplete commit on HEAD (${afterSha.slice(0, 10)}): ${omitted.length} session-created/edited code file(s) were omitted from the commit (${preview}). Include them and amend HEAD now (e.g. via commit.draft() or git add + git commit --amend --no-edit) so git status --short is clean before finishing.`;
+			const headlessWarn = `${GATE_TAG} Incomplete commit on HEAD (${afterSha.slice(0, 10)}): ${omitted.length} session-created/edited code file(s) were omitted from the commit (${preview}). Stage them and amend HEAD via bash (git add <touched-files> && git commit --amend --no-edit) so git status --short is clean before finishing.`;
 			return this.withAdvisory(headlessWarn);
 		}
 		dirtyState.commitBlockedOrPaused = false;
@@ -2026,7 +2238,12 @@ class PendingCommitCheck {
 		return this.withAdvisory(note);
 	}
 
-	async evaluate(pi: ExtensionAPI, dirtyState: DirtyExitState, hasUI = true): Promise<string | undefined> {
+	async evaluate(
+		pi: ExtensionAPI,
+		dirtyState: DirtyExitState,
+		hasUI = true,
+		lastCommitByRepo?: Map<string, string>,
+	): Promise<string | undefined> {
 		const afterSha = await resolveAdvancedHeadSha(pi, this.repoRoot, this.preCommitSha);
 		if (!afterSha) return this.advisoryBody || undefined;
 		const omitted = await this.listOmittedWorktreeFiles(pi, dirtyState);
@@ -2036,6 +2253,7 @@ class PendingCommitCheck {
 		if (omitted.length > 0) {
 			return this.formatOmittedOutcome(pi, afterSha, omitted, dirtyState, hasUI);
 		}
+		lastCommitByRepo?.set(this.repoRoot, afterSha);
 		dirtyState.commitBlockedOrPaused = false;
 		dirtyState.lastBlockHard = false;
 		dirtyState.cleanCommits += 1;
@@ -2103,12 +2321,6 @@ function extractRawToolPath(toolName: string, obj: Record<string, unknown>): str
 	return "";
 }
 
-function extractEditedDirHint(toolName: string, input: unknown, cwd?: string): string | undefined {
-	if (!input || typeof input !== "object") return undefined;
-	const rawPath = extractRawToolPath(toolName, input as Record<string, unknown>);
-	return rawPath ? dirname(resolve(cwd ?? ".", rawPath)) : undefined;
-}
-
 async function recordDirtyToolCall(
 	pi: ExtensionAPI,
 	toolName: string,
@@ -2117,14 +2329,14 @@ async function recordDirtyToolCall(
 	dirtyState: DirtyExitState,
 ): Promise<void> {
 	dirtyState.noToolStreak = 0;
-	if (toolName === "edit" || toolName === "write") {
-		dirtyState.sessionEdited = true;
-		dirtyState.advisoryPausePending = false;
-		await ensureInitialDirtyBaseline(pi, ctx.cwd, dirtyState);
-		const targetDir = extractEditedDirHint(toolName, input, ctx.cwd);
-		if (targetDir && targetDir !== ctx.cwd) {
-			await ensureInitialDirtyBaseline(pi, targetDir, dirtyState);
-		}
+	if (toolName !== "edit" && toolName !== "write") return;
+	dirtyState.sessionEdited = true;
+	dirtyState.advisoryPausePending = false;
+	await ensureInitialDirtyBaseline(pi, ctx.cwd, dirtyState);
+	const rawPath = input && typeof input === "object" ? extractRawToolPath(toolName, input as Record<string, unknown>) : "";
+	const targetDir = rawPath ? dirname(resolve(ctx.cwd ?? ".", rawPath)) : undefined;
+	if (targetDir && targetDir !== ctx.cwd) {
+		await ensureInitialDirtyBaseline(pi, targetDir, dirtyState);
 	}
 }
 
@@ -2226,6 +2438,99 @@ async function checkHeadlessDirtyStop(
 	};
 }
 
+async function checkHeadlessFollowupAmend(
+	pi: ExtensionAPI,
+	event: { toolName: string; input?: unknown },
+	ctx: { hasUI?: boolean; agent?: { kind?: string } } | undefined,
+	scope: CommitScope,
+	lastCommitByRepo: Map<string, string>,
+): Promise<string | null> {
+	if (ctx?.hasUI || ctx?.agent?.kind === "sub") return null;
+	if (isAmendWithoutMessage(event.toolName, event.input) || isAmendReplacingMessage(event.toolName, event.input)) return null;
+	if (ALLOW_MULTI_COMMIT_RE.test(scope.commitText)) return null;
+	const priorSha = lastCommitByRepo.get(scope.repoRoot);
+	if (!priorSha) return null;
+	const headSha = await execGitTrimmed(pi, scope.repoRoot, ["rev-parse", "--verify", "HEAD"]);
+	if (!headSha || headSha !== priorSha) return null;
+	return `${GATE_TAG} Follow-up commit detected after clean session commit on HEAD (${headSha.slice(0, 10)}): fold post-review fixes into your existing commit via bash (git add <touched-files> && git commit --amend --no-edit) so the session produces one atomic commit instead of a 2nd fixup commit (do NOT call eval commit.draft() for follow-up fixes, or add "Allow-Multi-Commit: <reason>" when multiple commits were requested).`;
+}
+
+function relaxLateHeadlessHotspots(findings: GateFinding[]): GateFinding[] {
+	const out: GateFinding[] = [];
+	for (const f of findings) {
+		const relax =
+			f.severity === "universal" &&
+			f.category === "rule" &&
+			Boolean(f.details?.length) &&
+			f.details!.every(
+				d => d.includes("residual-touched-hotspot:") || d.includes("untouched-named-hotspot:"),
+			);
+		out.push(relax ? { ...f, severity: "advisory", category: "rule-advisory" } : f);
+	}
+	return out;
+}
+
+async function evaluateCommitGateOutcome(
+	pi: ExtensionAPI,
+	mode: GateMode,
+	ctx: { hasUI: boolean },
+	scope: CommitScope,
+	listed: { units: TouchedUnit[]; files: string[]; error?: string },
+	collected: {
+		findings: GateFinding[];
+		reports: Array<{ pkg: string; diff: QualityDelta }>;
+		crossAdvisories: RuleFinding[];
+		reviewedAdvisoryKeys: Set<string>;
+	},
+): Promise<{ blockReason: string | null; hardBlock: boolean }> {
+	const { findings, reports, crossAdvisories, reviewedAdvisoryKeys } = collected;
+	const hints = formatCommitHints(reports);
+	const pauseReason = mode !== "advisory" ? await checkCommitConfirmations(pi, scope, listed, reports) : null;
+	if (shouldBlock(mode, findings)) {
+		const { blocking, advisory } = partitionFindings(mode, findings);
+		return {
+			hardBlock: true,
+			blockReason: formatGateBlock(mode, ctx, {
+				blockingSummary: formatFindings(blocking),
+				advisorySummary: advisory.length > 0 ? formatFindings(advisory) : "",
+				pauseBlock: pauseReason ?? "",
+				hints,
+			}),
+		};
+	}
+	const advBlock = maybeBlockAdvisoryReview(mode, scope.commitText, reviewedAdvisoryKeys, reports, crossAdvisories, ctx);
+	const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
+	if (combinedPause) {
+		const blockReason = ctx.hasUI ? `${combinedPause}${hints}` : `${combinedPause}${hints}\n${HEADLESS_PAUSE_FOOTER}`;
+		return { hardBlock: false, blockReason };
+	}
+	return { hardBlock: false, blockReason: null };
+}
+
+function extractApprovedPlanPath(event: unknown, ctx: unknown): string {
+	const modeCtx = ctx as IntentExtractionContext | undefined;
+	const statePlan = modeCtx?.sessionModes?.getState?.().plan;
+	const evObj = event && typeof event === "object" ? (event as Record<string, unknown>) : null;
+	const evPlan = evObj?.plan && typeof evObj.plan === "object"
+		? (evObj.plan as { status?: string; planFilePath?: string })
+		: undefined;
+	const plan = statePlan ?? evPlan;
+	return plan?.status === "approved" && typeof plan.planFilePath === "string" ? plan.planFilePath : "";
+}
+
+function registerModeChangedPlanBinding(pi: ExtensionAPI, planTracker: ApprovedPlanTracker): void {
+	const registrar = pi as unknown as { on(name: string, fn: (event: unknown, ctx: unknown) => void): void };
+	registrar.on("mode_changed", (event, ctx) => {
+		const planPath = extractApprovedPlanPath(event, ctx);
+		if (!planPath || !existsSync(planPath)) return;
+		try {
+			planTracker.bindApprovedContent(planPath, readFileSync(planPath, "utf8"));
+		} catch {
+			// Best-effort snapshot of approved plan file.
+		}
+	});
+}
+
 export default function qualityGate(pi: ExtensionAPI): void {
 	let mode: GateMode = parseGateMode(process.env.OMP_GATE_MODE || process.env.OMP_GO_GATE_MODE || "") ?? "strict";
 	let pendingCommit: PendingCommitCheck | null = null;
@@ -2266,10 +2571,19 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		handler: async (args, ctx) => handleAdjudicatorCommand(args, ctx),
 	});
 
+	const lastSessionCommitByRepo = new Map<string, string>();
+	const planTracker = new ApprovedPlanTracker();
+	let sessionStartedAtMs = Date.now();
+
+	registerModeChangedPlanBinding(pi, planTracker);
+
 	pi.on("session_start", async (_event, ctx) => {
 		pendingCommit = null;
 		reviewedAdvisoryKeys.clear();
 		sessionBaseByRepo.clear();
+		lastSessionCommitByRepo.clear();
+		planTracker.clear();
+		sessionStartedAtMs = Date.now();
 		dirtyState.initialDirtyByRepo.clear();
 		dirtyState.continuations = 0;
 		dirtyState.noToolStreak = 0;
@@ -2287,39 +2601,39 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		await recordDirtyToolCall(pi, event.toolName, event.input, ctx, dirtyState);
 		if (!isGitCommitCommand(event.toolName, event.input)) return;
 		const startedAtMs = Date.now();
-
 		const { scope, listed } = await resolveCommitContext(pi, event.toolName, event.input, ctx.cwd, sessionBaseByRepo);
-		scope.startedAtMs = startedAtMs;
-		scope.deadlineMs = resolveCommitGateDeadlineMs(startedAtMs);
-		const collected = await collectCommitGateFindings(pi, scope, listed, mode);
-		if (!collected) return;
-
-		const { findings, reports, crossAdvisories } = collected;
-		const hints = formatCommitHints(reports);
-		const pauseReason = mode !== "advisory" ? await checkCommitConfirmations(pi, scope, listed, reports) : null;
-		if (shouldBlock(mode, findings)) {
-			dirtyState.commitBlockedOrPaused = true;
-			dirtyState.lastBlockHard = true;
-			const { blocking, advisory } = partitionFindings(mode, findings);
-			return {
-				block: true,
-				reason: formatGateBlock(mode, ctx, {
-					blockingSummary: formatFindings(blocking),
-					advisorySummary: advisory.length > 0 ? formatFindings(advisory) : "",
-					pauseBlock: pauseReason ?? "",
-					hints,
-				}),
-			};
-		}
-		const advBlock = maybeBlockAdvisoryReview(mode, reviewedAdvisoryKeys, dirtyState, reports, crossAdvisories);
-		const combinedPause = [pauseReason, advBlock].filter(Boolean).join("\n\n");
-		if (combinedPause) {
+		const amendReason = await checkHeadlessFollowupAmend(pi, event, ctx, scope, lastSessionCommitByRepo);
+		if (amendReason) {
 			dirtyState.commitBlockedOrPaused = true;
 			dirtyState.lastBlockHard = false;
-			return { block: true, reason: formatPauseBlock(ctx, combinedPause, hints) };
+			return { block: true, reason: amendReason };
+		}
+		scope.startedAtMs = startedAtMs;
+		scope.deadlineMs = resolveCommitGateDeadlineMs(startedAtMs);
+		const intent = extractAuthoritativeIntent({
+			...(ctx as unknown as IntentExtractionContext),
+			planTracker,
+			readPlanFile: path => (existsSync(path) ? readFileSync(path, "utf8") : null),
+		});
+		const collected = await collectCommitGateFindings(pi, scope, listed, mode, intent);
+		if (!collected) return;
+		const lateHotspotMs = resolveHeadlessLateHotspotMs();
+		const effectiveFindings =
+			!ctx?.hasUI && startedAtMs - sessionStartedAtMs >= lateHotspotMs
+				? relaxLateHeadlessHotspots(collected.findings)
+				: collected.findings;
+		const outcome = await evaluateCommitGateOutcome(pi, mode, ctx, scope, listed, {
+			...collected,
+			findings: effectiveFindings,
+			reviewedAdvisoryKeys,
+		});
+		if (outcome.blockReason) {
+			dirtyState.commitBlockedOrPaused = true;
+			dirtyState.lastBlockHard = outcome.hardBlock;
+			return { block: true, reason: outcome.blockReason };
 		}
 		dirtyState.advisoryPausePending = false;
-		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, findings);
+		pendingCommit = await PendingCommitCheck.prepare(pi, scope, listed, mode, effectiveFindings);
 	});
 
 	pi.on("tool_result", async (event, ctx) => {
@@ -2327,7 +2641,7 @@ export default function qualityGate(pi: ExtensionAPI): void {
 		const pending = pendingCommit;
 		pendingCommit = null;
 		if (event.isError) return;
-		const note = await pending.evaluate(pi, dirtyState, Boolean(ctx?.hasUI));
+		const note = await pending.evaluate(pi, dirtyState, Boolean(ctx?.hasUI), lastSessionCommitByRepo);
 		return note ? { additionalContext: note } : undefined;
 	});
 

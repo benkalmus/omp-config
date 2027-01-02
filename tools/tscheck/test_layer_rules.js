@@ -2,6 +2,7 @@
 /** Iter2 cross-language test-layer and hardcoded-path rules for tscheck. */
 const ts = require("typescript");
 const { collectEndpointAndPathFindings } = require("./endpoint_rules.js");
+const { tsCalleeName } = require("./fallback_rules.js");
 
 const LABEL_FIELDS = new Set(["name", "desc", "description", "id", "label", "title"]);
 const MOCK_METHOD_NAMES = new Set([
@@ -273,12 +274,6 @@ function collectIntraTableDuplicateRows(testFuncs, fileArrayVarsByMod, reportedA
   return findings;
 }
 
-function unwrapAwaitCall(expr, unwrap) {
-  let cur = unwrap(expr);
-  while (cur && ts.isAwaitExpression(cur)) cur = unwrap(cur.expression);
-  return cur && (ts.isCallExpression(cur) || ts.isNewExpression(cur)) ? cur : null;
-}
-
 function countDiscardedBindingSlots(elements) {
   let discarded = 0;
   for (const el of elements) {
@@ -303,8 +298,10 @@ function evalWeakDestructuring(node, elements, rhs, ctx) {
   if (elements.length < 3) return null;
   const discarded = countDiscardedBindingSlots(elements);
   if (discarded < 2) return null;
-  const call = unwrapAwaitCall(rhs, ctx.deps.unwrapTsExpr);
-  if (!call || !isProdCallTarget(call, ctx.tf.mod, ctx.corpus, ctx.prodById, ctx.prodMethodNames, ctx.deps)) return null;
+  let call = ctx.deps.unwrapTsExpr(rhs);
+  while (call && ts.isAwaitExpression(call)) call = ctx.deps.unwrapTsExpr(call.expression);
+  if (!call || (!ts.isCallExpression(call) && !ts.isNewExpression(call))) return null;
+  if (!isProdCallTarget(call, ctx.tf.mod, ctx.corpus, ctx.prodById, ctx.prodMethodNames, ctx.deps)) return null;
   const calleeName = ctx.deps.tsCalleeName(call.expression) || "call";
   return {
     file: ctx.tf.file,
@@ -592,21 +589,13 @@ function isNullOrUndefinedExpr(expr, unwrapTsExpr) {
   return u.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(u) && u.text === "undefined");
 }
 
-function isNewErrorExpr(expr, unwrapTsExpr) {
-  if (!expr) return false;
-  const u = unwrapTsExpr(expr);
-  if (!ts.isNewExpression(u)) return false;
-  if (ts.isIdentifier(u.expression)) return u.expression.text.endsWith("Error");
-  if (ts.isPropertyAccessExpression(u.expression)) return u.expression.name.text.endsWith("Error");
-  return false;
-}
-
 function isErrorOrNullHelper(fn, unwrapTsExpr) {
   const rets = collectDirectReturns(fn.body);
   if (rets.length === 0) return false;
   let sawErr = false;
   for (const r of rets) {
-    if (isNewErrorExpr(r.expression, unwrapTsExpr)) sawErr = true;
+    const u = r.expression ? unwrapTsExpr(r.expression) : null;
+    if (u && ts.isNewExpression(u) && tsCalleeName(u.expression).endsWith("Error")) sawErr = true;
     else if (!isNullOrUndefinedExpr(r.expression, unwrapTsExpr)) return false;
   }
   return sawErr;

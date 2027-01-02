@@ -857,3 +857,105 @@ func wideHelper(x int) (string, int, int, error) {
 		t.Fatalf("unexpected wide-return-tuple finding: %+v", hits[0])
 	}
 }
+
+func TestDesignRules_CollectDesignRuleFindings(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"mode.go": `package p
+
+func helper(x int, fast bool) int {
+	if fast {
+		return x + 1
+	}
+	return x + 2
+}
+
+func UseMode(x int) int {
+	return helper(x, true) + helper(x, false)
+}
+`,
+		"fallback.go": `package p
+
+func WithDefault(name string) string {
+	if name == "" {
+		name = "default"
+	}
+	return name
+}
+`,
+		"alpha.go": `package p
+
+func sumAlpha(xs []int) int {
+	total := 0
+	for _, x := range xs {
+		if x > 0 {
+			total += x
+		}
+	}
+	return total
+}
+`,
+		"zeta.go": `package p
+
+func sumZeta(xs []int) int {
+	total := 0
+	for _, x := range xs {
+		if x > 0 {
+			total += x
+		}
+	}
+	return total
+}
+`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	tests := []struct {
+		name            string
+		fileFilter      string
+		wantRules       []string
+		wantAbsentRules []string
+	}{
+		{
+			name:            "unfiltered-includes-design-and-fallback-rules",
+			fileFilter:      "",
+			wantRules:       []string{"mode-param", "dead-param-fallback", "dup-code"},
+			wantAbsentRules: nil,
+		},
+		{
+			name:            "filtered-keeps-only-matching-file-findings",
+			fileFilter:      "fallback.go",
+			wantRules:       []string{"dead-param-fallback"},
+			wantAbsentRules: []string{"mode-param", "dup-code"},
+		},
+		{
+			name:            "filtered-keeps-cross-file-dup-code-mentioned-in-message",
+			fileFilter:      "zeta.go",
+			wantRules:       []string{"dup-code"},
+			wantAbsentRules: []string{"mode-param", "dead-param-fallback"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep, err := analyzeDir(dir, tt.fileFilter, "", true)
+			if err != nil {
+				t.Fatalf("analyzeDir(%q): %v", tt.fileFilter, err)
+			}
+			for _, rule := range tt.wantRules {
+				if !hasRule(rep.RuleFindings, rule) {
+					t.Errorf("missing expected rule %q in findings=%+v", rule, rep.RuleFindings)
+				}
+			}
+			for _, rule := range tt.wantAbsentRules {
+				if hasRule(rep.RuleFindings, rule) {
+					t.Errorf("unexpected rule %q in findings=%+v", rule, rep.RuleFindings)
+				}
+			}
+		})
+	}
+}

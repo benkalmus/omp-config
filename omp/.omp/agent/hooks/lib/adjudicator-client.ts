@@ -11,6 +11,12 @@ export interface AdjudicatorProbabilities {
 	crossesLayerBoundary: number;
 }
 
+export interface FallbackProbabilities {
+	unrequestedFallback: number;
+	intendedResilience: number;
+	silentStateMasking: number;
+}
+
 export interface AdjudicatorRequest {
 	rule: string;
 	snippetA: string;
@@ -20,6 +26,7 @@ export interface AdjudicatorRequest {
 
 export interface AdjudicatorClientResult {
 	probabilities: AdjudicatorProbabilities;
+	fallbackProbabilities?: FallbackProbabilities;
 	latencyMs: number;
 }
 
@@ -33,9 +40,29 @@ interface PendingCall {
 	reject: (err: Error) => void;
 	timer: ReturnType<typeof setTimeout>;
 	startedAt: number;
+	isFallback: boolean;
 }
 
+const ZERO_DUP_PROBS: AdjudicatorProbabilities = {
+	sameDomainLogic: 0,
+	mergeNeedsModeFlag: 0,
+	crossesLayerBoundary: 0,
+};
+
 const WORKER_IDLE_TTL_MS = 30_000;
+const DEFAULT_TYPESAFE_BASE_URL = "https://api.typesafe.ai";
+
+const DUP_PROB_FIELDS: ReadonlyArray<readonly [keyof AdjudicatorProbabilities, string]> = [
+	["sameDomainLogic", "same_domain_logic"],
+	["mergeNeedsModeFlag", "merge_needs_mode_flag"],
+	["crossesLayerBoundary", "crosses_layer_boundary"],
+];
+
+const FALLBACK_PROB_FIELDS: ReadonlyArray<readonly [keyof FallbackProbabilities, string]> = [
+	["unrequestedFallback", "unrequested_fallback"],
+	["intendedResilience", "intended_resilience"],
+	["silentStateMasking", "silent_state_masking"],
+];
 
 function clampProb(val: unknown): number | null {
 	if (typeof val !== "number" || !Number.isFinite(val)) return null;
@@ -44,21 +71,45 @@ function clampProb(val: unknown): number | null {
 	return val;
 }
 
-export function parseProbabilities(raw: Record<string, unknown>): AdjudicatorProbabilities | null {
-	const same = clampProb(raw.same_domain_logic ?? raw.sameDomainLogic);
-	const mode = clampProb(raw.merge_needs_mode_flag ?? raw.mergeNeedsModeFlag);
-	const layer = clampProb(raw.crosses_layer_boundary ?? raw.crossesLayerBoundary);
-	if (same === null || mode === null || layer === null) return null;
-	return { sameDomainLogic: same, mergeNeedsModeFlag: mode, crossesLayerBoundary: layer };
+function parseProbabilityFields<K extends string>(
+	raw: Record<string, unknown>,
+	fields: ReadonlyArray<readonly [K, string]>,
+): Record<K, number> | null {
+	const out = {} as Record<K, number>;
+	for (const [camel, snake] of fields) {
+		const val = clampProb(raw[snake] ?? raw[camel]);
+		if (val === null) return null;
+		out[camel] = val;
+	}
+	return out;
+}
+
+export function parseFallbackProbabilities(raw: Record<string, unknown>): FallbackProbabilities | null {
+	const parsed = parseProbabilityFields(raw, FALLBACK_PROB_FIELDS);
+	return parsed ? { ...parsed } : null;
+}
+
+function buildDupClientResult(
+	parsed: Record<string, unknown>,
+	latencyMs: number,
+): AdjudicatorClientResult | null {
+	const probabilities = parseProbabilityFields(parsed, DUP_PROB_FIELDS);
+	if (!probabilities) return null;
+	return { probabilities, latencyMs };
+}
+
+function buildFallbackClientResult(
+	parsed: Record<string, unknown>,
+	latencyMs: number,
+): AdjudicatorClientResult | null {
+	const fallbackProbabilities = parseFallbackProbabilities(parsed);
+	if (!fallbackProbabilities) return null;
+	return { probabilities: ZERO_DUP_PROBS, fallbackProbabilities, latencyMs };
 }
 
 function safeModuleDir(): string {
 	const raw = fileURLToPath(import.meta.url);
-	try {
-		return dirname(realpathSync(raw));
-	} catch {
-		return dirname(raw);
-	}
+	return dirname(existsSync(raw) ? realpathSync(raw) : raw);
 }
 
 export function resolveWorkerScriptPath(): string | null {
@@ -166,13 +217,15 @@ export class OnnxWorkerDecisionClient implements DecisionClient {
 			entry.reject(new Error(parsed.error));
 			return;
 		}
-		const probs = parseProbabilities(parsed);
-		if (!probs) {
+		const latencyMs = typeof parsed.latency_ms === "number" ? parsed.latency_ms : Date.now() - entry.startedAt;
+		const result = entry.isFallback
+			? buildFallbackClientResult(parsed, latencyMs)
+			: buildDupClientResult(parsed, latencyMs);
+		if (!result) {
 			entry.reject(new Error("malformed probabilities from ONNX worker"));
 			return;
 		}
-		const latencyMs = typeof parsed.latency_ms === "number" ? parsed.latency_ms : Date.now() - entry.startedAt;
-		entry.resolve({ probabilities: probs, latencyMs });
+		entry.resolve(result);
 	}
 
 	private ensureStarted(): ChildProcessWithoutNullStreams {
@@ -221,7 +274,13 @@ export class OnnxWorkerDecisionClient implements DecisionClient {
 			this.syncProcessRef();
 			rejectCall(new Error(`adjudicator timeout after ${req.timeoutMs}ms`));
 		}, Math.max(50, req.timeoutMs));
-		this.pending.set(id, { resolve: resolveCall, reject: rejectCall, timer, startedAt });
+		this.pending.set(id, {
+			resolve: resolveCall,
+			reject: rejectCall,
+			timer,
+			startedAt,
+			isFallback: req.rule.startsWith("fallback:"),
+		});
 		this.syncProcessRef();
 		const line = JSON.stringify({ id, rule: req.rule, snippetA: req.snippetA, snippetB: req.snippetB });
 		child.stdin.write(`${line}\n`, err => {
@@ -257,7 +316,7 @@ export class SystemOneHttpDecisionClient implements DecisionClient {
 	private readonly apiKeyEnv: string;
 
 	constructor(options: { baseUrl?: string; model: string; apiKeyEnv?: string }) {
-		this.baseUrl = (options.baseUrl ?? "https://api.typesafe.ai").replace(/\/+$/, "");
+		this.baseUrl = (options.baseUrl ?? DEFAULT_TYPESAFE_BASE_URL).replace(/\/+$/, "");
 		this.model = options.model;
 		this.apiKeyEnv = options.apiKeyEnv ?? "TYPESAFE_API_KEY";
 	}
@@ -270,6 +329,10 @@ export class SystemOneHttpDecisionClient implements DecisionClient {
 		const startedAt = Date.now();
 		const headers: Record<string, string> = { "content-type": "application/json" };
 		if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+		const isFallback = req.rule.startsWith("fallback:");
+		const predicates = isFallback
+			? ["unrequested_fallback", "intended_resilience", "silent_state_masking"]
+			: ["same_domain_logic", "merge_needs_mode_flag", "crosses_layer_boundary"];
 		const resp = await fetch(`${this.baseUrl}/v1/systemone`, {
 			method: "POST",
 			headers,
@@ -278,14 +341,18 @@ export class SystemOneHttpDecisionClient implements DecisionClient {
 				rule: req.rule,
 				snippet_a: req.snippetA,
 				snippet_b: req.snippetB,
-				predicates: ["same_domain_logic", "merge_needs_mode_flag", "crosses_layer_boundary"],
+				predicates,
 			}),
 			signal: AbortSignal.timeout(Math.max(50, req.timeoutMs)),
 		});
 		if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 		const body = (await resp.json()) as Record<string, unknown>;
-		const probs = parseProbabilities((body.probabilities as Record<string, unknown>) ?? body);
-		if (!probs) throw new Error("malformed System One response");
-		return { probabilities: probs, latencyMs: Date.now() - startedAt };
+		const payload = (body.probabilities as Record<string, unknown>) ?? body;
+		const latencyMs = Date.now() - startedAt;
+		const result = isFallback
+			? buildFallbackClientResult(payload, latencyMs)
+			: buildDupClientResult(payload, latencyMs);
+		if (!result) throw new Error("malformed System One response");
+		return result;
 	}
 }

@@ -1,9 +1,9 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { adjudicateGuardReport } from "../lib/adjudicator.ts";
-import { adapterForPath, adapterReferenceSpecs, type AnalyzeRequest, type LanguageAdapter } from "../lib/adapters.ts";
+import { adapterForPath, adapterReferenceSpecs, listAdapters, type AnalyzeRequest, type LanguageAdapter } from "../lib/adapters.ts";
 import {
 	guardAdvisories,
 	guardViolations,
@@ -11,6 +11,7 @@ import {
 	makeQualityReport,
 	maxRefactorCyclomaticDelta,
 	midEditDeferredBagNames,
+	midEditDeferredDiffFindings,
 	midEditDeferredRuleNames,
 	softRefactorCyclomaticDelta,
 	type QualityReport,
@@ -41,11 +42,18 @@ interface SlicingDelta {
 
 const MAX_FIX_STOP_CONTINUATIONS = 2;
 
+function canonicalRelPath(rawPath: string, baseDir?: string): string {
+	const rel = baseDir ? relative(baseDir, resolve(baseDir, rawPath)) : rawPath;
+	return posix.normalize(rel.replace(/\\/g, "/") || ".");
+}
+
 class GuardSession {
 	readonly sessionBaseByRepo = new Map<string, string>();
 	readonly emittedNotes = new Set<string>();
 	readonly emittedAdvisories = new Set<string>();
+	readonly emittedRefactorMaps = new Set<string>();
 	readonly unitLiveFiles = new Map<string, Map<string, FileComplexityTotals>>();
+	readonly unitEditedFiles = new Map<string, Set<string>>();
 	readonly activeFixFiles = new Set<string>();
 	stopContinuations = 0;
 
@@ -53,14 +61,28 @@ class GuardSession {
 		this.sessionBaseByRepo.clear();
 		this.emittedNotes.clear();
 		this.emittedAdvisories.clear();
+		this.emittedRefactorMaps.clear();
 		this.unitLiveFiles.clear();
+		this.unitEditedFiles.clear();
 		this.activeFixFiles.clear();
 		this.stopContinuations = 0;
 	}
 
 	recordFixState(rel: string, hasFix: boolean): void {
-		if (hasFix) this.activeFixFiles.add(rel);
-		else this.activeFixFiles.delete(rel);
+		const key = canonicalRelPath(rel);
+		if (hasFix) this.activeFixFiles.add(key);
+		else this.activeFixFiles.delete(key);
+	}
+
+	recordUnitEditedFile(unitCacheKey: string | undefined, targetBase: string): Set<string> {
+		if (!unitCacheKey) return new Set([targetBase]);
+		let edited = this.unitEditedFiles.get(unitCacheKey);
+		if (!edited) {
+			edited = new Set();
+			this.unitEditedFiles.set(unitCacheKey, edited);
+		}
+		edited.add(targetBase);
+		return edited;
 	}
 
 	checkHeadlessStop(ctx: { hasUI?: boolean; agent?: { kind?: string } }): { continue: true; additionalContext: string } | undefined {
@@ -126,9 +148,17 @@ class GuardSession {
 		referenceConfig: QualityReferenceConfig | undefined,
 	): string | null {
 		const parts: string[] = [];
+		const editedFiles = this.recordUnitEditedFile(baseline.unitCacheKey, targetBase);
 		const slicingDelta = computeSlicingDelta(baseline, current, targetBase, this.unitLiveFiles);
 		const topology = buildTopologyOptions(baseline, slicingDelta);
-		const violations = collectGuardViolations(baseline.base, current, false, slicingDelta, topology);
+		const allViolations = collectGuardViolations(baseline.base, current, false, slicingDelta, topology);
+		const { active: violations, deferred: deferredSprawl } = hasUneditedSevereHotspotsInOtherFiles(
+			baseline,
+			targetBase,
+			editedFiles,
+		)
+			? splitNewStructSprawlViolations(allViolations)
+			: { active: allViolations, deferred: [] };
 		this.recordFixState(rel, violations.length > 0);
 		if (violations.length > 0) {
 			parts.push(violationNote(rel, current.summary, violations, prodLineInfo(baseline, src)));
@@ -137,8 +167,12 @@ class GuardSession {
 			rel,
 			guardAdvisories(baseline.base, current, { ...referenceConfig, topology }),
 		);
+		const sprawlNote =
+			deferredSprawl.length > 0
+				? `NOTE ${rel}: deferred mid-edit while other files still have unedited hotspots (will hard-block at commit): ${deferredSprawl.join("; ")}`
+				: null;
 		const extraNotes = prodEditNotes(rel, baseline, current, slicingDelta, src);
-		recordUnseenNotes(parts, [advisoryNote, ...extraNotes], this.emittedNotes);
+		recordUnseenNotes(parts, [advisoryNote, sprawlNote, ...extraNotes], this.emittedNotes);
 		return parts.length > 0 ? parts.join("\n- ") : null;
 	}
 }
@@ -232,23 +266,20 @@ function snapshotSpecsFor(
 	return [...specByKey.values()];
 }
 
-function matchesTargetFile(file: string, targetBase: string): boolean {
-	return file === targetBase || file.endsWith(`/${targetBase}`);
-}
-
 function scopeBaseReportForFile(unitBase: QualityReport, targetBase: string): QualityReport {
-	const fileFuncs = unitBase.functions.filter(fn => matchesTargetFile(fn.file, targetBase));
+	const suffix = `/${targetBase}`;
+	const fileFuncs = unitBase.functions.filter(fn => fn.file === targetBase || fn.file.endsWith(suffix));
 	const scoped = makeQualityReport({
 		productionLines: unitBase.summary.productionLines,
 		metadata: unitBase.metadata,
 		prodTypes: unitBase.prodTypes,
 		functions: fileFuncs,
 		testFunctions: unitBase.testFunctions,
-		singleUse: unitBase.singleUse.filter(s => matchesTargetFile(s.file, targetBase)),
-		spacedSubtests: unitBase.spacedSubtests.filter(s => matchesTargetFile(s.file, targetBase)),
-		suppressions: unitBase.suppressions.filter(s => matchesTargetFile(s.file, targetBase)),
-		testSkips: unitBase.testSkips.filter(s => matchesTargetFile(s.file, targetBase)),
-		deadPrivate: unitBase.deadPrivate.filter(d => matchesTargetFile(d.file, targetBase)),
+		singleUse: unitBase.singleUse.filter(s => s.file === targetBase || s.file.endsWith(suffix)),
+		spacedSubtests: unitBase.spacedSubtests.filter(s => s.file === targetBase || s.file.endsWith(suffix)),
+		suppressions: unitBase.suppressions.filter(s => s.file === targetBase || s.file.endsWith(suffix)),
+		testSkips: unitBase.testSkips.filter(s => s.file === targetBase || s.file.endsWith(suffix)),
+		deadPrivate: unitBase.deadPrivate.filter(d => d.file === targetBase || d.file.endsWith(suffix)),
 		ruleFindings: unitBase.ruleFindings,
 	});
 	return { ...scoped, functions: unitBase.functions };
@@ -336,11 +367,6 @@ async function loadHeadBaseline(
 }
 
 
-async function gitRootOf(pi: ExtensionAPI, pkgDir: string): Promise<string | null> {
-	const gitRoot = await resolveGitRoot(pi, pkgDir);
-	return gitRoot ? canonicalize(gitRoot) : null;
-}
-
 async function analyzeCurrent(
 	pi: ExtensionAPI,
 	adapter: LanguageAdapter,
@@ -408,10 +434,11 @@ async function loadEditReports(
 	realAbs: string,
 	rel: string,
 	sessionBaseByRepo: Map<string, string>,
-): Promise<{ current: QualityReport; baseline: BaselineResult; referenceConfig?: QualityReferenceConfig } | { error: string | null }> {
+): Promise<{ current: QualityReport; baseline: BaselineResult; referenceConfig?: QualityReferenceConfig; repoRoot: string | null } | { error: string | null }> {
 	const pkgDir = dirname(realAbs);
 	const targetBase = basename(realAbs);
-	const repoRoot = await gitRootOf(pi, pkgDir);
+	const rawGitRoot = await resolveGitRoot(pi, pkgDir);
+	const repoRoot = rawGitRoot ? canonicalize(rawGitRoot) : null;
 	if (isUnrootedTempScratch(realAbs, repoRoot)) return { error: null };
 	const referenceConfig = repoRoot ? loadReferenceConfig(repoRoot) : undefined;
 	let current: QualityReport;
@@ -431,7 +458,7 @@ async function loadEditReports(
 			fallbackDir: repoRoot ?? undefined,
 		})
 		: current;
-	return { current: effectiveCurrent, baseline, referenceConfig };
+	return { current: effectiveCurrent, baseline, referenceConfig, repoRoot };
 }
 
 function recordUnseenNotes(parts: string[], candidates: Array<string | null>, emittedNotes: Set<string>): void {
@@ -513,7 +540,8 @@ function buildTopologyOptions(
 	baseline: BaselineResult,
 	slicingDelta: SlicingDelta | null,
 ): TopologyOptions | undefined {
-	const baseHotspots = baseline.unitReport?.summary.hotspotCount ?? baseline.base?.summary.hotspotCount;
+	const report = baseline.unitReport ? baseline.unitReport : baseline.base;
+	const baseHotspots = report?.summary.hotspotCount;
 	if (baseHotspots === undefined && !slicingDelta) return undefined;
 	return {
 		...(baseHotspots !== undefined ? { baseHotspots } : {}),
@@ -529,6 +557,28 @@ function buildTopologyOptions(
 			}
 			: {}),
 	};
+}
+
+function hasUneditedSevereHotspotsInOtherFiles(
+	baseline: BaselineResult,
+	targetBase: string,
+	editedFiles: ReadonlySet<string>,
+): boolean {
+	if (!baseline.unitReport) return false;
+	return baseline.unitReport.functions.some(fn => {
+		const file = basename(fn.file);
+		return file !== targetBase && !editedFiles.has(file) && (fn.cyclomatic >= 14 || fn.cognitive >= 20);
+	});
+}
+
+function splitNewStructSprawlViolations(violations: string[]): { active: string[]; deferred: string[] } {
+	const active: string[] = [];
+	const deferred: string[] = [];
+	for (const line of violations) {
+		if (line.includes("] new-struct-sprawl:")) deferred.push(line);
+		else active.push(line);
+	}
+	return { active, deferred };
 }
 
 function collectGuardViolations(
@@ -552,12 +602,6 @@ function droppedRationaleNotes(rel: string, baseSrc: string | undefined, src: st
 	);
 }
 
-function deferredBagNote(rel: string, base: QualityReport | null, current: QualityReport): string | null {
-	const names = midEditDeferredBagNames(base, current);
-	if (names.length === 0) return null;
-	return `NOTE ${rel}: single-use / 1-method parameter-bag struct(s) in unit (${names.join(", ")}) — wire remaining callers/methods across files or pass values directly before commit`;
-}
-
 function prodEditNotes(
 	rel: string,
 	baseline: BaselineResult,
@@ -565,6 +609,11 @@ function prodEditNotes(
 	slicingDelta: SlicingDelta | null,
 	src: string,
 ): Array<string | null> {
+	const deferredBags = midEditDeferredBagNames(baseline.base, current);
+	const deferredBag =
+		deferredBags.length > 0
+			? `NOTE ${rel}: single-use / 1-method parameter-bag struct(s) in unit (${deferredBags.join(", ")}) — wire remaining callers/methods across files or pass values directly before commit`
+			: null;
 	const redundantReceivers = midEditDeferredRuleNames(baseline.base, current, "redundant-receiver-param");
 	const receiverNote =
 		redundantReceivers.length > 0
@@ -575,12 +624,16 @@ function prodEditNotes(
 		fragmentFiles.length > 0
 			? `NOTE ${rel}: fragment-file on ${fragmentFiles.join(", ")} (private-only file below min cognitive=12 with 0 types/exports) — merge into an existing shared helper file or inline into caller file(s) before commit`
 			: null;
+	const deferredDiffNotes = midEditDeferredDiffFindings(baseline.base, current).map(
+		rf => `NOTE ${rel}: ${rf.rule} on ${rf.symbol || `${rf.file}:${rf.line}`} (deferred mid-edit; will hard-block at commit) — ${rf.message}`,
+	);
 	return [
 		cyclomaticSlicingNote(rel, baseline.base, current, slicingDelta),
 		deadPrivateNote(rel, baseline.base, current),
-		deferredBagNote(rel, baseline.base, current),
+		deferredBag,
 		fragmentNote,
 		receiverNote,
+		...deferredDiffNotes,
 		...droppedRationaleNotes(rel, baseline.baseSrc, src),
 	];
 }
@@ -599,13 +652,14 @@ async function processEditedPath(
 	const loaded = await loadEditReports(pi, adapter, realAbs, rel, session.sessionBaseByRepo);
 	if ("error" in loaded) return loaded.error;
 
-	const { current: rawCurrent, baseline, referenceConfig } = loaded;
+	const { current: rawCurrent, baseline, referenceConfig, repoRoot } = loaded;
+	const canonRel = canonicalRelPath(realAbs, repoRoot ?? canonicalize(cwd));
 	const targetBase = basename(realAbs);
 	const src = readFileSync(realAbs, "utf8");
 	if (adapter.isTestFile(targetBase)) {
-		return session.formatTestEdit(rel, src, baseline, rawCurrent, referenceConfig);
+		return session.formatTestEdit(canonRel, src, baseline, rawCurrent, referenceConfig);
 	}
-	return session.formatProdEdit(rel, src, targetBase, baseline, rawCurrent, referenceConfig);
+	return session.formatProdEdit(canonRel, src, targetBase, baseline, rawCurrent, referenceConfig);
 }
 
 function cyclomaticSlicingNote(
@@ -645,12 +699,161 @@ function testCaseNote(rel: string, baseSrc: string | undefined, src: string): st
 	return `NOTE ${rel}: test cases changed vs HEAD (${tcSummary}) — double-check that every removed or edited test case is intentional and behavior is still covered`;
 }
 
+const QUALITY_SCAN_CMD_RE = /\b(astcheck|pycheck|tscheck(?:\.js)?)\b[^;\n]*\s-dir\s+(?:"([^"]+)"|'([^']+)'|(\S+))/;
+const CROSS_FN_DUP_RE = /:(?:shared-block|parallel-method|shared-skeleton|similar-function|duplicate-struct)$/;
+const SCAN_TOOL_TO_ADAPTER: Record<string, string> = {
+	astcheck: "go",
+	pycheck: "python",
+	tscheck: "ts",
+	"tscheck.js": "ts",
+};
+
+function extractToolText(event: { content?: unknown; output?: unknown }): string {
+	if (typeof event.output === "string") return event.output;
+	if (typeof event.content === "string") return event.content;
+	const parts = Array.isArray(event.content) ? event.content : [];
+	return parts
+		.map(part => (part && typeof part === "object" && "text" in part && typeof part.text === "string" ? part.text : ""))
+		.filter(Boolean)
+		.join("\n");
+}
+
+function parseBaselineJsonSlice(raw: string): Record<string, unknown> | null {
+	const start = raw.indexOf("{");
+	const end = raw.lastIndexOf("}");
+	if (start < 0 || end <= start) return null;
+	try {
+		const parsed = JSON.parse(raw.slice(start, end + 1));
+		return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+	} catch {
+		return null;
+	}
+}
+
+function formatRefactorMapLines(
+	hotspots: Array<{ file: string; line: number; name: string; cyc: number; cog: number }>,
+	dupLines: string[],
+): string | null {
+	if (hotspots.length < 2) return null;
+	const hsText = hotspots.slice(0, 8).map(h => `${h.file}:${h.line} ${h.name} (cyc=${h.cyc}, cog=${h.cog})`).join("; ");
+	const maxNewStructs = hotspots.length <= 3 ? 1 : 3;
+	const lines = [
+		`[refactor-map] Multi-hotspot unit (${hotspots.length} functions > 10/15) — unify shared logic BEFORE Edit #1:`,
+		`- Hotspots to flatten to cyc<=10, cog<=15: ${hsText}`,
+	];
+	if (dupLines.length > 0) lines.push(`- Cross-function duplicates to unify FIRST: ${dupLines.join(" | ")}`);
+	lines.push(
+		`- Topology rule: max ${maxNewStructs} new unexported struct(s) for this ${hotspots.length}-hotspot unit; share ONE cohesive unexported struct (<= 10 fields) or helper across callers (softMax = max(10, ceil(|ΔCog|*0.35))) — do NOT mint parallel per-file *Scope/*Setup structs or chains of 1-caller leaf helpers.`,
+	);
+	return lines.join("\n");
+}
+
+function buildRefactorMapDigestFromReport(report: QualityReport): string | null {
+	const hotspots = report.functions
+		.filter(fn => fn.name && (fn.cyclomatic > 10 || fn.cognitive > 15))
+		.map(fn => ({ file: fn.file, line: fn.line, name: fn.name, cyc: fn.cyclomatic, cog: fn.cognitive }))
+		.sort((a, b) => b.cog - a.cog || b.cyc - a.cyc);
+	const dupLines = report.ruleFindings
+		.filter(rf => CROSS_FN_DUP_RE.test(rf.source ?? ""))
+		.slice(0, 5)
+		.map(rf => `${rf.file}:${rf.line} ${rf.message.slice(0, 140)}`);
+	return formatRefactorMapLines(hotspots, dupLines);
+}
+
+export function buildRefactorMapDigest(rawOutput: string): string | null {
+	const parsed = parseBaselineJsonSlice(rawOutput);
+	const rawFns = Array.isArray(parsed?.functions) ? (parsed.functions as Array<Record<string, unknown>>) : [];
+	const hotspots = rawFns
+		.map(fn => ({
+			file: String(fn.file ?? ""),
+			line: Number(fn.line ?? 0),
+			name: String(fn.name ?? ""),
+			cyc: Number(fn.cyclomatic ?? 0),
+			cog: Number(fn.cognitive ?? 0),
+		}))
+		.filter(fn => fn.name && (fn.cyc > 10 || fn.cog > 15))
+		.sort((a, b) => b.cog - a.cog || b.cyc - a.cyc);
+	const rawRules = Array.isArray(parsed?.rule_findings ?? parsed?.ruleFindings)
+		? ((parsed?.rule_findings ?? parsed?.ruleFindings) as Array<Record<string, unknown>>)
+		: [];
+	const dupLines = rawRules
+		.filter(rf => CROSS_FN_DUP_RE.test(String(rf.source ?? "")))
+		.slice(0, 5)
+		.map(rf => `${String(rf.file ?? "")}:${Number(rf.line ?? 0)} ${String(rf.message ?? "").slice(0, 140)}`);
+	return formatRefactorMapLines(hotspots, dupLines);
+}
+
+async function analyzeBaselineDirForDigest(
+	pi: ExtensionAPI,
+	cwd: string,
+	toolName: string,
+	targetDir: string,
+): Promise<string | null> {
+	const adapterId = SCAN_TOOL_TO_ADAPTER[toolName];
+	const adapter = adapterId ? listAdapters().find(a => a.id === adapterId) : undefined;
+	const absDir = resolve(cwd, targetDir);
+	if (!adapter || !existsSync(absDir)) return null;
+	try {
+		const report = await adapter.analyze(pi, { unitDir: absDir, cwd: absDir });
+		return buildRefactorMapDigestFromReport(report);
+	} catch {
+		return null;
+	}
+}
+
+function parseBaselineScanCommand(event: {
+	isError?: boolean;
+	toolName: string;
+	input?: unknown;
+}): { toolName: string; targetDir: string } | null {
+	if (event.isError || event.toolName !== "bash") return null;
+	const cmd = String((event.input as { command?: unknown } | undefined)?.command ?? "");
+	if (/\s-root\b/.test(cmd)) return null;
+	const match = QUALITY_SCAN_CMD_RE.exec(cmd);
+	const toolName = match?.[1];
+	const targetDir = match?.[2] || match?.[3] || match?.[4];
+	return toolName && targetDir ? { toolName, targetDir } : null;
+}
+
+async function handleBaselineScanResult(
+	pi: ExtensionAPI,
+	cwd: string,
+	event: { isError?: boolean; toolName: string; input?: unknown; content?: unknown; output?: unknown },
+	session: GuardSession,
+): Promise<{ additionalContext: string } | undefined> {
+	const parsed = parseBaselineScanCommand(event);
+	if (!parsed || session.emittedRefactorMaps.has(parsed.targetDir)) return undefined;
+	const digest =
+		buildRefactorMapDigest(extractToolText(event)) ??
+		(await analyzeBaselineDirForDigest(pi, cwd, parsed.toolName, parsed.targetDir));
+	if (!digest) return undefined;
+	session.emittedRefactorMaps.add(parsed.targetDir);
+	return { additionalContext: digest };
+}
+
+function formatGuardNotesPayload(
+	notes: string[],
+	ctx: { hasUI?: boolean },
+): { additionalContext: string } | undefined {
+	if (notes.length === 0) return undefined;
+	const hasFix = notes.some(n => n.startsWith("FIX ") || n.includes("\n- FIX "));
+	const headlessFooter =
+		!ctx.hasUI && hasFix
+			? "\n(headless mode: do not stop or ask the user; resolve - FIX structural/complexity violations in your production files BEFORE writing new test files or running full test suites, because git commit will hard-block on them; merge parallel structs into ONE shared struct, keep unexported structs <=10 fields by passing per-call args to methods, and unify duplicate branches)"
+			: "";
+	return {
+		additionalContext: `[astcheck-guard]\n${notes.map(n => `- ${n}`).join("\n")}${headlessFooter}`,
+	};
+}
+
 async function handleGuardToolResult(
 	pi: ExtensionAPI,
-	event: { isError?: boolean; toolName: string; input?: unknown },
+	event: { isError?: boolean; toolName: string; input?: unknown; content?: unknown; output?: unknown },
 	ctx: { cwd: string; hasUI?: boolean },
 	session: GuardSession,
 ): Promise<{ additionalContext: string } | undefined> {
+	const scanDigest = await handleBaselineScanResult(pi, ctx.cwd, event, session);
+	if (scanDigest) return scanDigest;
 	if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return undefined;
 	const paths = [...new Set(collectEditedPaths(event.toolName, event.input as Record<string, unknown>))].filter(
 		p => adapterForPath(p) !== null,
@@ -661,15 +864,7 @@ async function handleGuardToolResult(
 		const note = await processEditedPath(pi, ctx.cwd, rel, session);
 		if (note) notes.push(note);
 	}
-	if (notes.length === 0) return undefined;
-	const hasFix = notes.some(n => n.startsWith("FIX ") || n.includes("\n- FIX "));
-	const headlessFooter =
-		!ctx.hasUI && hasFix
-			? "\n(headless mode: do not stop or ask the user; resolve - FIX structural/complexity violations in your production files BEFORE writing new test files or running full test suites, because git commit will hard-block on them; merge parallel structs into ONE shared struct, keep unexported structs <=10 fields by passing per-call args to methods, and unify duplicate branches)"
-			: "";
-	return {
-		additionalContext: `[astcheck-guard]\n${notes.map(n => `- ${n}`).join("\n")}${headlessFooter}`,
-	};
+	return formatGuardNotesPayload(notes, ctx);
 }
 
 export default function astcheckGuard(pi: ExtensionAPI): void {

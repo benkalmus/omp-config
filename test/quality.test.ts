@@ -1607,3 +1607,249 @@ test("parallel-twin-methods-scoped-python-tuple-and-hotspot-dup-hint", () => {
 		`single-file Python private class in evaluate.py must not leak into analyze.py: ${JSON.stringify(pyAdv)}`,
 	);
 });
+
+test("iter43-body-modified-incomplete-hotspot-surviving-receiver-and-ts-cross-file-isolation", () => {
+	// Setup
+	const base = report({
+		functions: [
+			fn({ file: "svc.go", name: "UntouchedShifted", line: 10, lines: 45, cyclomatic: 16, cognitive: 22, exported: true }),
+			fn({ file: "svc.go", name: "UnreducedHot", line: 60, lines: 50, cyclomatic: 17, cognitive: 21, exported: true }),
+			fn({ file: "svc.go", name: "SevereResidual", line: 120, lines: 70, cyclomatic: 25, cognitive: 40, exported: true }),
+			fn({ file: "svc.go", name: "algoliaRetrievalTask", line: 200, lines: 30, cyclomatic: 8, cognitive: 18, exported: false }),
+		],
+		ruleFindings: [
+			{
+				file: "svc.go",
+				line: 200,
+				rule: "redundant-receiver-param",
+				source: "astcheck:redundant-receiver-param",
+				severity: "error",
+				symbol: "algoliaRetrievalTask:index",
+				message: "algoliaRetrievalTask passes s.index alongside receiver s",
+				value: 1,
+			},
+		],
+	});
+	const after = report({
+		functions: [
+			// Pure line-number shift from top-of-file import edits: body metrics unchanged -> must NOT trigger.
+			fn({ file: "svc.go", name: "UntouchedShifted", line: 22, lines: 45, cyclomatic: 16, cognitive: 22, exported: true }),
+			// Body modified (lines 50->46) with zero complexity reduction -> hard error.
+			fn({ file: "svc.go", name: "UnreducedHot", line: 72, lines: 46, cyclomatic: 17, cognitive: 21, exported: true }),
+			// Body reduced 25/40 -> 14/21 (still cyc>=14 & cog>=20) -> hard error.
+			fn({ file: "svc.go", name: "SevereResidual", line: 130, lines: 52, cyclomatic: 14, cognitive: 21, exported: true }),
+			// Body reduced 8/18 -> 5/9, but redundant-receiver-param survived -> retained error.
+			fn({ file: "svc.go", name: "algoliaRetrievalTask", line: 190, lines: 22, cyclomatic: 5, cognitive: 9, exported: false }),
+			fn({ file: "svc.go", name: "validateInjectionSourceConfigs", line: 230, lines: 14, cyclomatic: 4, cognitive: 4, exported: false }),
+		],
+		ruleFindings: [
+			{
+				file: "svc.go",
+				line: 190,
+				rule: "redundant-receiver-param",
+				source: "astcheck:redundant-receiver-param",
+				severity: "error",
+				symbol: "algoliaRetrievalTask:index",
+				message: "algoliaRetrievalTask passes s.index alongside receiver s",
+				value: 1,
+			},
+			{
+				file: "svc.go",
+				line: 235,
+				rule: "eager-error-arg",
+				source: "astcheck:eager-error-arg",
+				severity: "commit-hint",
+				symbol: "validateInjectionSourceConfigs",
+				message: "fmt.Errorf allocated eagerly inside loop",
+				value: 1,
+			},
+		],
+	});
+
+	const tsBase = report({ prodTypes: [], functions: [] });
+	const tsAfter = report({
+		prodTypes: [
+			{ file: "quality-gate.ts", line: 1980, name: "PendingCommitCheck", exported: false, fields: 5, methods: ["evaluate"] },
+			{ file: "other.ts", line: 10, name: "PendingCommitCheck", exported: false, fields: 5, methods: [] },
+		],
+		functions: [],
+		ruleFindings: [
+			{
+				file: "coverage-gate.ts",
+				line: 120,
+				rule: "wide-return-tuple",
+				source: "tscheck:wide-return-tuple",
+				severity: "advisory",
+				symbol: "partitionDiff",
+				value: 4,
+				message: "unexported partitionDiff returns 4 positional values",
+			},
+		],
+	});
+
+	// Action
+	const delta = diffReports(base, after);
+	const tsAdv = guardAdvisories(tsBase, tsAfter);
+
+	// Assert
+	const hotspots = delta.added_rule_findings.filter(f => f.rule === "residual-touched-hotspot");
+	assert.deepEqual(
+		hotspots.map(f => `${f.symbol}:${f.severity}`),
+		["UnreducedHot:error", "SevereResidual:error"],
+	);
+	const receivers = delta.added_rule_findings.filter(f => f.rule === "redundant-receiver-param");
+	assert.equal(receivers.length, 1);
+	assert.equal(receivers[0]!.severity, "error");
+	const eager = delta.added_rule_findings.filter(f => f.rule === "eager-error-arg");
+	assert.equal(eager.length, 1);
+	assert.equal(eager[0]!.severity, "advisory");
+	assert.equal(scoreRuleFinding(eager[0]!), 84);
+	assert.equal(
+		tsAdv.some(a => a.includes("PendingCommitCheck")),
+		false,
+		`non-Go private class in quality-gate.ts must never be suggested for coverage-gate.ts: ${JSON.stringify(tsAdv)}`,
+	);
+});
+
+test("diff-reports-emits-test-pinned-dead-code-legacy-compat-shim-and-fallback-provenance", () => {
+	// Setup
+	const base = report({
+		symbolRefs: [
+			{
+				file: "plan.go",
+				line: 10,
+				name: "oldHelper",
+				kind: "func",
+				exported: false,
+				prodRefs: 2,
+				testRefs: 1,
+				completeness: "exact",
+			},
+			{
+				file: "plan.go",
+				line: 20,
+				name: "BuildLegacy",
+				kind: "func",
+				exported: true,
+				prodRefs: 1,
+				testRefs: 1,
+				completeness: "open",
+			},
+		],
+		functions: [
+			fn({ file: "plan.go", name: "buildInternal", line: 30, lines: 12, cognitive: 4, cyclomatic: 3, exported: false }),
+			fn({ file: "plan.go", name: "BuildPublic", line: 50, lines: 10, cognitive: 3, cyclomatic: 2, exported: true }),
+			fn({ file: "plan.go", name: "legacyFetch", line: 80, lines: 8, cognitive: 2, cyclomatic: 2, exported: false }),
+		],
+	});
+	const after = report({
+		symbolRefs: [
+			{
+				file: "plan.go",
+				line: 10,
+				name: "oldHelper",
+				kind: "func",
+				exported: false,
+				prodRefs: 0,
+				testRefs: 2,
+				completeness: "exact",
+				testRefSite: "plan_test.go:42",
+			},
+			{
+				file: "plan.go",
+				line: 20,
+				name: "BuildLegacy",
+				kind: "func",
+				exported: true,
+				prodRefs: 0,
+				testRefs: 1,
+				completeness: "open",
+				testRefSite: "plan_test.go:55",
+			},
+		],
+		functions: [
+			fn({
+				file: "plan.go",
+				name: "buildInternal",
+				line: 30,
+				lines: 3,
+				cognitive: 0,
+				cyclomatic: 1,
+				exported: false,
+				delegatesTo: { target: "buildInternalV2", injectsDefaults: true },
+			}),
+			fn({
+				file: "plan.go",
+				name: "BuildPublic",
+				line: 50,
+				lines: 3,
+				cognitive: 0,
+				cyclomatic: 1,
+				exported: true,
+				delegatesTo: { target: "BuildPublicV2", injectsDefaults: true },
+			}),
+			fn({ file: "plan.go", name: "buildInternalV2", line: 35, lines: 10, cognitive: 3, cyclomatic: 2, exported: false }),
+			fn({ file: "plan.go", name: "BuildPublicV2", line: 55, lines: 9, cognitive: 2, cyclomatic: 2, exported: true }),
+			fn({ file: "plan.go", name: "newFetch", line: 90, lines: 8, cognitive: 2, cyclomatic: 2, exported: false }),
+			fn({ file: "plan.go", name: "legacyFetch", line: 80, lines: 8, cognitive: 2, cyclomatic: 2, exported: false }),
+		],
+		ruleFindings: [
+			{
+				file: "plan.go",
+				line: 92,
+				rule: "fallback-error-catch",
+				source: "astcheck:fallback:error-catch",
+				severity: "advisory",
+				symbol: "newFetch->legacyFetch",
+				message: "catches error and falls back to legacyFetch",
+			},
+			{
+				file: "plan.go",
+				line: 95,
+				rule: "fallback-dual-field",
+				source: "astcheck:fallback:dual-field",
+				severity: "advisory",
+				symbol: "newFetch:newFetch->legacyFetch",
+				message: "falls back across two fields",
+			},
+		],
+	});
+
+	// Action
+	const delta = diffReports(base, after);
+
+	// Assert
+	const dead = delta.added_rule_findings.filter(f => f.rule === "test-pinned-dead-code");
+	assert.equal(dead.length, 2);
+	const exactDead = dead.find(f => f.symbol === "oldHelper")!;
+	const openDead = dead.find(f => f.symbol === "BuildLegacy")!;
+	assert.equal(exactDead.severity, "error");
+	assert.equal(scoreRuleFinding(exactDead), 90);
+	assert.match(exactDead.message, /plan_test\.go:42/);
+	assert.equal(openDead.severity, "advisory");
+	assert.equal(scoreRuleFinding(openDead), 88);
+
+	const shims = delta.added_rule_findings.filter(f => f.rule === "legacy-compat-shim");
+	assert.equal(shims.length, 2);
+	const privShim = shims.find(f => f.symbol === "buildInternal")!;
+	const pubShim = shims.find(f => f.symbol === "BuildPublic")!;
+	assert.equal(privShim.severity, "error");
+	assert.equal(scoreRuleFinding(privShim), 89);
+	assert.equal(pubShim.severity, "advisory");
+	assert.equal(scoreRuleFinding(pubShim), 87);
+
+	const errCatch = delta.added_rule_findings.find(f => f.rule === "fallback-error-catch")!;
+	const dualField = delta.added_rule_findings.find(f => f.rule === "fallback-dual-field")!;
+	assert.match(errCatch.message, /\[provenance: primary=NEW secondary=HEAD\]/);
+	assert.match(dualField.message, /\[provenance: primary=NEW secondary=HEAD\]/);
+	assert.equal(scoreRuleFinding(errCatch), 86);
+	assert.equal(scoreRuleFinding(dualField), 86);
+	assert.equal(
+		scoreRuleFinding({ file: "a.go", line: 1, rule: "dead-param-fallback", message: "default", severity: "advisory" }),
+		85,
+	);
+	assert.equal(
+		scoreRuleFinding({ file: "a.go", line: 1, rule: "untouched-named-hotspot", message: "hotspot", severity: "error" }),
+		90,
+	);
+});

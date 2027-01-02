@@ -6,6 +6,7 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 const ts = require("typescript");
 const { collectIter2RuleFindings } = require("./test_layer_rules");
+const { collectSymbolRefs, detectDelegatesTo, collectFallbackRuleFindings, tsCalleeName } = require("./fallback_rules");
 
 const VERSION = "1.0.0";
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
@@ -40,27 +41,12 @@ function parseScriptKind(fileName) {
   }
 }
 
-function isGeneratedDeclaration(fileName, sourceText) {
-  if (!fileName.endsWith(".d.ts")) return false;
-  const head = sourceText.slice(0, 2048);
-  return /@generated|@automatically generated|auto-generated|Code generated .* DO NOT EDIT/i.test(head);
-}
-
 function readDirEntries(dir) {
   try {
     return fs.readdirSync(dir, { withFileTypes: true });
   } catch {
     return [];
   }
-}
-
-function isSkippableDir(name) {
-  return IGNORE_DIRS.has(name) || name.startsWith(".");
-}
-
-function isSourceFileEntry(entry) {
-  if (!entry.isFile()) return false;
-  return SOURCE_EXTENSIONS.includes(path.extname(entry.name).toLowerCase());
 }
 
 function walkSourceFiles(rootDir, timeoutMs = 0) {
@@ -72,11 +58,9 @@ function walkSourceFiles(rootDir, timeoutMs = 0) {
     for (const entry of readDirEntries(current)) {
       checkAnalysisTimeout(timeoutMs);
       const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        if (!isSkippableDir(entry.name)) stack.push(full);
-        continue;
-      }
-      if (isSourceFileEntry(entry)) files.push(full);
+      const keepDir = entry.isDirectory() && !IGNORE_DIRS.has(entry.name) && !entry.name.startsWith(".");
+      if (keepDir) stack.push(full);
+      else if (entry.isFile() && SOURCE_EXTENSIONS.includes(path.extname(entry.name).toLowerCase())) files.push(full);
     }
   }
   return files.sort();
@@ -158,11 +142,6 @@ function baseUrlTries(specifier, config) {
   return tries;
 }
 
-function specifierTries(specifier, fromFile, dir, config) {
-  if (specifier.startsWith(".")) return relativeSpecifierTries(specifier, fromFile);
-  return [...pathsPatternTries(specifier, dir, config), ...baseUrlTries(specifier, config)];
-}
-
 function fileVariants(candidate) {
   const variants = [candidate];
   for (const ext of RESOLVE_EXTENSIONS) variants.push(candidate + ext);
@@ -171,7 +150,10 @@ function fileVariants(candidate) {
 }
 
 function resolveModuleSpecifier(specifier, fromFile, dir, fileSet, config) {
-  for (const candidate of specifierTries(specifier, fromFile, dir, config)) {
+  const candidates = specifier.startsWith(".")
+    ? relativeSpecifierTries(specifier, fromFile)
+    : [...pathsPatternTries(specifier, dir, config), ...baseUrlTries(specifier, config)];
+  for (const candidate of candidates) {
     for (const variant of fileVariants(candidate)) {
       const normalized = toPosix(path.normalize(variant));
       if (fileSet.has(normalized)) return normalized;
@@ -258,14 +240,16 @@ function addModuleDecl(mod, name, kind, node, qualified) {
   mod.declarations.push({ name, kind, node, qualified: qualified || name, exported: isDeclarationExported(node) });
 }
 
-function isClassMemberFunctionLike(member) {
-  return ts.isMethodDeclaration(member) || ts.isGetAccessorDeclaration(member) ||
-    ts.isSetAccessorDeclaration(member) || ts.isConstructorDeclaration(member);
-}
+const CLASS_MEMBER_FN_KINDS = new Set([
+  ts.SyntaxKind.MethodDeclaration,
+  ts.SyntaxKind.GetAccessor,
+  ts.SyntaxKind.SetAccessor,
+  ts.SyntaxKind.Constructor,
+]);
 
 function addClassMemberDecls(mod, node) {
   for (const member of node.members) {
-    if (!isClassMemberFunctionLike(member)) continue;
+    if (!CLASS_MEMBER_FN_KINDS.has(member.kind)) continue;
     const mname = member.kind === ts.SyntaxKind.Constructor ? "constructor" : functionName(member);
     const cls = functionName(node) || "default";
     addModuleDecl(mod, mname, "method", member, `${cls}.${mname}`);
@@ -344,27 +328,15 @@ function collectObjectExportLiteral(mod, target) {
   }
 }
 
-function addExportEquals(mod, target) {
-  mod.exportEquals = target;
-  mod.exportNames.add("export=");
-  if (ts.isIdentifier(target)) {
-    mod.localToExported.set(target.text, "export=");
-    return;
-  }
-  if (ts.isObjectLiteralExpression(target)) collectObjectExportLiteral(mod, target);
-}
-
-function addDefaultExport(mod, target) {
-  mod.exportNames.add("default");
-  if (ts.isIdentifier(target)) mod.localToExported.set(target.text, "default");
-}
-
 function addExportAssignment(mod, node) {
   if (node.isExportEquals) {
-    addExportEquals(mod, node.expression);
-    return;
+    mod.exportEquals = node.expression;
+    mod.exportNames.add("export=");
+    addWholeCjsExport(mod, node.expression);
+  } else {
+    mod.exportNames.add("default");
+    if (ts.isIdentifier(node.expression)) mod.localToExported.set(node.expression.text, "default");
   }
-  addDefaultExport(mod, node.expression);
 }
 
 function addWholeCjsExport(mod, rhs) {
@@ -515,10 +487,6 @@ function resolveExportStarsForModule(mod, modules, dir, fileSet, config) {
   }
 }
 
-function resolveExportStars(modules, dir, fileSet, config) {
-  for (const mod of modules) resolveExportStarsForModule(mod, modules, dir, fileSet, config);
-}
-
 function walkChildren(node, fn) {
   node.forEachChild((child) => {
     fn(child);
@@ -588,11 +556,6 @@ function cognitiveIfCost(stmt, nesting) {
   return cost;
 }
 
-function isLoopStatement(stmt) {
-  return ts.isForStatement(stmt) || ts.isForOfStatement(stmt) || ts.isForInStatement(stmt) ||
-    ts.isWhileStatement(stmt) || ts.isDoStatement(stmt);
-}
-
 function cognitiveLoopCost(stmt, nesting) {
   let cost = 1 + nesting;
   if (ts.isWhileStatement(stmt) || ts.isDoStatement(stmt)) cost += cognitiveExprCost(stmt.expression, nesting);
@@ -648,14 +611,20 @@ function cognitiveStmtCost(stmt, nesting) {
   return cost;
 }
 
-function isNestingStatement(node) {
-  return ts.isIfStatement(node) || isLoopStatement(node) ||
-    ts.isSwitchStatement(node) || ts.isCatchClause(node);
-}
+const COGNITIVE_NESTING_KINDS = new Set([
+  ts.SyntaxKind.IfStatement,
+  ts.SyntaxKind.ForStatement,
+  ts.SyntaxKind.ForOfStatement,
+  ts.SyntaxKind.ForInStatement,
+  ts.SyntaxKind.WhileStatement,
+  ts.SyntaxKind.DoStatement,
+  ts.SyntaxKind.SwitchStatement,
+  ts.SyntaxKind.CatchClause,
+]);
 
 function measureCognitiveDepth(node, fnNode, state, depth) {
   if (isFunctionLike(node) && node !== fnNode) return;
-  if (isNestingStatement(node)) {
+  if (COGNITIVE_NESTING_KINDS.has(node.kind)) {
     depth += 1;
     if (depth > state.maxNesting) state.maxNesting = depth;
   }
@@ -900,10 +869,7 @@ function computeCallDepths(functions) {
   for (const fn of functions) fn.callDepth = depth(fn, new Set());
 }
 
-function isJsFile(relFile) {
-  const ext = path.extname(relFile).toLowerCase();
-  return ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs";
-}
+const JS_FILE_EXTS = new Set([".js", ".jsx", ".mjs", ".cjs"]);
 
 function isMethodPrivateInClass(memberNode) {
   if (ts.isPrivateIdentifier && memberNode.name && ts.isPrivateIdentifier(memberNode.name)) return true;
@@ -926,7 +892,7 @@ function declarationIsExported(mod, decl, opts) {
   }
   if (isDeclarationExported(decl.node)) return true;
   if (mod.localToExported.has(name)) return true;
-  if (!hasExportBoundary(mod) && (isJsFile(mod.relFile) || opts.underscorePrivate)) {
+  if (!hasExportBoundary(mod) && (JS_FILE_EXTS.has(path.extname(mod.relFile).toLowerCase()) || opts.underscorePrivate)) {
     return !name.startsWith("_");
   }
   return false;
@@ -965,7 +931,6 @@ function isReturnSingleCall(expr, depth) {
 }
 
 function isSingleCallBody(fnNode, depth) {
-  depth = depth || 0;
   if (depth > 2) return false;
   const body = fnNode.body;
   if (!body) return false;
@@ -984,6 +949,7 @@ function collectFunctions(mod, refCounts, occurrences, opts) {
     const bare = functionName(fnNode) || (fnNode.kind === ts.SyntaxKind.Constructor ? "constructor" : "default");
     const exported = decl ? declarationIsExported(mod, decl, opts) : false;
     const cognitive = countCognitive(fnNode);
+    const delegatesTo = detectDelegatesTo(fnNode, cognitive.total);
     const metrics = {
       file: mod.relFile,
       name: qualified,
@@ -995,6 +961,7 @@ function collectFunctions(mod, refCounts, occurrences, opts) {
       closures: countClosures(fnNode),
       exported,
       passThrough: !exported && !isNested && isSingleCallBody(fnNode, 0) && countWrapperRefs(mod, bare, fnNode, occurrences) <= 1,
+      ...(delegatesTo ? { delegatesTo } : {}),
     };
     functions.push({ ...metrics, id: `${mod.relFile}#${qualified}`, node: fnNode, resolvedCallees: [] });
     // nested functions
@@ -1142,10 +1109,13 @@ function annotationRefsFor(typeNode, name) {
   return names.has(name) ? 1 : 0;
 }
 
-function isResultPositionFunction(node) {
-  return (ts.isMethodSignature(node) || ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node) ||
-    ts.isFunctionExpression(node) || ts.isArrowFunction(node)) && !!node.type;
-}
+const RESULT_POS_FN_KINDS = new Set([
+  ts.SyntaxKind.MethodSignature,
+  ts.SyntaxKind.MethodDeclaration,
+  ts.SyntaxKind.FunctionDeclaration,
+  ts.SyntaxKind.FunctionExpression,
+  ts.SyntaxKind.ArrowFunction,
+]);
 
 function propertyOwnerName(node) {
   const owner = node.parent;
@@ -1171,7 +1141,7 @@ function countSingleUseRefsInNode(node, name, counts) {
     counts[field] += annotationRefsFor(node.type, name);
     return;
   }
-  if (isResultPositionFunction(node)) {
+  if (RESULT_POS_FN_KINDS.has(node.kind)) {
     counts.resultRefs += annotationRefsFor(node.type, name);
     return;
   }
@@ -1248,8 +1218,9 @@ const STATIC_BOOL_KEYWORDS = new Map([
 
 function staticBooleanCall(expr) {
   if (!ts.isCallExpression(expr) || expr.arguments.length !== 1) return undefined;
-  if (!ts.isIdentifier(expr.expression) || expr.expression.text !== "Boolean") return undefined;
-  return staticBoolean(expr.arguments[0]);
+  return ts.isIdentifier(expr.expression) && expr.expression.text === "Boolean"
+    ? staticBoolean(expr.arguments[0])
+    : undefined;
 }
 
 function staticBoolean(expr) {
@@ -1351,12 +1322,6 @@ function checkAnalysisTimeout(timeoutMs) {
   }
 }
 
-function loadSourceFile(file) {
-  const sourceText = fs.readFileSync(file, "utf8");
-  const sourceFile = ts.createSourceFile(file, sourceText, ts.ScriptTarget.Latest, true, parseScriptKind(file));
-  return { sourceText, sourceFile };
-}
-
 function selectCorpusIndices(allFiles, allRels, options, unit, unitPrefix) {
   const corpusIndices = allFiles.map((_, i) => i);
   const roots = options.referenceRoots && options.referenceRoots.length ? options.referenceRoots : null;
@@ -1383,7 +1348,8 @@ function loadModules(allFiles, allRels, corpusIndices, dir, timeoutMs) {
   for (const i of corpusIndices) {
     checkAnalysisTimeout(timeoutMs);
     const file = allFiles[i];
-    const { sourceText, sourceFile } = loadSourceFile(file);
+    const sourceText = fs.readFileSync(file, "utf8");
+    const sourceFile = ts.createSourceFile(file, sourceText, ts.ScriptTarget.Latest, true, parseScriptKind(file));
     modules.push(collectModule(toPosix(path.normalize(file)), allRels[i], sourceText, sourceFile));
   }
   return modules;
@@ -1517,8 +1483,9 @@ function discoverSourceFiles(dir, timeoutMs) {
   }
   const allFiles = walkSourceFiles(dir, timeoutMs).filter((file) => {
     checkAnalysisTimeout(timeoutMs);
-    const text = fs.readFileSync(file, "utf8");
-    return !isGeneratedDeclaration(file, text);
+    if (!file.endsWith(".d.ts")) return true;
+    const head = fs.readFileSync(file, "utf8").slice(0, 2048);
+    return !/@generated|@automatically generated|auto-generated|Code generated .* DO NOT EDIT/i.test(head);
   });
   const allRels = [];
   const fileSet = new Set();
@@ -1541,7 +1508,7 @@ function buildReport(options) {
   // reference corpus selection
   const corpusIndices = selectCorpusIndices(allFiles, allRels, options, unit, unitPrefix);
   const modules = loadModules(allFiles, allRels, corpusIndices, dir, timeoutMs);
-  resolveExportStars(modules, dir, fileSet, config);
+  for (const mod of modules) resolveExportStarsForModule(mod, modules, dir, fileSet, config);
 
   checkAnalysisTimeout(timeoutMs);
   // reported files: -unit prefix, plus optional -diff/-staged/-file filters
@@ -1572,10 +1539,12 @@ function buildReport(options) {
   const ruleFindings = collectDesignRuleFindings({ modules, productionModules: reported.productionModules, reportedModules, allFunctions, corpus, stripUnit }, options);
   const testFunctions = collectReportedTestFunctions(reportedModules, corpus, stripUnit);
   const prodTypes = collectUnitProdTypes(modules, unit, unitPrefix, stripUnit);
+  const symbolRefs = collectSymbolRefs({ modules, reportedModules, stripUnit, isTestFile, declarationIsExported }, options);
   const summary = buildSummary(reported, singleUse, modules);
   return {
     summary,
     prodTypes,
+    symbolRefs,
     functions: reported.functions.map(({ id, resolvedCallees, returnsConstructed, ...rest }) => ({ ...rest, callees: resolvedCallees.length, callDepth: rest.callDepth })),
     singleUse,
     spacedSubtests: [],
@@ -1610,11 +1579,14 @@ function tsHasExportModifier(node) {
 
 function tsLiteralKey(node) {
   if (!node) return null;
-  if (node.kind === ts.SyntaxKind.TrueKeyword) return "bool:true";
-  if (node.kind === ts.SyntaxKind.FalseKeyword) return "bool:false";
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return `string:${node.text}`;
-  if (ts.isNumericLiteral(node)) return `number:${node.text}`;
-  return null;
+  switch (node.kind) {
+    case ts.SyntaxKind.TrueKeyword: return "bool:true";
+    case ts.SyntaxKind.FalseKeyword: return "bool:false";
+    case ts.SyntaxKind.StringLiteral:
+    case ts.SyntaxKind.NoSubstitutionTemplateLiteral: return `string:${node.text}`;
+    case ts.SyntaxKind.NumericLiteral: return `number:${node.text}`;
+    default: return null;
+  }
 }
 
 function tsParamKind(param) {
@@ -1643,12 +1615,6 @@ function tsCollectBranchIdents(body) {
   };
   if (body) walk(body);
   return used;
-}
-
-function tsCalleeName(expr) {
-  if (ts.isIdentifier(expr)) return expr.text;
-  if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
-  return "";
 }
 
 function indexTsModeTargets(prodMods, stripUnit) {
@@ -1763,9 +1729,12 @@ function tsEagerCtorInCall(call) {
   return "";
 }
 
-function isTsLoopNode(n) {
-  return ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isWhileStatement(n);
-}
+const TS_LOOP_KINDS = new Set([
+  ts.SyntaxKind.ForStatement,
+  ts.SyntaxKind.ForOfStatement,
+  ts.SyntaxKind.ForInStatement,
+  ts.SyntaxKind.WhileStatement,
+]);
 
 function collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit) {
   const localPrivate = new Set();
@@ -1786,7 +1755,7 @@ function collectTsEagerErrorFindings(prodMods, reportedSet, stripUnit) {
     if (!reportedSet.has(file)) continue;
     const sf = mod.sourceFile;
     const walk = (n, flagged) => {
-      if (isTsLoopNode(n)) {
+      if (TS_LOOP_KINDS.has(n.kind)) {
         ts.forEachChild(n, (c) => walk(c, localPrivate));
         return;
       }
@@ -2527,7 +2496,7 @@ const TS_STD_METHODS = new Set(["constructor", "toString", "valueOf", "toJSON", 
 
 function tsDupControlToken(n) {
   if (ts.isIfStatement(n)) return "IF";
-  if (isTsLoopNode(n)) return "LOOP";
+  if (TS_LOOP_KINDS.has(n.kind)) return "LOOP";
   if (ts.isReturnStatement(n)) return "RET";
   if (ts.isThrowStatement(n)) return "THROW";
   return "";
@@ -2836,11 +2805,6 @@ function collectTsDupTypes(modules, reportedAll, stripUnit, dupOpts) {
   return out;
 }
 
-function collectTsDupCodeFindings(modules, prodMods, reportedMods, stripUnit, dupOpts) {
-  const reportedAll = new Set(reportedMods.map((m) => stripUnit(m.relFile)));
-  return [...collectTsDupFuncs(prodMods, reportedAll, stripUnit), ...collectTsDupTypes(modules, reportedAll, stripUnit, dupOpts)];
-}
-
 const TS_TYPE_DECL_KINDS = new Set(["class", "interface", "enum", "type"]);
 const TS_INDEX_FILE_RE = /^index\.[cm]?[jt]sx?$/i;
 const TS_TEST_SUITE_NAMES = new Set(["describe", "context", "suite"]);
@@ -3056,7 +3020,7 @@ function hasTsTestMatrixConstruct(body, isEachCall) {
   let found = false;
   const walk = (n) => {
     if (found) return;
-    if (isTsLoopNode(n)) { found = true; return; }
+    if (TS_LOOP_KINDS.has(n.kind)) { found = true; return; }
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "forEach") {
       found = true;
       return;
@@ -3432,6 +3396,7 @@ const ITER2_RULE_DEPS = {
 function collectDesignRuleFindings(analysis, options) {
   const { modules, productionModules, reportedModules, allFunctions, corpus, stripUnit } = analysis;
   const reportedSet = new Set(productionModules.map((m) => stripUnit(m.relFile)));
+  const reportedAll = new Set(reportedModules.map((m) => stripUnit(m.relFile)));
   const prodMods = modules.filter((m) => !isTestFile(m.relFile));
   const findings = [
     ...collectTsModeParamFindings(prodMods, reportedSet, stripUnit),
@@ -3442,10 +3407,12 @@ function collectDesignRuleFindings(analysis, options) {
     ...collectTsSingleCallerLeaves(prodMods, reportedSet, stripUnit),
     ...collectTsSingleUseGlobals(prodMods, reportedSet, stripUnit),
     ...collectTsLargeStringLiterals(modules, reportedModules, stripUnit),
-    ...collectTsDupCodeFindings(modules, prodMods, reportedModules, stripUnit, options),
+    ...collectTsDupFuncs(prodMods, reportedAll, stripUnit),
+    ...collectTsDupTypes(modules, reportedAll, stripUnit, options),
     ...collectTsFileBudgetFindings(prodMods, reportedSet, allFunctions, corpus, stripUnit, options),
     ...collectTsRedundantTestFindings(modules, reportedModules, allFunctions, corpus, stripUnit),
     ...collectIter2RuleFindings(analysis, ITER2_RULE_DEPS),
+    ...collectFallbackRuleFindings({ modules, productionModules, stripUnit, isTestFile, declarationIsExported }, options),
   ];
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule));
   return findings;
@@ -3458,33 +3425,10 @@ function parseListOption(args, opts, key) {
   while (args.length && !args[0].startsWith("-")) opts[key].push(args.shift());
 }
 
-function parseDiffOption(args, opts) {
-  const value = args.shift();
-  if (value !== "HEAD") throw new Error("-diff only supports HEAD");
-  opts.diff = true;
-}
-
-function parseTimeoutOption(args, opts) {
-  const value = Number(args.shift());
-  if (!Number.isInteger(value) || value < 0) throw new Error("-timeout-ms must be a non-negative integer");
-  opts.timeoutMs = value;
-}
-
 function parseBoolFlag(name, raw) {
   if (raw === "true") return true;
   if (raw === "false") return false;
   throw new Error(`${name} must be true or false, got "${raw}"`);
-}
-
-function splitExcludePrefixes(raw) {
-  return String(raw || "")
-    .split(",")
-    .map((s) => s.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, ""))
-    .filter(Boolean);
-}
-
-function readFlagValue(arg, args, prefix) {
-  return arg.startsWith(`${prefix}=`) ? arg.slice(prefix.length + 1) : args.shift();
 }
 
 function parseNonNegIntFlag(name, raw) {
@@ -3493,48 +3437,34 @@ function parseNonNegIntFlag(name, raw) {
   return value;
 }
 
-function matchFlag(arg, name) {
-  return arg === `-${name}` || arg === `--${name}` || arg.startsWith(`-${name}=`) || arg.startsWith(`--${name}=`);
-}
+const EQ_FLAG_SPECS = [
+  ["dup-interfaces", (raw, opts) => { opts.dupInterfaces = parseBoolFlag("-dup-interfaces", raw); }],
+  ["dup-configs", (raw, opts) => { opts.dupConfigs = parseBoolFlag("-dup-configs", raw); }],
+  ["dup-iface-exclude", (raw, opts) => {
+    opts.dupIfaceExclude.push(...String(raw || "").split(",").map((s) => s.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "")).filter(Boolean));
+  }],
+  ["min-file-cog", (raw, opts) => { opts.minFileCog = parseNonNegIntFlag("-min-file-cog", raw); }],
+  ["split-file-cog", (raw, opts) => { opts.splitFileCog = parseNonNegIntFlag("-split-file-cog", raw); }],
+];
 
-function readFlagVal(arg, args) {
+function applyEqFlag(arg, args, opts) {
+  if (!arg.startsWith("-")) return false;
   const eq = arg.indexOf("=");
-  return eq >= 0 ? arg.slice(eq + 1) : args.shift();
-}
-
-function applyBudgetArg(arg, args, opts) {
-  if (matchFlag(arg, "min-file-cog")) {
-    opts.minFileCog = parseNonNegIntFlag("-min-file-cog", readFlagVal(arg, args));
-    return true;
-  }
-  if (matchFlag(arg, "split-file-cog")) {
-    opts.splitFileCog = parseNonNegIntFlag("-split-file-cog", readFlagVal(arg, args));
-    return true;
-  }
-  return false;
-}
-
-function applyDupArg(arg, args, opts) {
-  if (arg === "-dup-interfaces" || arg.startsWith("-dup-interfaces=")) {
-    opts.dupInterfaces = parseBoolFlag("-dup-interfaces", readFlagValue(arg, args, "-dup-interfaces"));
-    return true;
-  }
-  if (arg === "-dup-configs" || arg.startsWith("-dup-configs=")) {
-    opts.dupConfigs = parseBoolFlag("-dup-configs", readFlagValue(arg, args, "-dup-configs"));
-    return true;
-  }
-  if (arg === "-dup-iface-exclude" || arg.startsWith("-dup-iface-exclude=")) {
-    opts.dupIfaceExclude.push(...splitExcludePrefixes(readFlagValue(arg, args, "-dup-iface-exclude")));
-    return true;
-  }
-  return applyBudgetArg(arg, args, opts);
+  const key = (eq >= 0 ? arg.slice(0, eq) : arg).replace(/^--?/, "");
+  const spec = EQ_FLAG_SPECS.find(([name]) => name === key);
+  if (!spec) return false;
+  spec[1](eq >= 0 ? arg.slice(eq + 1) : args.shift(), opts);
+  return true;
 }
 
 const SPECIAL_ARG_HANDLERS = {
   "-reference-roots": (args, opts) => parseListOption(args, opts, "referenceRoots"),
   "-test-skip-wrappers": (args, opts) => parseListOption(args, opts, "testSkipWrappers"),
-  "-diff": (args, opts) => parseDiffOption(args, opts),
-  "-timeout-ms": (args, opts) => parseTimeoutOption(args, opts),
+  "-diff": (args, opts) => {
+    if (args.shift() !== "HEAD") throw new Error("-diff only supports HEAD");
+    opts.diff = true;
+  },
+  "-timeout-ms": (args, opts) => { opts.timeoutMs = parseNonNegIntFlag("-timeout-ms", args.shift()); },
   "--version": () => { console.log(`tscheck ${VERSION}`); process.exit(0); },
   "-version": () => { console.log(`tscheck ${VERSION}`); process.exit(0); },
   "-h": () => { printUsage(); process.exit(0); },
@@ -3545,7 +3475,7 @@ const SPECIAL_ARG_HANDLERS = {
 function applyArg(arg, args, opts) {
   if (VALUE_FLAGS[arg]) { opts[VALUE_FLAGS[arg]] = args.shift(); return; }
   if (SIMPLE_FLAGS[arg]) { opts[SIMPLE_FLAGS[arg]] = true; return; }
-  if (applyDupArg(arg, args, opts)) return;
+  if (applyEqFlag(arg, args, opts)) return;
   const handler = SPECIAL_ARG_HANDLERS[arg];
   if (handler) { handler(args, opts); return; }
   throw new Error(`unknown option: ${arg}`);

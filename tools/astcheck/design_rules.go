@@ -101,6 +101,7 @@ func collectDesignRuleFindings(fset *token.FileSet, pkg *packageData, singleUse 
 	findings = append(findings, findErrorAsPredicateFindings(fset, pkg)...)
 	findings = append(findings, findIgnoredReturnFindings(fset, pkg)...)
 	findings = append(findings, findWideReturnTupleFindings(fset, pkg)...)
+	findings = append(findings, findFallbackRuleFindings(fset, pkg)...)
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].File != findings[j].File {
 			return findings[i].File < findings[j].File
@@ -260,7 +261,9 @@ func recordModeCallsInFunc(
 	targets map[string]*unexportedFuncInfo,
 	evidence map[string]map[int]*paramEvidence,
 ) {
-	callerParams := funcParamNames(fn)
+	callerParams := make(map[string]bool)
+	addFieldNames(fn.Recv, callerParams)
+	addFieldNames(fn.Type.Params, callerParams)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -347,13 +350,6 @@ func ensureParamEvidence(m map[string]map[int]*paramEvidence, name string, idx i
 		inner[idx] = &paramEvidence{literals: make(map[string]bool)}
 	}
 	return inner[idx]
-}
-
-func funcParamNames(fn *ast.FuncDecl) map[string]bool {
-	out := make(map[string]bool)
-	addFieldNames(fn.Recv, out)
-	addFieldNames(fn.Type.Params, out)
-	return out
 }
 
 func addFieldNames(fl *ast.FieldList, out map[string]bool) {
@@ -488,11 +484,6 @@ func hasHappyPathEarlyReturn(body *ast.BlockStmt) bool {
 	return ok && id.Name == "nil"
 }
 
-func isErrorBranchCond(cond ast.Expr) bool {
-	text := types.ExprString(cond)
-	return strings.Contains(text, "err != nil") || strings.Contains(text, "!ok")
-}
-
 func findEagerErrorArgFindings(fset *token.FileSet, pkg *packageData) []RuleFinding {
 	localUnexported := make(map[string]bool)
 	happyPathCallee := make(map[string]bool)
@@ -550,7 +541,8 @@ func (w eagerErrorWalker) walk(node ast.Node, inLoop, inErrBranch bool) {
 }
 
 func (w eagerErrorWalker) walkIf(n *ast.IfStmt, inLoop, inErrBranch bool) {
-	errBranch := inErrBranch || isErrorBranchCond(n.Cond)
+	condText := types.ExprString(n.Cond)
+	errBranch := inErrBranch || strings.Contains(condText, "err != nil") || strings.Contains(condText, "!ok")
 	w.walk(n.Init, inLoop, inErrBranch)
 	w.walk(n.Cond, inLoop, inErrBranch)
 	w.walk(n.Body, inLoop, errBranch)
@@ -620,10 +612,6 @@ func findTypeLifetimeFindings(fset *token.FileSet, pkg *packageData, singleUse [
 	findings = append(findings, findOneShotNamedTypes(fset, pkg)...)
 	findings = append(findings, findInterfaceLifetimeFindings(fset, pkg)...)
 	return findings
-}
-
-func isExemptStructName(name string) bool {
-	return strings.HasSuffix(name, "Options") || strings.HasSuffix(name, "Config")
 }
 
 func countStructFields(st *ast.StructType) (int, bool) {
@@ -810,7 +798,7 @@ func (c structLifetimeChecker) eval(item prodTypeDecl, st *ast.StructType) (Rule
 		msg := fmt.Sprintf("unexported struct %s has %d fields, 0 signature refs, and only 1 externally-called method; replace one-shot builder/parameter bag with a shared multi-method scope struct (>= 3 methods) or direct parameters", name, fields)
 		return structLifetimeFinding(item.rel, line, name, "error", msg, typeFileBreadth(c.pkg, name)), true
 	}
-	if isExemptStructName(name) {
+	if hasAnySuffix(name, []string{"Options", "Config"}) {
 		return RuleFinding{}, false
 	}
 	amber, red, scope := privateStructAmberFields, privateStructRedFields, "unexported"
@@ -850,18 +838,14 @@ func isStatusFieldName(name string) bool {
 	return false
 }
 
-func isBoolTypeIdent(expr ast.Expr) bool {
-	id, ok := expr.(*ast.Ident)
-	return ok && id.Name == "bool"
-}
-
 func extractStructStatusFields(st *ast.StructType) []string {
 	if st.Fields == nil {
 		return nil
 	}
 	var out []string
 	for _, f := range st.Fields.List {
-		if !isBoolTypeIdent(f.Type) {
+		id, ok := f.Type.(*ast.Ident)
+		if !ok || id.Name != "bool" {
 			continue
 		}
 		for _, name := range f.Names {

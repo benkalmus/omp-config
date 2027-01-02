@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import astcheckGuard from "../omp/.omp/agent/hooks/post/astcheck-guard.ts";
 import { astReport, initRepo, makePi } from "./quality-test-support.ts";
@@ -334,6 +335,230 @@ test("headless-session-stop-continues-on-unresolved-fix-and-clears-once-fixed", 
 		assert.equal(stopAfterClean, undefined);
 		assert.equal(subStopBroken?.continue, true, "subagents must also be blocked from stopping with unresolved - FIX violations");
 		assert.match(subStopBroken?.additionalContext ?? "", /before returning/);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("bash-baseline-scan-emits-refactor-map-once-for-multi-hotspot-units", async () => {
+	// Setup
+	const repo = initRepo({ "pkg/a/svc.go": "package a\n" });
+	try {
+		const { pi, handlers } = makePi({});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const ctx = { cwd: repo, hasUI: false };
+		const scanJson = JSON.stringify(
+			astReport({
+				functions: [
+					{ file: "main.go", name: "MainSearch.CreateTasks", line: 40, cyclomatic: 17, cognitive: 30, exported: true },
+					{ file: "injected.go", name: "InjectedSearch.CreateTasks", line: 28, cyclomatic: 14, cognitive: 27, exported: true },
+				],
+				rule_findings: [
+					{
+						file: "injected.go",
+						line: 28,
+						rule: "dup-code",
+						source: "astcheck:dup-code:parallel-method",
+						severity: "advisory",
+						message: "parallel methods MainSearch.CreateTasks and InjectedSearch.CreateTasks (overlap=0.68)",
+					},
+				],
+			}),
+		);
+
+		// Action
+		const rootCall = await toolResult(
+			{ isError: false, toolName: "bash", input: { command: "astcheck -dir pkg/a -shallow -root CreateTasks" }, output: scanJson },
+			ctx,
+		);
+		const firstDirScan = (await toolResult(
+			{ isError: false, toolName: "bash", input: { command: "astcheck -dir pkg/a -shallow" }, output: scanJson },
+			ctx,
+		)) as { additionalContext?: string } | undefined;
+		const duplicateDirScan = await toolResult(
+			{ isError: false, toolName: "bash", input: { command: "astcheck -dir pkg/a -shallow" }, output: scanJson },
+			ctx,
+		);
+
+		// Assert
+		assert.equal(rootCall, undefined, "-root call-depth scan must not emit duplicate [refactor-map]");
+		assert.match(firstDirScan?.additionalContext ?? "", /\[refactor-map\] Multi-hotspot unit \(2 functions > 10\/15\)/);
+		assert.match(firstDirScan?.additionalContext ?? "", /MainSearch\.CreateTasks \(cyc=17, cog=30\)/);
+		assert.match(firstDirScan?.additionalContext ?? "", /Cross-function duplicates to unify FIRST/);
+		assert.match(firstDirScan?.additionalContext ?? "", /max 1 new unexported struct\(s\) for this 2-hotspot unit/);
+		assert.equal(duplicateDirScan, undefined, "same target directory emits [refactor-map] at most once per session");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("canonical-path-clears-active-fix-across-absolute-write-and-relative-edit", async () => {
+	// Setup
+	const repo = initRepo({ "pkg/a/svc.go": "package a\nfunc Run() {}\n" });
+	try {
+		let broken = true;
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const isHead = dir.includes("quality-rev-");
+				return {
+					code: 0,
+					stdout: JSON.stringify(
+						astReport({
+							functions: [
+								{
+									file: "svc.go",
+									name: "Run",
+									line: 2,
+									cyclomatic: isHead ? 2 : broken ? 14 : 3,
+									cognitive: isHead ? 1 : broken ? 20 : 2,
+									exported: true,
+								},
+							],
+						}),
+					),
+					stderr: "",
+				};
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const sessionStop = handlers.get("session_stop")!;
+		const ctx = { cwd: repo, hasUI: false };
+
+		// Action: write with absolute path introduces - FIX, then edit with relative path fixes it.
+		const absFile = join(repo, "pkg/a/svc.go");
+		await toolResult({ isError: false, toolName: "write", input: { path: absFile } }, ctx);
+		const stopBroken = (await sessionStop({}, ctx)) as { continue?: boolean } | undefined;
+		broken = false;
+		await toolResult({ isError: false, toolName: "edit", input: { input: `${"@" + "@:open "}pkg/a/svc.go\n` } }, ctx);
+		const stopFixed = await sessionStop({}, ctx);
+
+		// Assert
+		assert.equal(stopBroken?.continue, true);
+		assert.equal(stopFixed, undefined, "relative edit must clear activeFixFiles entry added by absolute write");
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("redirected-baseline-scan-runs-adapter-directly-and-includes-max-struct-budget", async () => {
+	// Setup
+	const repo = initRepo({ "pkg/a/svc.go": "package a\nfunc Run() {}\n" });
+	try {
+		let calls = 0;
+		const { pi, handlers } = makePi({
+			astcheck() {
+				calls += 1;
+				return {
+					code: 0,
+					stdout: JSON.stringify(
+						astReport({
+							functions: [
+								{ file: "main.go", name: "Main", line: 10, cyclomatic: 15, cognitive: 24, exported: true },
+								{ file: "inj.go", name: "Inject", line: 20, cyclomatic: 14, cognitive: 21, exported: true },
+							],
+						}),
+					),
+					stderr: "",
+				};
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const ctx = { cwd: repo, hasUI: false };
+
+		// Action
+		const redirected = (await toolResult(
+			{
+				isError: false,
+				toolName: "bash",
+				input: { command: "astcheck -dir pkg/a > .baseline-astcheck.txt" },
+				output: "",
+			},
+			ctx,
+		)) as { additionalContext?: string } | undefined;
+		const secondScan = await toolResult(
+			{
+				isError: false,
+				toolName: "bash",
+				input: { command: "astcheck -dir pkg/a | jq '.summary'" },
+				output: '{"hotspotCount": 2}',
+			},
+			ctx,
+		);
+
+		// Assert
+		assert.equal(calls, 1, "direct adapter fallback runs once and caches per targetDir");
+		assert.match(redirected?.additionalContext ?? "", /\[refactor-map\] Multi-hotspot unit \(2 functions > 10\/15\)/);
+		assert.match(redirected?.additionalContext ?? "", /max 1 new unexported struct\(s\)/);
+		assert.equal(secondScan, undefined);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("defers-new-struct-sprawl-mid-edit-while-other-unit-files-have-unedited-hotspots", async () => {
+	// Setup
+	const repo = initRepo({
+		"pkg/a/first.go": "package a\nfunc First() {}\n",
+		"pkg/a/other.go": "package a\nfunc Other() {}\n",
+	});
+	try {
+		const { pi, handlers } = makePi({
+			astcheck(args) {
+				const dir = args[1] ?? "";
+				const isHead = dir.includes("quality-rev-");
+				if (isHead) {
+					return {
+						code: 0,
+						stdout: JSON.stringify(
+							astReport({
+								functions: [
+									{ file: "first.go", name: "First", line: 2, cyclomatic: 14, cognitive: 22, exported: true },
+									{ file: "other.go", name: "Other", line: 2, cyclomatic: 16, cognitive: 24, exported: true },
+								],
+							}),
+						),
+						stderr: "",
+					};
+				}
+				return {
+					code: 0,
+					stdout: JSON.stringify(
+						astReport({
+							prod_types: [
+								{ file: "first.go", line: 5, name: "s1", exported: false, fields: 2, methods: [] },
+								{ file: "first.go", line: 10, name: "s2", exported: false, fields: 2, methods: [] },
+								{ file: "first.go", line: 15, name: "s3", exported: false, fields: 2, methods: [] },
+								{ file: "first.go", line: 20, name: "s4", exported: false, fields: 2, methods: [] },
+							],
+							functions: [
+								{ file: "first.go", name: "First", line: 2, cyclomatic: 6, cognitive: 8, exported: true },
+							],
+						}),
+					),
+					stderr: "",
+				};
+			},
+		});
+		astcheckGuard(pi as never);
+		const toolResult = handlers.get("tool_result")!;
+		const sessionStop = handlers.get("session_stop")!;
+		const ctx = { cwd: repo, hasUI: false };
+
+		// Action
+		const res = (await toolResult(
+			{ isError: false, toolName: "edit", input: { input: `${"@" + "@:open "}pkg/a/first.go\n` } },
+			ctx,
+		)) as { additionalContext?: string } | undefined;
+		const stopCheck = await sessionStop({}, ctx);
+
+		// Assert
+		assert.doesNotMatch(res?.additionalContext ?? "", /- FIX /);
+		assert.match(res?.additionalContext ?? "", /NOTE pkg\/a\/first\.go: deferred mid-edit.*new-struct-sprawl/);
+		assert.equal(stopCheck, undefined, "deferred sprawl note must not stall mid-slice session_stop");
 	} finally {
 		rmSync(repo, { recursive: true, force: true });
 	}

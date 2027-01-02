@@ -1,6 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { defaultAdjudicatorConfig, parseAdjudicatorConfig, type AdjudicatorConfig } from "./adjudicator.ts";
+import {
+	defaultAdjudicatorConfig,
+	parseAdjudicatorConfig,
+	parseBoundedInt,
+	parseEnumField,
+	type AdjudicatorConfig,
+} from "./adjudicator.ts";
 import { isAdvisoryCategory, type ReferenceCorpus } from "./quality.ts";
 
 export type CoverageGateMode = "off" | "advisory" | "strict";
@@ -108,12 +114,12 @@ export function loadReferenceConfig(repoRoot: string): QualityReferenceConfig {
 
 export function parseReferenceConfig(raw: Record<string, unknown>): QualityReferenceConfig {
 	const config = defaultReferenceConfig();
-	config.corpus = enumField(raw.referenceCorpus, ["unit", "package", "repo"] as const, "referenceCorpus") ?? config.corpus;
+	config.corpus = parseEnumField(raw.referenceCorpus, ["unit", "package", "repo"] as const, "referenceCorpus") ?? config.corpus;
 	config.roots = stringList(raw.referenceRoots);
-	config.pyrightProfile = enumField(raw.pyrightProfile, ["strict", "basic"] as const, "pyrightProfile") ?? config.pyrightProfile;
-	config.ruffProfile = enumField(raw.ruffProfile, ["strict", "default"] as const, "ruffProfile") ?? config.ruffProfile;
+	config.pyrightProfile = parseEnumField(raw.pyrightProfile, ["strict", "basic"] as const, "pyrightProfile") ?? config.pyrightProfile;
+	config.ruffProfile = parseEnumField(raw.ruffProfile, ["strict", "default"] as const, "ruffProfile") ?? config.ruffProfile;
 	config.privateUnderscore = raw.privateUnderscore === true;
-	config.enforcement = enumField(raw.enforcement, ["advisory", "block"] as const, "enforcement") ?? config.enforcement;
+	config.enforcement = parseEnumField(raw.enforcement, ["advisory", "block"] as const, "enforcement") ?? config.enforcement;
 	config.blockingCategories = blockingCategories(raw.blockingCategories);
 	config.testSkipWrappers = stringList(raw.testSkipWrappers);
 	config.analysisTimeoutMs = analysisTimeout(raw.analysisTimeoutMs) ?? config.analysisTimeoutMs;
@@ -125,11 +131,11 @@ function applyDupAndAdvisoryConfig(config: QualityReferenceConfig, raw: Record<s
 	if (typeof raw.dupInterfaces === "boolean") config.dupInterfaces = raw.dupInterfaces;
 	if (typeof raw.dupConfigs === "boolean") config.dupConfigs = raw.dupConfigs;
 	if (raw.dupInterfaceExcludeDirs !== undefined) config.dupInterfaceExcludeDirs = stringList(raw.dupInterfaceExcludeDirs);
-	config.advisoryMinScore = boundedInt(raw.advisoryMinScore, [0, 100], "advisoryMinScore") ?? config.advisoryMinScore;
-	config.advisoryMaxItems = boundedInt(raw.advisoryMaxItems, [1, 100], "advisoryMaxItems") ?? config.advisoryMaxItems;
-	config.minNewFileCognitive = boundedInt(raw.minNewFileCognitive, [0, 500], "minNewFileCognitive") ?? config.minNewFileCognitive;
-	config.splitFileCognitive = boundedInt(raw.splitFileCognitive, [0, 2000], "splitFileCognitive") ?? config.splitFileCognitive;
-	config.maxFileCognitive = boundedInt(raw.maxFileCognitive, [10, 5000], "maxFileCognitive") ?? config.maxFileCognitive;
+	config.advisoryMinScore = parseBoundedInt(raw.advisoryMinScore, [0, 100], "advisoryMinScore") ?? config.advisoryMinScore;
+	config.advisoryMaxItems = parseBoundedInt(raw.advisoryMaxItems, [1, 100], "advisoryMaxItems") ?? config.advisoryMaxItems;
+	config.minNewFileCognitive = parseBoundedInt(raw.minNewFileCognitive, [0, 500], "minNewFileCognitive") ?? config.minNewFileCognitive;
+	config.splitFileCognitive = parseBoundedInt(raw.splitFileCognitive, [0, 2000], "splitFileCognitive") ?? config.splitFileCognitive;
+	config.maxFileCognitive = parseBoundedInt(raw.maxFileCognitive, [10, 5000], "maxFileCognitive") ?? config.maxFileCognitive;
 	config.coverageGate = parseCoverageGate(raw.coverageGate) ?? config.coverageGate;
 	config.testLayers = parseTestLayers(raw.testLayers);
 	config.adjudicator = parseAdjudicatorConfig(raw.adjudicator);
@@ -137,7 +143,7 @@ function applyDupAndAdvisoryConfig(config: QualityReferenceConfig, raw: Record<s
 
 function parseCoverageGate(value: unknown): CoverageGateMode | undefined {
 	if (value !== undefined) {
-		return enumField(value, ["off", "advisory", "strict"] as const, "coverageGate");
+		return parseEnumField(value, ["off", "advisory", "strict"] as const, "coverageGate");
 	}
 	const envVal = process.env.OMP_COVERAGE_GATE?.trim().toLowerCase();
 	if (envVal === "off" || envVal === "advisory" || envVal === "strict") return envVal;
@@ -160,21 +166,6 @@ function parseTestLayers(value: unknown): TestLayersConfig {
 		integration: stringList(obj.integration, "testLayers.integration"),
 		e2e: stringList(obj.e2e, "testLayers.e2e"),
 	};
-}
-
-function boundedInt(value: unknown, bounds: readonly [number, number], field: string): number | undefined {
-	if (value === undefined) return undefined;
-	const [min, max] = bounds;
-	if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
-		throw new Error(`${field} must be an integer between ${min} and ${max}`);
-	}
-	return value;
-}
-
-function enumField<T extends string>(value: unknown, allowed: readonly T[], label: string): T | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value === "string" && (allowed as readonly string[]).includes(value)) return value as T;
-	throw new Error(`unsupported ${label} ${JSON.stringify(value)}`);
 }
 
 function blockingCategories(value: unknown): string[] {
@@ -274,7 +265,7 @@ function hasManifest(candidate: string, manifestNames: string[]): boolean {
 }
 
 function findPackageRoot(repoRoot: string, unitRel: string, manifestNames: string[]): string {
-	let current = normalizeUnitDir(unitRel);
+	let current = posix.normalize(unitRel.replace(/\\/g, "/")).replace(/\/+$/, "") || ".";
 	for (;;) {
 		const candidate = join(repoRoot, ...current.split("/"));
 		if (hasManifest(candidate, manifestNames)) return current;
@@ -282,11 +273,6 @@ function findPackageRoot(repoRoot: string, unitRel: string, manifestNames: strin
 		const idx = current.lastIndexOf("/");
 		current = idx === -1 ? "." : current.slice(0, idx);
 	}
-}
-
-function normalizeUnitDir(unitRel: string): string {
-	const norm = posix.normalize(unitRel.replace(/\\/g, "/")).replace(/\/+$/, "");
-	return norm === "" ? "." : norm;
 }
 
 function normalizeReferenceRoot(root: string): string {
