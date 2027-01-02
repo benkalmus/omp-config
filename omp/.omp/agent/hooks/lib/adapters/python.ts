@@ -35,11 +35,15 @@ const PYTHON_IGNORE_SEGMENTS = [
 	".git",
 	"node_modules",
 	"vendor",
+	"third_party",
+	"site-packages",
 	"testdata",
 	".venv",
 	"venv",
 	"__pycache__",
 	".tox",
+	".eggs",
+	"eggs",
 ];
 const DEFAULT_RUFF_RULES = ["E722", "B006", "S110", "F401", "F841", "PT006"];
 const STRICT_RUFF_RULES = [

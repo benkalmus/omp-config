@@ -445,9 +445,6 @@ var astcheckSkipDirs = map[string]bool{
 	"site-packages": true,
 	".venv":         true,
 	"venv":          true,
-	"dist":          true,
-	"build":         true,
-	"out":           true,
 }
 
 func (st *walkState) visitDir(path, name string) error {

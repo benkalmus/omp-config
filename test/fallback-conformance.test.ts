@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { goAdapter } from "../omp/.omp/agent/hooks/lib/adapters/go.ts";
 import { pythonAdapter } from "../omp/.omp/agent/hooks/lib/adapters/python.ts";
+import { shAdapter } from "../omp/.omp/agent/hooks/lib/adapters/sh.ts";
 import { tsAdapter } from "../omp/.omp/agent/hooks/lib/adapters/ts.ts";
 import {
 	diffReports,
@@ -367,4 +368,98 @@ test("cross-language-conformance-fallback-error-catch-dual-field-and-dead-param"
 	});
 	const providedHit = destructuredProvidedRep.ruleFindings.find(f => f.rule === "dead-param-fallback");
 	assert.equal(providedHit?.severity, "error", "destructured first param with explicit second arg must promote dead-param-fallback to error");
+});
+
+test("adapters-ignore-external-deps-and-keep-first-party-build-packages", () => {
+	const cases = [
+		{ name: "go", adapter: goAdapter, ext: "go", keepsBuild: true },
+		{ name: "python", adapter: pythonAdapter, ext: "py", keepsBuild: true },
+		{ name: "typescript", adapter: tsAdapter, ext: "ts", keepsBuild: false },
+		{ name: "shell", adapter: shAdapter, ext: "sh", keepsBuild: true },
+	];
+	const depDirs = ["third_party", "site-packages", ".venv", "vendor"];
+
+	for (const tc of cases) {
+		const depPaths = depDirs.map(d => `${d}/lib/mod.${tc.ext}`);
+		for (const p of depPaths) {
+			assert.equal(tc.adapter.handlesFile(p), false, `${tc.name} adapter must ignore ${p}`);
+		}
+		assert.deepEqual(tc.adapter.collectUnits(depPaths, "/tmp/repo"), [], `${tc.name} collectUnits must skip dep paths`);
+		assert.equal(
+			tc.adapter.handlesFile(`internal/build/mod.${tc.ext}`),
+			tc.keepsBuild,
+			`${tc.name} adapter first-party internal/build handling`,
+		);
+	}
+});
+
+test("pycheck-and-tscheck-skip-external-deps-and-nested-git-repos", () => {
+	const writeNested = (root: string, files: Record<string, string>) => {
+		for (const [rel, content] of Object.entries(files)) {
+			const full = join(root, rel);
+			mkdirSync(dirname(full), { recursive: true });
+			writeFileSync(full, content, "utf8");
+		}
+	};
+
+	const pyDir = mkdtempSync(join(tmpdir(), "pycheck-skip-"));
+	const tsDir = mkdtempSync(join(tmpdir(), "tscheck-skip-"));
+	try {
+		writeNested(pyDir, {
+			"app.py": "def app_main() -> int:\n    return 1\n",
+			"third_party/lib/ext.py": "def ext_fn() -> int:\n    return 2\n",
+			"site-packages/pkg/pkg.py": "def sp_fn() -> int:\n    return 3\n",
+			"deps/sub/.git/HEAD": "ref: refs/heads/main\n",
+			"deps/sub/nested.py": "def nested_fn() -> int:\n    return 4\n",
+		});
+		const pyRes = runCommand(pyDir, "pycheck", ["-dir", pyDir]);
+		assert.equal(pyRes.code, 0, pyRes.stderr);
+		const pyFns = (JSON.parse(pyRes.stdout).functions as Array<{ name: string }>).map(f => f.name);
+		assert.deepEqual(pyFns, ["app_main"]);
+
+		writeNested(tsDir, {
+			"app.ts": "export function appMain(): number { return 1; }\n",
+			"third_party/lib/ext.ts": "export function extFn(): number { return 2; }\n",
+			"site-packages/pkg/pkg.ts": "export function spFn(): number { return 3; }\n",
+			"deps/sub/.git/HEAD": "ref: refs/heads/main\n",
+			"deps/sub/nested.ts": "export function nestedFn(): number { return 4; }\n",
+		});
+		const tsRes = runCommand(tsDir, "tscheck", ["-dir", tsDir]);
+		assert.equal(tsRes.code, 0, tsRes.stderr);
+		const tsFns = (JSON.parse(tsRes.stdout).functions as Array<{ name: string }>).map(f => f.name);
+		assert.deepEqual(tsFns, ["appMain"]);
+	} finally {
+		rmSync(pyDir, { recursive: true, force: true });
+		rmSync(tsDir, { recursive: true, force: true });
+	}
+});
+
+test("polyglot-struct-overlay-emits-no-dual-field-fallback", async () => {
+	const cases: Array<{ lang: keyof typeof ADAPTERS; files: Record<string, string> }> = [
+		{
+			lang: "go",
+			files: {
+				"go.mod": "module example.com/ov\n\ngo 1.24\n",
+				"a.go": "package ov\n\ntype Cfg struct{ Port string }\n\nfunc Merge(p, orig *Cfg) {\n\tif p.Port == \"\" {\n\t\tp.Port = orig.Port\n\t}\n}\n",
+			},
+		},
+		{
+			lang: "python",
+			files: {
+				"a.py": "def merge(p, orig):\n    if p.port is None:\n        p.port = orig.port\n",
+			},
+		},
+		{
+			lang: "typescript",
+			files: {
+				"a.ts": "export interface Cfg { port?: string; }\nexport function merge(p: Cfg, orig: Cfg): void {\n\tif (p.port == null) {\n\t\tp.port = orig.port;\n\t}\n}\n",
+			},
+		},
+	];
+
+	for (const tc of cases) {
+		const rep = await analyzeTempUnit(tc.lang, tc.files);
+		const dual = rep.ruleFindings.filter(f => f.rule === "fallback-dual-field");
+		assert.equal(dual.length, 0, `${tc.lang}: struct-overlay must not emit fallback-dual-field, got ${JSON.stringify(dual)}`);
+	}
 });

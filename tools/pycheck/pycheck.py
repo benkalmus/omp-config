@@ -20,7 +20,7 @@ __version__ = "2.0.0"
 
 IGNORE_DIRS = {
     ".git", "node_modules", "vendor", "testdata", "third_party",
-    "site-packages", ".venv", "venv", "__pycache__", ".tox", "dist", "build", "out", ".eggs", "eggs",
+    "site-packages", ".venv", "venv", "__pycache__", ".tox", ".eggs", "eggs",
 }
 PY_SUFFIXES = {".py", ".pyi"}
 SUPPRESSION_RE = re.compile(

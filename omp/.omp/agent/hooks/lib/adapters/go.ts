@@ -19,7 +19,7 @@ import {
 	type RuleFinding,
 } from "../quality.ts";
 
-const IGNORE_SEGMENTS = [".git", "vendor", "node_modules", "testdata"];
+const IGNORE_SEGMENTS = [".git", "vendor", "node_modules", "third_party", "site-packages", ".venv", "venv", "testdata"];
 
 interface RawSingleUse {
 	file: string;
