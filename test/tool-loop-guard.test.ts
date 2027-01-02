@@ -16,9 +16,7 @@ import toolLoopGuard, {
 	RECOVERY_MARKER,
 	SEQUENCE_MAX_LENGTH,
 	SEQUENCE_REPEAT_LIMIT,
-	THINKING_LOOP_REPEAT_LIMIT,
-	THINKING_PHRASE_REPEAT_LIMIT,
-	THINKING_SENTENCE_REPEAT_LIMIT,
+	THINKING_REPEAT_LIMIT,
 	UNCHANGED_RESULT_LIMIT,
 	UNVERIFIED_EDIT_STREAK_LIMIT,
 	createGuardState,
@@ -809,7 +807,7 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 	const cases = [
 		{
 			name: "line loop",
-			text: `${Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n")}\n`,
+			text: `${Array.from({ length: THINKING_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n")}\n`,
 			via: "delta",
 			stops: true,
 			kind: "line",
@@ -818,7 +816,7 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 		{
 			name: "sentence inside one paragraph",
 			text: `${Array.from(
-				{ length: THINKING_SENTENCE_REPEAT_LIMIT },
+				{ length: THINKING_REPEAT_LIMIT },
 				() => "I need to make the edit now.",
 			).join(" ")}\n`,
 			via: "delta",
@@ -828,7 +826,7 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 		},
 		{
 			name: "phrase inside one line",
-			text: `${Array.from({ length: THINKING_PHRASE_REPEAT_LIMIT }, () => "make the edit").join(" ")}\n`,
+			text: `${Array.from({ length: THINKING_REPEAT_LIMIT }, () => "make the edit").join(" ")}\n`,
 			via: "delta",
 			stops: true,
 			kind: "phrase",
@@ -837,7 +835,7 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 		{
 			name: "long sentence on separate lines",
 			text: `${Array.from(
-				{ length: THINKING_SENTENCE_REPEAT_LIMIT },
+				{ length: THINKING_REPEAT_LIMIT },
 				() => "I need to make the edit to the voice agent now.",
 			).join("\n")}\n`,
 			via: "delta",
@@ -846,20 +844,14 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 			stage: "streaming",
 		},
 		{
-			name: "four repeats below the limit",
-			text: `${Array.from({ length: 4 }, () => "Let me read the log.").join("\n")}\n`,
-			via: "delta",
-			stops: false,
-		},
-		{
-			name: "five repeats below the limit",
-			text: `${Array.from({ length: 5 }, () => "Let me read the log.").join("\n")}\n`,
+			name: "seven repeats below the limit",
+			text: `${Array.from({ length: THINKING_REPEAT_LIMIT - 1 }, () => "Let me read the log.").join("\n")}\n`,
 			via: "delta",
 			stops: false,
 		},
 		{
 			name: "repeated code lines inside a fence",
-			text: `\`\`\`go\n${Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "return task, nil").join("\n")}\n\`\`\`\n`,
+			text: `\`\`\`go\n${Array.from({ length: THINKING_REPEAT_LIMIT }, () => "return task, nil").join("\n")}\n\`\`\`\n`,
 			via: "delta",
 			stops: false,
 		},
@@ -898,7 +890,7 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 		{
 			name: "code-shaped lines",
 			text: `${Array.from(
-				{ length: THINKING_LOOP_REPEAT_LIMIT + 2 },
+				{ length: THINKING_REPEAT_LIMIT + 2 },
 				() => "`${GUARD_TAG} ${RECOVERY_MARKER}.`,",
 			).join("\n")}\n`,
 			via: "delta",
@@ -906,7 +898,7 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 		},
 		{
 			name: "thinking_end without deltas",
-			text: Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n"),
+			text: Array.from({ length: THINKING_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n"),
 			via: "end",
 			stops: true,
 			kind: "line",
@@ -914,7 +906,7 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 		},
 		{
 			name: "assistant message fallback",
-			text: Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n"),
+			text: Array.from({ length: THINKING_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n"),
 			via: "assistant",
 			stops: true,
 			kind: "line",
