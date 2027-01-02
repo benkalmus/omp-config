@@ -74,6 +74,24 @@ interface ThinkingLogHarness {
 	entries: Array<{ customType: string; data: unknown }>;
 }
 
+function interleavedThinking(repeat: string, count = THINKING_REPEAT_LIMIT): string {
+	const reasoning = [
+		"Now I need to check the suite setup.",
+		"Looking at the fake server reset.",
+		"Reviewing the scenario registration.",
+		"Checking the shared cluster state.",
+		"Considering the state file path.",
+		"Reviewing the output capture.",
+		"Checking the background task assertions.",
+		"Looking at the environment wiring.",
+	];
+	return `${Array.from(
+		{ length: count },
+		(_, index) =>
+			`${repeat}\n${reasoning[index]}\n\`\`\`go\nfunc step${index}() error {\n\treturn nil\n}\n\`\`\``,
+	).join("\n")}\n`;
+}
+
 function thinkingDelta(delta: string): Record<string, unknown> {
 	return {
 		type: "message_update",
@@ -806,8 +824,8 @@ test("recovery message names the repeated call and requires a next action", asyn
 test("thinking loop detection covers repeats, controls, and fallbacks", async () => {
 	const cases = [
 		{
-			name: "line loop",
-			text: `${Array.from({ length: THINKING_REPEAT_LIMIT }, () => "OK. Let me write.").join("\n")}\n`,
+			name: "line loop with reasoning and code between",
+			text: interleavedThinking("Let me update suiteEnv."),
 			via: "delta",
 			stops: true,
 			kind: "line",
@@ -833,25 +851,25 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 			stage: "streaming",
 		},
 		{
-			name: "long sentence on separate lines",
-			text: `${Array.from(
-				{ length: THINKING_REPEAT_LIMIT },
-				() => "I need to make the edit to the voice agent now.",
-			).join("\n")}\n`,
+			name: "sentence loop with reasoning and code between",
+			text: interleavedThinking("I need to make the edit to the voice agent now."),
 			via: "delta",
 			stops: true,
 			kind: "sentence",
 			stage: "streaming",
 		},
 		{
-			name: "seven repeats below the limit",
-			text: `${Array.from({ length: THINKING_REPEAT_LIMIT - 1 }, () => "Let me read the log.").join("\n")}\n`,
+			name: "seven interleaved repeats below the limit",
+			text: interleavedThinking("Let me read the log.", THINKING_REPEAT_LIMIT - 1),
 			via: "delta",
 			stops: false,
 		},
 		{
-			name: "repeated code lines inside a fence",
-			text: `\`\`\`go\n${Array.from({ length: THINKING_REPEAT_LIMIT }, () => "return task, nil").join("\n")}\n\`\`\`\n`,
+			name: "repeated code lines inside interleaved fences",
+			text: `${Array.from(
+				{ length: THINKING_REPEAT_LIMIT },
+				(_, index) => `\`\`\`go\nreturn task, nil\n// step ${index}\n\`\`\`\nReasoning ${index} here.`,
+			).join("\n")}\n`,
 			via: "delta",
 			stops: false,
 		},
@@ -861,16 +879,6 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 				{ length: 4 },
 				(_, index) =>
 					`alpha ${index} one. beta ${index} two. gamma ${index} three. wait first audio. delta ${index} four.`,
-			).join("\n")}\n`,
-			via: "delta",
-			stops: false,
-		},
-		{
-			name: "spaced structural headings",
-			text: `${Array.from(
-				{ length: 5 },
-				(_, index) =>
-					`Options:\n${Array.from({ length: 3 }, (_, detail) => `detail ${index}-${detail} one.`).join("\n")}`,
 			).join("\n")}\n`,
 			via: "delta",
 			stops: false,

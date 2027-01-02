@@ -10,8 +10,7 @@ export const SEQUENCE_REPEAT_LIMIT = 3;
 export const SEQUENCE_MAX_LENGTH = 6;
 export const MAX_LOOP_RECOVERIES = 8;
 export const THINKING_REPEAT_LIMIT = 8;
-const THINKING_LINE_WINDOW = 12;
-const THINKING_SENTENCE_WINDOW = 12;
+const THINKING_REPEAT_WINDOW = 32;
 const THINKING_SENTENCE_MIN_WORDS = 3;
 const THINKING_PHRASE_MIN_WORDS = 3;
 const THINKING_PHRASE_MAX_WORDS = 8;
@@ -992,7 +991,7 @@ function noteThinkingLine(lineWindow: string[], raw: string): ThinkingHit | unde
 	const key = thinkingLineKey(raw);
 	if (key === undefined) return undefined;
 	lineWindow.push(key);
-	if (lineWindow.length > THINKING_LINE_WINDOW) lineWindow.shift();
+	if (lineWindow.length > THINKING_REPEAT_WINDOW) lineWindow.shift();
 	const count = lineWindow.filter(item => item === key).length;
 	return count >= THINKING_REPEAT_LIMIT ? { kind: "line", text: raw.trim(), count } : undefined;
 }
@@ -1008,7 +1007,7 @@ function detectThinkingLine(
 		const key = thinkingSentenceKey(sentence);
 		if (key !== undefined) {
 			sentenceWindow.push(key);
-			if (sentenceWindow.length > THINKING_SENTENCE_WINDOW) sentenceWindow.shift();
+			if (sentenceWindow.length > THINKING_REPEAT_WINDOW) sentenceWindow.shift();
 			const count = sentenceWindow.filter(item => item === key).length;
 			if (count >= THINKING_REPEAT_LIMIT) return { kind: "sentence", text: sentence.trim(), count };
 		}
