@@ -39,6 +39,8 @@ const SH_IGNORE_SEGMENTS = [
 	"vendor",
 	"third_party",
 	"site-packages",
+	"dist",
+	"out",
 	".venv",
 	"venv",
 	"__pycache__",

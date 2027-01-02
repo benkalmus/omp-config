@@ -391,6 +391,8 @@ test("adapters-ignore-external-deps-and-keep-first-party-build-packages", () => 
 			`${tc.name} adapter first-party internal/build handling`,
 		);
 	}
+	assert.equal(shAdapter.handlesFile("dist/deploy.sh"), false, "shell adapter must ignore dist/");
+	assert.equal(shAdapter.handlesFile("out/deploy.sh"), false, "shell adapter must ignore out/");
 });
 
 test("pycheck-and-tscheck-skip-external-deps-and-nested-git-repos", () => {

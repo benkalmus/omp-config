@@ -111,6 +111,7 @@ var (
 		"vendor":        true,
 		"third_party":   true,
 		"site-packages": true,
+		"dist":          true,
 		".venv":         true,
 		"venv":          true,
 		".eggs":         true,
