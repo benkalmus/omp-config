@@ -366,12 +366,12 @@ def score_single_diff(
     return _aggregate_rubric_samples(valid_samples)
 
 
-def run_timed_out(res: dict[str, Any]) -> bool:
+def run_timed_out(res: dict[str, Any], max_time_override: float | None = None) -> bool:
     """Return True when a benchmark run was truncated by an agent or scorer timeout."""
     det = res.get("det") or {}
     if det.get("exit_code") == 124 or det.get("scorer_timeout") or res.get("timed_out"):
         return True
-    max_time = res.get("max_time")
+    max_time = res.get("max_time") if res.get("max_time") is not None else max_time_override
     wall_s = res.get("wall_s")
     return bool(not det.get("complete") and max_time and wall_s and float(wall_s) >= float(max_time))
 
@@ -721,8 +721,9 @@ def _load_compare_inputs(
         fr_dir = _locate_median_run_dir(fr_root, args.frontier, args.frontier_arm, task_id)
         mid_res = json.loads((mid_dir / "result.json").read_text(encoding="utf-8"))
         fr_res = json.loads((fr_dir / "result.json").read_text(encoding="utf-8"))
-        mid_to = run_timed_out(mid_res)
-        fr_to = run_timed_out(fr_res)
+        max_time_override = getattr(args, "max_time", None)
+        mid_to = run_timed_out(mid_res, max_time_override)
+        fr_to = run_timed_out(fr_res, max_time_override)
         if mid_to or fr_to:
             excluded.append({
                 "task_id": task_id,
@@ -815,6 +816,7 @@ def main() -> None:
     c.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
     c.add_argument("--judge-thinking", default=DEFAULT_JUDGE_THINKING)
     c.add_argument("--judge-samples", type=int, default=1)
+    c.add_argument("--max-time", type=float, default=None, help="wall-clock timeout fallback (seconds) for runs omitting max_time")
     c.add_argument("--out", default=None)
     c.set_defaults(func=cmd_compare)
 
