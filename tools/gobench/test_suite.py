@@ -75,8 +75,13 @@ class TestGoBenchSuite(unittest.TestCase):
                     rdir = root / "runs" / "cand" / arm / tid / "r1"
                     rdir.mkdir(parents=True)
                     (rdir / "candidate.diff").write_text("diff --git a/a.go b/a.go\n+ok\n", encoding="utf-8")
+                    wall_s = 601.2 if (tid == "t2" and arm == "opus") else 320.0
                     (rdir / "result.json").write_text(
-                        json.dumps({"run_key": f"cand__{arm}__{tid}__r1", "det": {"complete": exit_code == 0, "exit_code": exit_code, "gates": {}}}),
+                        json.dumps({
+                            "run_key": f"cand__{arm}__{tid}__r1",
+                            "wall_s": wall_s,
+                            "det": {"complete": exit_code == 0, "exit_code": 0, "gates": {}},
+                        }),
                         encoding="utf-8",
                     )
             out_path = root / "ab.json"
@@ -92,6 +97,7 @@ class TestGoBenchSuite(unittest.TestCase):
                 judge_model="m",
                 judge_thinking="high",
                 judge_samples=2,
+                max_time=600,
                 out=str(out_path),
             )
             with mock.patch("tools.gobench.suite._invoke_blinded_ab", return_value={"winner": "TIE", "a_gaps": [], "b_gaps": []}) as mocked:
@@ -108,13 +114,10 @@ class TestGoBenchSuite(unittest.TestCase):
         self.assertTrue(run_timed_out({"det": {"exit_code": 124}}))
         self.assertTrue(run_timed_out({"det": {"complete": False}, "wall_s": 605, "max_time": 600}))
         self.assertFalse(run_timed_out({"det": {"complete": True, "exit_code": 0}, "wall_s": 400, "max_time": 600}))
-        replies = [
-            {"winner": "A", "a_gaps": [], "b_gaps": ["g1"]},
-            {"winner": "B", "a_gaps": ["g2"], "b_gaps": []},
-            {"winner": "A", "a_gaps": [], "b_gaps": []},
-            {"winner": "TIE", "a_gaps": [], "b_gaps": []},
-        ]
-        with mock.patch("tools.gobench.suite._invoke_blinded_ab", side_effect=replies):
+        def fake_judge(_tid: str, _spec: str, pair_a: tuple[str, dict], _pair_b: tuple[str, dict], _cfg: tuple[str, str]):
+            return {"winner": "A" if pair_a[0] == "d1" else "B", "a_gaps": [], "b_gaps": ["g1"]}
+
+        with mock.patch("tools.gobench.suite._invoke_blinded_ab", side_effect=fake_judge):
             res = compare_pair("t1", "spec", ("d1", {}), ("d2", {}), judge_samples=2)
         self.assertEqual(res["verdict"], "MID_WIN")
         self.assertEqual(res["sample_verdicts"], ["MID_WIN", "MID_WIN"])
