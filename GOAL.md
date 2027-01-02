@@ -426,6 +426,20 @@ Add Go-equivalent quality enforcement to Python, TypeScript, and JavaScript
  - Load isolation: Stream 2 runs low-CPU `nice -n 15` single-process external-repo AST mining during the `600s` wave, and runs MPS/CPU `fallback-v2` training + ONNX evaluation only after the wave settles.
  - Scoring: blinded position-swapped `compare_pair` (`tools/gobench/suite.py`, excluding timed-out runs) + continuous `0-100` granular analytics (`tools/gobench/analyze.py`) + `Allow-Fallback:` and `fallback_shadow.jsonl` telemetry audits.
 
+ P5. Benchmark Task Creation & Suite Expansion (`bench-v5`)
+
+ - Maintain a balanced, realistic multi-repo benchmark suite covering cutovers, requested fallbacks, cross-package refactors, and polyglot analyzer work:
+   - `a1`, `a4`: existing Go refactoring and cross-file subtraction tasks (`a2` reserved for uncapped/long-budget runs; `a3` permanently sealed as holdout).
+   - `a6`: implicit cutover task (switching implementations without explicitly mentioning fallback; tests unrequested fallback elimination and `test-pinned-dead-code` / `legacy-compat-shim`).
+   - `a7`: explicit-negation cutover task (spec explicitly bans fallback/compat shims; tests hard cutover cleanliness and `forbidden_patterns`).
+   - `a8`: explicit-resilience fallback task (spec explicitly requires fallback behavior; tests that deterministic gates + `Allow-Fallback:` / `fallback-v2` do not false-block requested resilience).
+   - `m1`: cross-package subtraction / shared-abstraction refactor task.
+   - `m2`: `omp-config` Go + Node polyglot cutover (`HygieneDirective` unification in `tools/astcheck` + consumer conformance tests), running inside a per-run `GOBIN` + no-op `stow` sandbox with rebuilt snapshot `astcheck` verification.
+ - Task creation contract for every new task added to `bench-v5/{manifests,tasks}/`:
+   - Pin an immutable `base_sha` and verify baseline build/vet/test/coverage green before adding to any wave.
+   - Define deterministic `forbidden_patterns` / `required_patterns` (`evaluate_cutover_checks`) and `extra_commands` where cross-language consumers exist.
+   - Keep task specifications written as realistic engineering requests (never leaking internal gate names or prompt-engineering hints).
+
  ────────────────────────────────────────────────────────────────────────────────
 
  Deferred TODOs
