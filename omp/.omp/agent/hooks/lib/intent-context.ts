@@ -293,10 +293,8 @@ export function extractAuthoritativeIntent(ctx: IntentExtractionContext): Author
 	rawSegments.push(...extractModeSegments(ctx, entries, agentGoals));
 	const segments = dedupeSegments(rawSegments);
 	const maxChars = ctx.maxTrustedChars ?? DEFAULT_MAX_TRUSTED_CHARS;
-	const trustedText = joinTailPreserving(
-		segments.filter(s => s.trust === "trusted").map(s => `[${s.source}] ${s.text}`),
-		maxChars,
-	);
+	const trustedParts = segments.filter(s => s.trust === "trusted").map(s => `[${s.source}] ${s.text}`);
+	const trustedText = joinTailPreserving(trustedParts, maxChars);
 	const derivedText = joinTailPreserving(
 		segments.filter(s => s.trust === "derived").map(s => `[${s.source}] ${s.text}`),
 		600,
@@ -305,6 +303,6 @@ export function extractAuthoritativeIntent(ctx: IntentExtractionContext): Author
 		segments,
 		trustedText,
 		derivedText,
-		namedIdentifiers: extractNamedIdentifiers(trustedText),
+		namedIdentifiers: extractNamedIdentifiers(trustedParts.join("\n")),
 	};
 }

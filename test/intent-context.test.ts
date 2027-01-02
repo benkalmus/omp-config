@@ -135,3 +135,25 @@ test("excludes-active-unapproved-plan-drafts-and-preserves-tail-corrections-unde
 	assert.match(res.trustedText, /delete EnsureAPIKeysGCSchedule completely/);
 	assert.equal(res.namedIdentifiers.has("EnsureAPIKeysGCSchedule"), true);
 });
+
+test("extracts-named-identifiers-from-head-of-long-spec-beyond-1400-char-classifier-cap", () => {
+	// Setup
+	const head = "Problem: `validateSources` in `source.go` duplicates schema checks.\n";
+	const body = "Requirement detail line with standard refactor guidance.\n".repeat(40);
+	const tail = "Verification: run go test -race ./...";
+	const fullPrompt = `${head}${body}${tail}`;
+	assert.ok(fullPrompt.length > 1400, "test fixture must exceed DEFAULT_MAX_TRUSTED_CHARS");
+
+	// Action
+	const res = extractAuthoritativeIntent({
+		sessionManager: {
+			getBranch: () => [{ type: "message", message: { role: "user", content: fullPrompt } }],
+		},
+	});
+
+	// Assert
+	assert.ok(res.trustedText.length <= 1400, "classifier trustedText must remain capped at 1400 chars");
+	assert.doesNotMatch(res.trustedText, /validateSources/, "tail-preserving classifier text drops head");
+	assert.equal(res.namedIdentifiers.has("validateSources"), true, "namedIdentifiers must preserve head hotspot");
+	assert.equal(res.namedIdentifiers.has("source.go"), true, "namedIdentifiers must preserve head file");
+});
