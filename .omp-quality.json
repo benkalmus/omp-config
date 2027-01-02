@@ -1,5 +1,6 @@
 {
   "adjudicator": {
-    "mode": "suppress"
+    "mode": "suppress",
+    "fallbackMode": "enforce"
   }
 }
