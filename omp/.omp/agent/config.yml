@@ -1,13 +1,11 @@
 modelRoles:
-  default: openrouter/deepseek/deepseek-v4.1-flash-1214
-  slow: openrouter/deepseek/deepseek-v4.1-flash-1214
-  smol: openrouter/thinkingmachines/inkling-2-mini
-  advisor: "openrouter/thinkingmachines/inkling-2-small"
+  default: github-copilot/gpt-6.1-sol-1m
+  slow: github-copilot/gpt-6.2-astra
+  smol: github-copilot/gpt-6-luna-1m
+  advisor: github-copilot/claude-opus-5.6:high
   task: "@default"
   plan: "@slow"
-  vision: "@default"
-  dictation: cachyos-speech-stt/cohere-transcribe-2.0
-  speech: cachyos-qwen-tts/Qwen3-TTS-12Hz-1.7B-CustomVoice
+  vision: github-copilot/gpt-6.1-terra-1m:high
 prewalk:
   enabled: false
   auto: suggest
@@ -45,7 +43,7 @@ statusLine:
   preset: default
   sessionAccent: true
   transparent: false
-  compactThinkingLevel: false
+  compactThinkingLevel: true
   showHookStatus: true
 autoResume: true
 completion:
@@ -92,20 +90,6 @@ update:
   auto: false
 checkpoint:
   enabled: true
-collab:
-  relayUrl: wss://100.64.0.1:8443
-  webUrl: https://100.64.0.1:8443
-  autoStart: "off"
-stt:
-  enabled: false
-  submitTrigger: never
-speech:
-  enabled: false
-  mode: yield
-  voice: preston
-  enhanced: false
-  cloud: true
-  speed: 1.2
 autolearn:
   enabled: true
 compaction:
@@ -118,6 +102,7 @@ compaction:
     "llama-cpp/muse-glimmer-1.5-iq3s-parallel2": "90%"
     "llama-cpp/qwen3.5-4b-advisor-single": "80%"
     "llama-cpp/*": "90%"
+    "github-copilot/*": "50%"
     "openrouter/deepseek/deepseek-v4*": "50%"
     "openrouter/~deepseek/deepseek-v4*": "50%"
     "deepseek/deepseek-v4*": "50%"
@@ -136,40 +121,29 @@ display:
 dev:
   autoqaConsent: denied
 memory:
-  backend: hindsight
-hindsight:
-  apiUrl: http://localhost:8888
-  retainMode: last-turn
-  recallMaxTokens: 2048
+  backend: mnemopi
+mnemopi:
+  llmMode: smol
+  scoping: per-project-tagged
 power:
   sleepPrevention: idle
 modelPresets:
-  deepseek-1214:
+  deepseek:
     modelRoles:
       default: openrouter/deepseek/deepseek-v4.1-flash-1214
       slow: openrouter/deepseek/deepseek-v4.1-flash-1214
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: "openrouter/thinkingmachines/inkling-2-small"
+      smol: openrouter/thinkingmachines/inkling-2-small
+      advisor: "@default"
       task: "@default"
       plan: "@slow"
       vision: "@default"
-    defaultThinkingLevel: high
-  deepseek-1017:
-    modelRoles:
-      default: openrouter/deepseek/deepseek-v4.1-flash-1017
-      slow: openrouter/deepseek/deepseek-v4.1-flash-1017
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: "openrouter/thinkingmachines/inkling-2-small"
-      task: "@default"
-      plan: "@slow"
-      vision: "@default"
-    defaultThinkingLevel: high
+    defaultThinkingLevel: auto
   gemini4:
     modelRoles:
-      default: openrouter/google/gemini-4-hydrogen
-      slow: openrouter/google/gemini-4-neon
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: "openrouter/deepseek/deepseek-v4.1-flash-1214"
+      default: github-copilot/gemini-4-neon-1m
+      slow: github-copilot/gemini-4-carbon-1m
+      smol: github-copilot/gemini-helium
+      advisor: github-copilot/claude-opus-5.6:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -178,8 +152,8 @@ modelPresets:
     modelRoles:
       default: llama-cpp/qwen4-unbound-strata-single
       slow: llama-cpp/qwen4-unbound-strata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/qwen4-unbound-strata-single
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -188,8 +162,8 @@ modelPresets:
     modelRoles:
       default: llama-cpp/inkling2mini-strata-single
       slow: llama-cpp/inkling2mini-strata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/inkling2mini-strata-single
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -198,8 +172,8 @@ modelPresets:
     modelRoles:
       default: llama-cpp/tess-4.5-strata-single
       slow: llama-cpp/tess-4.5-strata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/tess-4.5-strata-single
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -208,7 +182,7 @@ modelPresets:
     modelRoles:
       default: llama-cpp/tess-4.5-strata-single
       slow: llama-cpp/tess-4.5-strata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
+      smol: llama-cpp/tess-4.5-strata-single
       advisor: llama-cpp/qwen3.5-4b-advisor-single
       task: "@default"
       plan: "@slow"
@@ -218,8 +192,8 @@ modelPresets:
     modelRoles:
       default: llama-cpp/tess-4.5-strata-text-single
       slow: llama-cpp/tess-4.5-strata-text-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/tess-4.5-strata-text-single
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: llama-cpp/tess-4.5-strata-single
@@ -228,58 +202,38 @@ modelPresets:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-strata-single
       slow: llama-cpp/muse-glimmer-1.5-strata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/muse-glimmer-1.5-strata-single
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: high
-  muse-strata-fast-decode-w-fallback:
-    modelRoles:
-      default: llama-cpp/muse-glimmer-1.5-strata-single
-      slow: llama-cpp/muse-glimmer-1.5-strata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
-      task: "@default"
-      plan: "@slow"
-      vision: "@default"
-    defaultThinkingLevel: high
-  muse-llama-fast-decode-w-fallback:
+  local-muse-glimmer-llamacpp:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-llamacpp-parallel2
       slow: llama-cpp/muse-glimmer-1.5-llamacpp-parallel2
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/muse-glimmer-1.5-llamacpp-parallel2
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: high
-  muse-llama-best-bench-w-fallback:
+  local-muse-glimmer-ora:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-ora-parallel2
       slow: llama-cpp/muse-glimmer-1.5-ora-parallel2
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/muse-glimmer-1.5-ora-parallel2
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: high
-  current-or-muse-w-fallback:
-    modelRoles:
-      default: llama-cpp/current-or-muse
-      slow: llama-cpp/current-or-muse
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
-      task: "@default"
-      plan: "@slow"
-      vision: "@default"
-    defaultThinkingLevel: high
-  muse-llama-second-bench-w-fallback:
+  local-muse-glimmer-iq3s:
     modelRoles:
       default: llama-cpp/muse-glimmer-1.5-iq3s-parallel2
       slow: llama-cpp/muse-glimmer-1.5-iq3s-parallel2
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/muse-glimmer-1.5-iq3s-parallel2
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
@@ -288,127 +242,48 @@ modelPresets:
     modelRoles:
       default: llama-cpp/flint-1.1-polystrata-single
       slow: llama-cpp/flint-1.1-polystrata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/flint-1.1-polystrata-single
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: high
-  openai:
-    modelRoles:
-      default: openrouter/deepseek/deepseek-v4.1-flash-1214
-      slow: null
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/thinkingmachines/inkling-2-small
-      task: "@default"
-      plan: "@slow"
-      vision: "@default"
-    defaultThinkingLevel: high
-  qwen4-local-w-fallback:
-    modelRoles:
-      default: llama-cpp/qwen4-unbound-strata-single
-      slow: llama-cpp/qwen4-unbound-strata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
-      task: "@default"
-      plan: "@slow"
-      vision: "@default"
-    defaultThinkingLevel: high
-  qwen4-local-llamacpp-w-fallback:
+  local-qwen4-llamacpp:
     modelRoles:
       default: llama-cpp/qwen4-unbound-llamacpp-parallel2
       slow: llama-cpp/qwen4-unbound-llamacpp-parallel2
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      smol: llama-cpp/qwen4-unbound-llamacpp-parallel2
+      advisor: github-copilot/gpt-6.1-terra-1m:high
       task: "@default"
       plan: "@slow"
       vision: "@default"
     defaultThinkingLevel: high
-  current-or-qwen4-w-fallback:
+  gpt-squad:
     modelRoles:
-      default: llama-cpp/current-or-qwen4
-      slow: llama-cpp/current-or-qwen4
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      default: github-copilot/gpt-6.2-sol:xhigh
+      slow: github-copilot/gpt-6.2-astra-1m
+      smol: github-copilot/gpt-6-luna:xhigh
+      advisor: github-copilot/gpt-6.1-terra-1m:xhigh
       task: "@default"
       plan: "@slow"
-      vision: "@default"
     defaultThinkingLevel: high
-  local-qwen4-strata-compact:
+  copilot-mid:
     modelRoles:
-      default: llama-cpp/qwen4-unbound-strata-compact-single
-      slow: llama-cpp/qwen4-unbound-strata-compact-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
+      default: github-copilot/claude-haiku-5.5-1m
+      slow: github-copilot/gpt-6.1-sol-1m:medium
+      smol: github-copilot/gpt-6-luna-1m
+      advisor: github-copilot/claude-opus-5.6:high
       task: "@default"
       plan: "@slow"
-      vision: "@default"
-    defaultThinkingLevel: high
-  qwen4-gsq-rco-iq2s-w-fallback:
-    modelRoles:
-      default: llama-cpp/qwen4-gsq-rco-iq2s-single
-      slow: llama-cpp/qwen4-gsq-rco-iq2s-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
-      task: "@default"
-      plan: "@slow"
-      vision: "@default"
-    defaultThinkingLevel: high
-  qwen4-main-deepseek-task:
-    modelRoles:
-      default: llama-cpp/qwen4-unbound-strata-single
-      slow: llama-cpp/qwen4-unbound-strata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
-      task: openrouter/deepseek/deepseek-v4.1-flash-1214
-      plan: "@slow"
-      vision: "@default"
-    defaultThinkingLevel: high
-  inkling:
-    modelRoles:
-      default: openrouter/thinkingmachines/inkling-2-small:auto
-      slow: openrouter/thinkingmachines/inkling-2-small:auto
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214:auto
-      task: "@default"
-      plan: "@slow"
-      vision: "openrouter/thinkingmachines/inkling-2-small:auto"
-    defaultThinkingLevel: high
-  local-qwen4-swift-strata:
-    modelRoles:
-      default: llama-cpp/qwen4-swift-strata-single:high
-      slow: llama-cpp/qwen4-swift-strata-single
-      smol: openrouter/thinkingmachines/inkling-2-mini
-      advisor: openrouter/deepseek/deepseek-v4.1-flash-1214
-      task: "@default"
-      plan: "@slow"
-      vision: "@default"
+      vision: github-copilot/gpt-6.1-terra-1m
     defaultThinkingLevel: high
 defaultThinkingLevel: high
 colorBlindMode: false
-modelPreset: muse-strata-fast-decode-w-fallback
+modelPreset: gemini4
 magicKeywords:
   chillax: true
-tts:
-  localVoice: preston
 steeringTarget: steer
 cycleOrder:
   - smol
-  - slow
   - default
-retry:
-  fallbackChains:
-    default:
-      - openrouter/deepseek/deepseek-v4.1-flash-1214
-    smol:
-      - openrouter/thinkingmachines/inkling-2-mini
-    slow:
-      - openrouter/deepseek/deepseek-v4.1-flash-1214
-    vision:
-      - openrouter/deepseek/deepseek-v4.1-flash-1214
-    plan:
-      - openrouter/deepseek/deepseek-v4.1-flash-1214
-    task:
-      - openrouter/deepseek/deepseek-v4.1-flash-1214
-    advisor:
-      - openrouter/z-ai/glm-5.3-flash
+  - slow
