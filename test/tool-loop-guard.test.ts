@@ -852,6 +852,12 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 			stops: false,
 		},
 		{
+			name: "five repeats below the limit",
+			text: `${Array.from({ length: 5 }, () => "Let me read the log.").join("\n")}\n`,
+			via: "delta",
+			stops: false,
+		},
+		{
 			name: "repeated code lines inside a fence",
 			text: `\`\`\`go\n${Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "return task, nil").join("\n")}\n\`\`\`\n`,
 			via: "delta",
@@ -863,6 +869,16 @@ test("thinking loop detection covers repeats, controls, and fallbacks", async ()
 				{ length: 4 },
 				(_, index) =>
 					`alpha ${index} one. beta ${index} two. gamma ${index} three. wait first audio. delta ${index} four.`,
+			).join("\n")}\n`,
+			via: "delta",
+			stops: false,
+		},
+		{
+			name: "spaced structural headings",
+			text: `${Array.from(
+				{ length: 5 },
+				(_, index) =>
+					`Options:\n${Array.from({ length: 3 }, (_, detail) => `detail ${index}-${detail} one.`).join("\n")}`,
 			).join("\n")}\n`,
 			via: "delta",
 			stops: false,
