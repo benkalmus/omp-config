@@ -327,7 +327,7 @@ func isIncludedGoPath(relPath string) bool {
 		return false
 	}
 	for _, seg := range strings.Split(filepath.ToSlash(relPath), "/") {
-		if seg == ".git" || seg == "vendor" || seg == "node_modules" || seg == "testdata" {
+		if astcheckSkipDirs[seg] {
 			return false
 		}
 	}

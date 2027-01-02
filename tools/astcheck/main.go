@@ -436,6 +436,20 @@ func (st *walkState) visitEntry(path string, d fs.DirEntry, err error) error {
 	return st.parseGoFile(path)
 }
 
+var astcheckSkipDirs = map[string]bool{
+	".git":          true,
+	"vendor":        true,
+	"node_modules":  true,
+	"testdata":      true,
+	"third_party":   true,
+	"site-packages": true,
+	".venv":         true,
+	"venv":          true,
+	"dist":          true,
+	"build":         true,
+	"out":           true,
+}
+
 func (st *walkState) visitDir(path, name string) error {
 	if path == st.root {
 		return nil
@@ -443,7 +457,10 @@ func (st *walkState) visitDir(path, name string) error {
 	if st.shallow {
 		return filepath.SkipDir
 	}
-	if name == ".git" || name == "vendor" || name == "node_modules" || name == "testdata" {
+	if astcheckSkipDirs[name] {
+		return filepath.SkipDir
+	}
+	if _, err := os.Stat(filepath.Join(path, ".git")); err == nil {
 		return filepath.SkipDir
 	}
 	return nil

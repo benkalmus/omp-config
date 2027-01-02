@@ -18,7 +18,10 @@ from typing import Any, NamedTuple
 
 __version__ = "2.0.0"
 
-IGNORE_DIRS = {".git", "node_modules", "vendor", "testdata", ".venv", "venv", "__pycache__", ".tox"}
+IGNORE_DIRS = {
+    ".git", "node_modules", "vendor", "testdata", "third_party",
+    "site-packages", ".venv", "venv", "__pycache__", ".tox", "dist", "build", "out", ".eggs", "eggs",
+}
 PY_SUFFIXES = {".py", ".pyi"}
 SUPPRESSION_RE = re.compile(
     r"#\s*(?:"
@@ -67,7 +70,11 @@ def iter_python_files(root: Path, timeout_ms: int = 0, started_at: float | None 
 
     for dirpath, dirnames, filenames in os.walk(root):
         check_deadline()
-        dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS and not d.startswith(".git")]
+        base = Path(dirpath)
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in IGNORE_DIRS and not d.startswith(".git") and not (base / d / ".git").exists()
+        ]
         for filename in filenames:
             check_deadline()
             path = Path(dirpath) / filename
