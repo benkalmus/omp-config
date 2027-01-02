@@ -17,6 +17,8 @@ import toolLoopGuard, {
 	SEQUENCE_MAX_LENGTH,
 	SEQUENCE_REPEAT_LIMIT,
 	THINKING_LOOP_REPEAT_LIMIT,
+	THINKING_PHRASE_REPEAT_LIMIT,
+	THINKING_SENTENCE_REPEAT_LIMIT,
 	UNCHANGED_RESULT_LIMIT,
 	UNVERIFIED_EDIT_STREAK_LIMIT,
 	createGuardState,
@@ -69,6 +71,19 @@ interface HookResult {
 }
 
 type Handler = (event: unknown, ctx: TestContext) => Promise<unknown> | unknown;
+
+function thinkingDelta(delta: string): Record<string, unknown> {
+	return {
+		type: "message_update",
+		message: { role: "assistant", content: [] },
+		assistantMessageEvent: {
+			type: "thinking_delta",
+			contentIndex: 0,
+			delta,
+			partial: {},
+		},
+	};
+}
 
 function createHook(goal: string | null = "fix the loop bug", agentKind: "main" | "sub" = "main") {
 	const handlers = new Map<string, Handler>();
@@ -819,6 +834,83 @@ test("streaming thinking ignores repeated code-shaped lines", async () => {
 	assert.equal(h.aborted.length, 0);
 	await h.runTimers();
 	assert.equal(h.sent.length, 0);
+});
+
+test("streaming thinking catches a sentence repeated inside one paragraph", async () => {
+	const h = createHook("fix the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const sentence = "I need to make the edit now.";
+	const line = `${Array.from({ length: THINKING_SENTENCE_REPEAT_LIMIT }, () => sentence).join(" ")}\n`;
+	await onUpdate(thinkingDelta(line), h.ctx);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /sentence/);
+});
+
+test("streaming thinking catches a phrase repeated inside one line", async () => {
+	const h = createHook("fix the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const phrase = "make the edit";
+	const line = `${Array.from({ length: THINKING_PHRASE_REPEAT_LIMIT }, () => phrase).join(" ")}\n`;
+	await onUpdate(thinkingDelta(line), h.ctx);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /phrase/);
+});
+
+test("streaming thinking catches a long sentence on separate lines", async () => {
+	const h = createHook("fix the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const sentence = "I need to make the edit to the voice agent now.";
+	const lines = `${Array.from({ length: THINKING_SENTENCE_REPEAT_LIMIT }, () => sentence).join("\n")}\n`;
+	await onUpdate(thinkingDelta(lines), h.ctx);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /sentence/);
+});
+
+test("streaming thinking does not merge punctuation variants", async () => {
+	const h = createHook("read the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const line = "Let me make the edit. Let me make the edit! Let me make the edit? Let me make the edit:\n";
+	await onUpdate(thinkingDelta(line), h.ctx);
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
+});
+
+test("streaming thinking ignores normal prose", async () => {
+	const h = createHook("read the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const line =
+		"I need to check the parser. The parser reads the config. The config has a path. The path points at the file.\n";
+	await onUpdate(thinkingDelta(line), h.ctx);
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
+});
+
+test("final thinking fallback catches a sentence repeated inside one paragraph", async () => {
+	const h = createHook("fix the parser");
+	const onAssistant = h.handlers.get("assistant_message") as Handler;
+	const sentence = "I need to make the edit now.";
+	const line = `${Array.from({ length: THINKING_SENTENCE_REPEAT_LIMIT }, () => sentence).join(" ")}\n`;
+	await onAssistant(
+		{ type: "assistant_message", message: { role: "assistant", content: [{ type: "thinking", thinking: line }] } },
+		h.ctx,
+	);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /sentence/);
 });
 
 test("streaming thinking catches a final thinking_end without deltas", async () => {
