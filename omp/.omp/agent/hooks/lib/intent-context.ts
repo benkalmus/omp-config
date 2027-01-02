@@ -262,8 +262,6 @@ function extractNamedIdentifiers(trustedText: string): Set<string> {
 		const tok = m[0];
 		if (tok.length < 4 || (!/[A-Z_]/.test(tok) && !tok.includes("."))) continue;
 		out.add(tok);
-		const dot = tok.lastIndexOf(".");
-		if (dot >= 0) out.add(tok.slice(dot + 1));
 	}
 	return out;
 }
