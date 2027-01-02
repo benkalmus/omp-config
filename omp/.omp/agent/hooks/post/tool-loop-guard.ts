@@ -16,6 +16,7 @@ const THINKING_SENTENCE_MIN_WORDS = 3;
 const THINKING_PHRASE_MIN_WORDS = 3;
 const THINKING_PHRASE_MAX_WORDS = 8;
 const THINKING_STREAM_BUFFER_LIMIT = 4096;
+const THINKING_LOG_EXCERPT_LIMIT = 2000;
 const THINKING_STOPWORDS: Record<string, true> = {
 	a: true, an: true, and: true, are: true, as: true, at: true, be: true, been: true, being: true,
 	but: true, by: true, can: true, could: true, did: true, do: true, does: true, for: true,
@@ -103,6 +104,7 @@ interface GuardState {
 	editStreak: number;
 	editedFiles: Set<string>;
 	thinkingStreamBuffer: string;
+	thinkingStreamRecent: string;
 	thinkingStreamCounts: Map<string, number>;
 	thinkingStreamSentenceCounts: Map<string, number>;
 	thinkingStreamHasDelta: boolean;
@@ -174,6 +176,7 @@ export function createGuardState(modelId = ""): GuardState {
 		editStreak: 0,
 		editedFiles: new Set(),
 		thinkingStreamBuffer: "",
+		thinkingStreamRecent: "",
 		thinkingStreamCounts: new Map(),
 		thinkingStreamSentenceCounts: new Map(),
 		thinkingStreamHasDelta: false,
@@ -190,6 +193,7 @@ function resetReadStreak(state: GuardState): void {
 
 function resetThinkingStream(state: GuardState): void {
 	state.thinkingStreamBuffer = "";
+	state.thinkingStreamRecent = "";
 	state.thinkingStreamCounts.clear();
 	state.thinkingStreamSentenceCounts.clear();
 	state.thinkingStreamHasDelta = false;
@@ -932,6 +936,34 @@ function clipThinkingText(text: string): string {
 	return text.length > 160 ? `${text.slice(0, 160)}…` : text;
 }
 
+function thinkingExcerpt(text: string): string {
+	const trimmed = text.trim();
+	return trimmed.length > THINKING_LOG_EXCERPT_LIMIT ? trimmed.slice(-THINKING_LOG_EXCERPT_LIMIT) : trimmed;
+}
+
+function logThinkingLoop(
+	pi: ExtensionAPI,
+	state: GuardState,
+	stage: "streaming" | "final",
+	hit: ThinkingHit,
+	excerpt: string,
+): void {
+	try {
+		pi.appendEntry("tool-loop-guard.thinking-loop", {
+			timestamp: new Date().toISOString(),
+			sessionId: state.sessionId,
+			modelId: state.modelId,
+			stage,
+			kind: hit.kind,
+			count: hit.count,
+			text: clipThinkingText(hit.text),
+			excerpt: thinkingExcerpt(excerpt),
+		});
+	} catch (error) {
+		pi.logger.warn("tool-loop-guard: failed to persist thinking loop", { error: String(error) });
+	}
+}
+
 function thinkingSentenceKey(raw: string): string | undefined {
 	const text = raw.replace(/\s+/g, " ").trim();
 	const words = text.split(" ").filter(Boolean);
@@ -1123,6 +1155,7 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 	const stopStreamingThinkingLoop = (ctx: ExtensionContext, hit: ThinkingHit): void => {
 		if (state.thinkingStreamStopped) return;
 		state.thinkingStreamStopped = true;
+		logThinkingLoop(pi, state, "streaming", hit, state.thinkingStreamRecent);
 		const label = hit.kind === "line" ? "" : `${hit.kind} `;
 		stopLoop(
 			ctx,
@@ -1163,11 +1196,15 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		if (state.thinkingStreamStopped) return;
 		if (update.type === "thinking_delta") {
 			state.thinkingStreamHasDelta = true;
+			state.thinkingStreamRecent = (state.thinkingStreamRecent + update.delta).slice(-THINKING_LOG_EXCERPT_LIMIT);
 			const line = feedThinkingDelta(state, update.delta);
 			if (line !== undefined) stopStreamingThinkingLoop(ctx, line);
 			return;
 		}
 		if (update.type === "thinking_end") {
+			if (!state.thinkingStreamHasDelta && update.content !== undefined) {
+				state.thinkingStreamRecent = update.content.slice(-THINKING_LOG_EXCERPT_LIMIT);
+			}
 			const line = finishThinkingStream(state, update.content);
 			if (line !== undefined) stopStreamingThinkingLoop(ctx, line);
 		}
@@ -1212,6 +1249,7 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 			if (state.recoveryPending && hasFinalText(event.message.content)) resetRecoveryBudget(state);
 			return;
 		}
+		logThinkingLoop(pi, state, "final", repeated, thinkingTexts(event.message.content).join("\n"));
 		const label = repeated.kind === "line" ? "" : `${repeated.kind} `;
 		stopLoop(
 			ctx,
