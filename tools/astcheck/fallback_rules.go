@@ -700,6 +700,23 @@ func goReturnIncludesErr(results []ast.Expr, ft *ast.FuncType) bool {
 	return goFuncReturnsTrailingError(ft) && goTrailingSlotPropagatesErr(results)
 }
 
+func isGoErrorWrappingCall(expr ast.Expr) bool {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	name := goCallTargetName(call.Fun)
+	if strings.HasSuffix(name, "Error") || strings.HasSuffix(name, "Errorf") || strings.HasSuffix(name, "Err") {
+		return true
+	}
+	for _, arg := range call.Args {
+		if id, ok := arg.(*ast.Ident); ok && isGoErrIdentName(id.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 func goTrailingSlotPropagatesErr(results []ast.Expr) bool {
 	if len(results) == 0 {
 		return false
@@ -707,6 +724,9 @@ func goTrailingSlotPropagatesErr(results []ast.Expr) bool {
 	last := results[len(results)-1]
 	if id, ok := last.(*ast.Ident); ok && id.Name == "nil" {
 		return false
+	}
+	if isGoErrorWrappingCall(last) {
+		return true
 	}
 	for _, lead := range results[:len(results)-1] {
 		if !isGoZeroReturnSlotExpr(lead) {

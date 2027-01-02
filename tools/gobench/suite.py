@@ -435,14 +435,19 @@ def compare_pair(
 
 
 def read_run_diff(run_dir: Path | str) -> str:
-    """Return full working_tree.diff or uncommitted.diff when dirty edits were snapshotted, otherwise candidate.diff."""
+    """Return candidate.diff when committed, falling back to working_tree.diff/uncommitted.diff for dirty-only runs."""
     rpath = Path(run_dir)
-    for dirty_name in ("working_tree.diff", "uncommitted.diff"):
-        wt = rpath / dirty_name
-        if wt.exists() and wt.read_text(encoding="utf-8", errors="replace").strip():
-            return wt.read_text(encoding="utf-8", errors="replace")
+    wt = rpath / "working_tree.diff"
+    if wt.exists():
+        wt_text = wt.read_text(encoding="utf-8", errors="replace")
+        if wt_text.strip():
+            return wt_text
     cand = rpath / "candidate.diff"
-    return cand.read_text(encoding="utf-8", errors="replace") if cand.exists() else ""
+    cand_text = cand.read_text(encoding="utf-8", errors="replace") if cand.exists() else ""
+    if cand_text.strip():
+        return cand_text
+    uncomm = rpath / "uncommitted.diff"
+    return uncomm.read_text(encoding="utf-8", errors="replace") if uncomm.exists() else ""
 
 
 def _evaluate_dirty_worktree(
