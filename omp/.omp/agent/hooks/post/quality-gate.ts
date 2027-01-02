@@ -1591,10 +1591,15 @@ export function maybeBlockAdvisoryReview(
 		unwaived.push(item);
 	}
 	if (unwaived.length === 0) return null;
+	const unwaivableRules = [...new Set(unwaived.map(i => i.key.split("|")[0] ?? "").filter(r => NON_WAIVABLE_HEADLESS_RULES.has(r)))];
+	const allUnwaivable = unwaived.every(i => NON_WAIVABLE_HEADLESS_RULES.has(i.key.split("|")[0] ?? ""));
+	const guidance = allUnwaivable
+		? `Unwaivable objective defect(s) (${unwaivableRules.join(", ")}) — DO NOT retry with Allow-Advisory; fix the code or add the required tests before committing.`
+		: `${unwaivableRules.length > 0 ? `Unwaivable objective defect(s) (${unwaivableRules.join(", ")}) cannot be waived — fix those directly. ` : ""}Fix the code/test findings above before committing (re-running git commit on unchanged files without fixing or documenting a rationale will block again). Heuristic advisories require per-item "Allow-Advisory: <rule>:<symbol> <reason>", and fallback advisories require deleting the unrequested fallback (or per-item "Allow-Fallback: <rule>:<symbol> <reason>" only when the task specification explicitly requested fallback resilience).`;
 	return (
 		`${GATE_TAG} Advisory review (${unwaived.length} high-confidence advisory finding(s) >= ${HIGH_CONFIDENCE_ADVISORY_MIN_SCORE}%):\n` +
 		`${unwaived.map(item => item.line).join("\n")}\n` +
-		`Fix the code/test findings above before committing (re-running git commit on unchanged files without fixing or documenting a rationale will block again). Objective defects cannot be waived; heuristic advisories require per-item "Allow-Advisory: <rule>:<symbol> <reason>", and fallback advisories require deleting the unrequested fallback (or per-item "Allow-Fallback: <rule>:<symbol> <reason>" only when the task specification explicitly requested fallback resilience).`
+		guidance
 	);
 }
 

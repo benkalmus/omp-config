@@ -157,3 +157,22 @@ test("extracts-named-identifiers-from-head-of-long-spec-beyond-1400-char-classif
 	assert.equal(res.namedIdentifiers.has("validateSources"), true, "namedIdentifiers must preserve head hotspot");
 	assert.equal(res.namedIdentifiers.has("source.go"), true, "namedIdentifiers must preserve head file");
 });
+
+test("dotted-tokens-like-t-Run-do-not-extract-bare-suffix-matching-unrelated-methods", () => {
+	// Setup
+	const prompt = "Add table-driven tests with dash-case `t.Run` subtests for `validateSources` and `Service.Process`.";
+
+	// Action
+	const res = extractAuthoritativeIntent({
+		sessionManager: {
+			getBranch: () => [{ type: "message", message: { role: "user", content: prompt } }],
+		},
+	});
+
+	// Assert
+	assert.equal(res.namedIdentifiers.has("t.Run"), true);
+	assert.equal(res.namedIdentifiers.has("Run"), false, "dotted t.Run must not emit bare Run");
+	assert.equal(res.namedIdentifiers.has("Service.Process"), true);
+	assert.equal(res.namedIdentifiers.has("Process"), false, "dotted Service.Process must not emit bare Process");
+	assert.equal(res.namedIdentifiers.has("validateSources"), true);
+});

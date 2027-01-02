@@ -3564,6 +3564,38 @@ test("untouched-named-hotspot-blocks-unmodified-prompt-named-functions", () => {
 	assert.equal(hits[0]!.details?.length, 2);
 	assert.match(hits[0]!.details![0]!, /validateSources/);
 	assert.match(hits[0]!.details![1]!, /buildSource/);
+
+	// Dotted t.Run must NOT match unrelated Service.Run, while Service.Run and bare validateSources still match.
+	const serviceBefore = makeQualityReport({
+		productionLines: 50,
+		functions: [
+			baseFn({ file: "svc.go", name: "Helper", line: 5, cyclomatic: 14, cognitive: 22 }),
+			baseFn({ file: "svc.go", name: "Service.Run", line: 30, cyclomatic: 16, cognitive: 24 }),
+		],
+		singleUse: [],
+		spacedSubtests: [],
+		suppressions: [],
+		testSkips: [],
+		deadPrivate: [],
+		ruleFindings: [],
+	});
+	const serviceAfter = makeQualityReport({
+		productionLines: 45,
+		functions: [
+			baseFn({ file: "svc.go", name: "Helper", line: 5, cyclomatic: 6, cognitive: 8 }),
+			baseFn({ file: "svc.go", name: "Service.Run", line: 30, cyclomatic: 16, cognitive: 24 }),
+		],
+		singleUse: [],
+		spacedSubtests: [],
+		suppressions: [],
+		testSkips: [],
+		deadPrivate: [],
+		ruleFindings: [],
+	});
+	const svcDiff = diffReports(serviceBefore, serviceAfter);
+	const svcFuncs = new Map<string, FunctionMetric[]>([["svc", serviceAfter.functions]]);
+	assert.equal(collectUntouchedNamedHotspotFindings([{ pkg: "svc", diff: svcDiff }], svcFuncs, new Set(["t.Run"])).length, 0);
+	assert.equal(collectUntouchedNamedHotspotFindings([{ pkg: "svc", diff: svcDiff }], svcFuncs, new Set(["Service.Run"])).length, 1);
 });
 
 test("blocks-pre-session-amend-when-head-equals-session-base", async () => {
