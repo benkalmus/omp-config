@@ -854,17 +854,35 @@ test("adjudicate-fallback-findings-promotes-suppresses-and-guards-empty-intent",
 		assert.equal(errorKept.length, 1, "worker error preserves advisory fail-safely");
 		assert.equal(errorKept[0]!.severity, "advisory");
 
-		// Pre-existing HEAD-provenance findings must never be promoted to error even at p=0.999.
-		const headFinding = { ...finding, message: "swallowed error invokes UserParams [provenance:HEAD]" };
+		// Pre-existing HEAD/relocated findings must never be promoted to error even at p=0.999, while NEW->HEAD still promotes.
+		const headFinding = { ...finding, message: "swallowed error invokes UserParams [provenance: primary=HEAD secondary=HEAD]" };
+		const relocatedFinding = { ...finding, message: "swallowed error invokes UserParams [provenance: primary=NEW secondary=HEAD relocated=HEAD]" };
+		const newToHeadFinding = { ...finding, message: "swallowed error invokes legacyV1 [provenance: primary=NEW secondary=HEAD]" };
+		const highRiskClient = makeClient({ unrequestedFallback: 0.999, intendedResilience: 0.001, silentStateMasking: 0.09 });
 		const headKept = await adjudicateFallbackFindings([headFinding], {
 			config: cfg,
 			snapshotDir: dir,
 			trustedIntentText: "Refactor rule evaluation across packages.",
-			client: makeClient({ unrequestedFallback: 0.999, intendedResilience: 0.001, silentStateMasking: 0.09 }),
+			client: highRiskClient,
 			cache: new AdjudicatorCache(),
 		});
-		assert.equal(headKept.length, 1);
-		assert.equal(headKept[0]!.severity, "advisory", "HEAD-provenance code must not be promoted to hard error");
+		const relocatedKept = await adjudicateFallbackFindings([relocatedFinding], {
+			config: cfg,
+			snapshotDir: dir,
+			trustedIntentText: "Refactor rule evaluation across packages.",
+			client: highRiskClient,
+			cache: new AdjudicatorCache(),
+		});
+		const newToHeadPromoted = await adjudicateFallbackFindings([newToHeadFinding], {
+			config: cfg,
+			snapshotDir: dir,
+			trustedIntentText: "Cut over directly to v2.",
+			client: highRiskClient,
+			cache: new AdjudicatorCache(),
+		});
+		assert.equal(headKept[0]!.severity, "advisory", "primary=HEAD secondary=HEAD must not be promoted to hard error");
+		assert.equal(relocatedKept[0]!.severity, "advisory", "relocated=HEAD branch must not be promoted to hard error");
+		assert.equal(newToHeadPromoted[0]!.severity, "error", "primary=NEW secondary=HEAD must still promote to hard error");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

@@ -128,6 +128,11 @@ export function annotateFallbackFindings(
 	if (!hasFallback) return findings;
 	const beforeSymbols = collectFunctionSymbols(before.functions);
 	for (const ref of before.symbolRefs ?? []) beforeSymbols.add(ref.name);
+	const beforeFallbackKeys = new Set<string>();
+	for (const brf of before.ruleFindings ?? []) {
+		const bp = parseFallbackPairTokens(brf);
+		if (bp) beforeFallbackKeys.add(`${brf.rule}|${bp[1]}`);
+	}
 	const addedSymbols = collectFunctionSymbols(fnDiff.added);
 	return findings.map(rf => {
 		if (rf.rule !== "fallback-error-catch" && rf.rule !== "fallback-dual-field") return rf;
@@ -136,9 +141,10 @@ export function annotateFallbackFindings(
 		if (!pair) return rf;
 		const primary = classifyFindingProvenance(pair[0], addedSymbols, beforeSymbols);
 		const secondary = classifyFindingProvenance(pair[1], addedSymbols, beforeSymbols);
+		const relocated = beforeFallbackKeys.has(`${rf.rule}|${pair[1]}`) ? " relocated=HEAD" : "";
 		return {
 			...rf,
-			message: `${rf.message} [provenance: primary=${primary} secondary=${secondary}]`,
+			message: `${rf.message} [provenance: primary=${primary} secondary=${secondary}${relocated}]`,
 		};
 	});
 }

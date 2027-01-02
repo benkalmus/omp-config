@@ -697,7 +697,7 @@ const FALLBACK_SUPPRESS_RESILIENCE_MIN = 0.85;
 const FALLBACK_SUPPRESS_UNREQUESTED_MAX = 0.15;
 const FALLBACK_SUPPRESS_MASKING_MAX = 0.30;
 const PROVENANCE_TAG_RE = /\[provenance:[^\]]+\]/;
-const PRE_EXISTING_HEAD_PROVENANCE_RE = /\[provenance:HEAD\]/i;
+const PRE_EXISTING_HEAD_PROVENANCE_RE = /\[provenance:[^\]]*(?:primary=HEAD\s+secondary=HEAD|relocated=HEAD)[^\]]*\]/i;
 
 function applyFallbackVerdict(
 	rf: RuleFinding,
