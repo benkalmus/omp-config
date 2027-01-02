@@ -10,6 +10,7 @@ export const SEQUENCE_REPEAT_LIMIT = 3;
 export const SEQUENCE_MAX_LENGTH = 6;
 export const MAX_LOOP_RECOVERIES = 8;
 export const THINKING_LOOP_REPEAT_LIMIT = 4;
+const THINKING_STREAM_BUFFER_LIMIT = 4096;
 export const OBSERVATION_WINDOW = 20;
 export const READ_STREAK_DISCOVERY_LIMIT = 18;
 export const READ_LINES_DISCOVERY_LIMIT = 3000;
@@ -86,6 +87,10 @@ interface GuardState {
 	hasEdited: boolean;
 	editStreak: number;
 	editedFiles: Set<string>;
+	thinkingStreamBuffer: string;
+	thinkingStreamCounts: Map<string, number>;
+	thinkingStreamHasDelta: boolean;
+	thinkingStreamStopped: boolean;
 }
 
 interface ToolObservation {
@@ -146,6 +151,10 @@ export function createGuardState(modelId = ""): GuardState {
 		hasEdited: false,
 		editStreak: 0,
 		editedFiles: new Set(),
+		thinkingStreamBuffer: "",
+		thinkingStreamCounts: new Map(),
+		thinkingStreamHasDelta: false,
+		thinkingStreamStopped: false,
 	};
 }
 
@@ -154,6 +163,13 @@ function resetReadStreak(state: GuardState): void {
 	state.readStreakLines = 0;
 	state.readCallsSinceNudge = 0;
 	state.readLinesSinceNudge = 0;
+}
+
+function resetThinkingStream(state: GuardState): void {
+	state.thinkingStreamBuffer = "";
+	state.thinkingStreamCounts.clear();
+	state.thinkingStreamHasDelta = false;
+	state.thinkingStreamStopped = false;
 }
 
 interface DriftTracker {
@@ -207,6 +223,7 @@ function resetRunState(state: GuardState): void {
 	state.editStreak = 0;
 	state.editedFiles.clear();
 	driftByState.set(state, newDriftTracker());
+	resetThinkingStream(state);
 }
 
 function resetRecoveryBudget(state: GuardState): void {
@@ -882,20 +899,64 @@ function isProseThinkingLine(line: string): boolean {
 	return true;
 }
 
+function thinkingLineKey(raw: string): string | undefined {
+	const line = raw.trim();
+	if (line === "" || line.split(/\s+/).length > 8 || !/[A-Za-z]/.test(line)) return undefined;
+	if (!isProseThinkingLine(line)) return undefined;
+	return line.toLowerCase();
+}
+
 function repeatedThinkingLine(content: unknown): { line: string; count: number } | undefined {
 	const counts = new Map<string, number>();
 	for (const text of thinkingTexts(content)) {
 		for (const raw of text.split(/\r?\n/)) {
-			const line = raw.trim();
-			if (line === "" || line.split(/\s+/).length > 8 || !/[A-Za-z]/.test(line)) continue;
-			if (!isProseThinkingLine(line)) continue;
-			const key = line.toLowerCase();
+			const key = thinkingLineKey(raw);
+			if (key === undefined) continue;
 			const count = (counts.get(key) ?? 0) + 1;
 			counts.set(key, count);
-			if (count >= THINKING_LOOP_REPEAT_LIMIT) return { line, count };
+			if (count >= THINKING_LOOP_REPEAT_LIMIT) return { line: raw.trim(), count };
 		}
 	}
 	return undefined;
+}
+
+function countStreamingThinkingLine(state: GuardState, raw: string): string | undefined {
+	const key = thinkingLineKey(raw);
+	if (key === undefined) return undefined;
+	const count = (state.thinkingStreamCounts.get(key) ?? 0) + 1;
+	state.thinkingStreamCounts.set(key, count);
+	return count >= THINKING_LOOP_REPEAT_LIMIT ? raw.trim() : undefined;
+}
+
+function feedThinkingDelta(state: GuardState, delta: string): string | undefined {
+	if (delta === "") return undefined;
+	state.thinkingStreamBuffer += delta;
+	const lastNewline = state.thinkingStreamBuffer.lastIndexOf("\n");
+	if (lastNewline < 0) {
+		if (state.thinkingStreamBuffer.length > THINKING_STREAM_BUFFER_LIMIT) {
+			state.thinkingStreamBuffer = state.thinkingStreamBuffer.slice(-THINKING_STREAM_BUFFER_LIMIT);
+		}
+		return undefined;
+	}
+	const complete = state.thinkingStreamBuffer.slice(0, lastNewline + 1);
+	state.thinkingStreamBuffer = state.thinkingStreamBuffer.slice(lastNewline + 1);
+	for (const raw of complete.split("\n")) {
+		const hit = countStreamingThinkingLine(state, raw);
+		if (hit !== undefined) return hit;
+	}
+	return undefined;
+}
+
+function finishThinkingStream(state: GuardState, content: string | undefined): string | undefined {
+	if (!state.thinkingStreamHasDelta && content !== undefined) {
+		const hit = feedThinkingDelta(state, content.endsWith("\n") ? content : `${content}\n`);
+		state.thinkingStreamHasDelta = false;
+		return hit;
+	}
+	const hit = state.thinkingStreamBuffer === "" ? undefined : countStreamingThinkingLine(state, state.thinkingStreamBuffer);
+	state.thinkingStreamBuffer = "";
+	state.thinkingStreamHasDelta = false;
+	return hit;
 }
 
 export default function toolLoopGuard(pi: ExtensionAPI): void {
@@ -987,6 +1048,19 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		return notice;
 	};
 
+	const stopStreamingThinkingLoop = (ctx: ExtensionContext, line: string): void => {
+		if (state.thinkingStreamStopped) return;
+		state.thinkingStreamStopped = true;
+		stopLoop(
+			ctx,
+			`Thinking loop detected while streaming: "${line}" repeated ${THINKING_LOOP_REPEAT_LIMIT} times`,
+			true,
+			`thinking:${line.toLowerCase()}`,
+		);
+		// stopLoop() resets run state at the recoverable cap; keep this message from re-tripping.
+		state.thinkingStreamStopped = true;
+	};
+
 	pi.on("session_start", () => {
 		cancelRecovery();
 		resetGuardState(state);
@@ -999,6 +1073,31 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 		if (event.source === "extension") return;
 		cancelRecovery();
 		resetRunState(state);
+	});
+
+	pi.on("message_start", (_event, ctx) => {
+		syncSession(state, ctx);
+		resetThinkingStream(state);
+	});
+
+	pi.on("message_update", (event, ctx) => {
+		syncSession(state, ctx);
+		const update = event.assistantMessageEvent;
+		if (update.type === "start") {
+			resetThinkingStream(state);
+			return;
+		}
+		if (state.thinkingStreamStopped) return;
+		if (update.type === "thinking_delta") {
+			state.thinkingStreamHasDelta = true;
+			const line = feedThinkingDelta(state, update.delta);
+			if (line !== undefined) stopStreamingThinkingLoop(ctx, line);
+			return;
+		}
+		if (update.type === "thinking_end") {
+			const line = finishThinkingStream(state, update.content);
+			if (line !== undefined) stopStreamingThinkingLoop(ctx, line);
+		}
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
@@ -1034,6 +1133,7 @@ export default function toolLoopGuard(pi: ExtensionAPI): void {
 
 	pi.on("assistant_message", (event, ctx) => {
 		syncSession(state, ctx);
+		if (state.thinkingStreamStopped) return;
 		const repeated = repeatedThinkingLine(event.message.content);
 		if (repeated === undefined) {
 			if (state.recoveryPending && hasFinalText(event.message.content)) resetRecoveryBudget(state);

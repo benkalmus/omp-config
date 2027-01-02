@@ -756,6 +756,95 @@ test("recovery message names the repeated call and requires a next action", asyn
 	assert.match(h.sent[0]!.content, /next action/i);
 });
 
+test("streaming thinking loop aborts before the message finalizes", async () => {
+	const h = createHook("fix the parser");
+	const onStart = h.handlers.get("message_start") as Handler | undefined;
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	const onAssistant = h.handlers.get("assistant_message") as Handler;
+	assert.ok(onStart, "message_start handler is registered");
+	assert.ok(onUpdate, "message_update handler is registered");
+
+	await onStart({ type: "message_start", message: { role: "assistant", content: [] } }, h.ctx);
+	for (let i = 0; i < THINKING_LOOP_REPEAT_LIMIT; i += 1) {
+		await onUpdate(
+			{
+				type: "message_update",
+				message: { role: "assistant", content: [] },
+				assistantMessageEvent: {
+					type: "thinking_delta",
+					contentIndex: 0,
+					delta: "OK. Let me write.\n",
+					partial: {},
+				},
+			},
+			h.ctx,
+		);
+	}
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /Thinking loop detected while streaming/);
+
+	await onAssistant(
+		{
+			type: "assistant_message",
+			message: { role: "assistant", content: [{ type: "thinking", thinking: "OK. Let me write.\n" }] },
+		},
+		h.ctx,
+	);
+	assert.equal(h.aborted.length, 1);
+	assert.equal(h.sent.length, 1);
+});
+
+test("streaming thinking ignores repeated code-shaped lines", async () => {
+	const h = createHook("write the templates");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const code = "`${GUARD_TAG} ${RECOVERY_MARKER}.`,\n";
+	for (let i = 0; i < THINKING_LOOP_REPEAT_LIMIT + 2; i += 1) {
+		await onUpdate(
+			{
+				type: "message_update",
+				message: { role: "assistant", content: [] },
+				assistantMessageEvent: {
+					type: "thinking_delta",
+					contentIndex: 0,
+					delta: code,
+					partial: {},
+				},
+			},
+			h.ctx,
+		);
+	}
+	assert.equal(h.aborted.length, 0);
+	await h.runTimers();
+	assert.equal(h.sent.length, 0);
+});
+
+test("streaming thinking catches a final thinking_end without deltas", async () => {
+	const h = createHook("fix the parser");
+	const onUpdate = h.handlers.get("message_update") as Handler | undefined;
+	assert.ok(onUpdate, "message_update handler is registered");
+	const repeated = Array.from({ length: THINKING_LOOP_REPEAT_LIMIT }, () => "Let me do it.").join("\n");
+	await onUpdate(
+		{
+			type: "message_update",
+			message: { role: "assistant", content: [] },
+			assistantMessageEvent: {
+				type: "thinking_end",
+				contentIndex: 0,
+				content: repeated,
+				partial: {},
+			},
+		},
+		h.ctx,
+	);
+	assert.equal(h.aborted.length, 1);
+	await h.runTimers();
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0]!.content, /Thinking loop detected while streaming/);
+});
+
 test("thinking loop ignores repeated code-shaped lines", async () => {
 	const h = createHook("write the templates");
 	const onAssistant = h.handlers.get("assistant_message") as Handler;
