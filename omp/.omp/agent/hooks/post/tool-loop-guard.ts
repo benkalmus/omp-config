@@ -240,7 +240,6 @@ function resetRunState(state: GuardState): void {
 	state.recoveryPending = false;
 	state.lastTripKey = "";
 	state.repeatTripCount = 0;
-	state.lastRecoveryTemplate = -1;
 	state.pendingRecovery = null;
 	resetReadStreak(state);
 	state.hasEdited = false;
@@ -255,7 +254,6 @@ function resetRecoveryBudget(state: GuardState): void {
 	state.recoveryPending = false;
 	state.lastTripKey = "";
 	state.repeatTripCount = 0;
-	state.lastRecoveryTemplate = -1;
 }
 
 function recoveryActionLine(thinking: boolean): string {
